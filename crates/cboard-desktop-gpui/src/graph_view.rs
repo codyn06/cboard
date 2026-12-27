@@ -4,6 +4,7 @@ use crate::{
     api::{AbortOnDrop, ApiClient},
     graph_api::Snapshot,
     markdown::markdown,
+    prefs::GraphDisplay,
     theme::{hex, palette, AppThemeMode, Palette},
 };
 use cboard_graph_layout::*;
@@ -35,6 +36,10 @@ impl EventEmitter<OpenBoardElement> for GraphView {}
 
 pub struct StartGraphSidebarResize(pub f32);
 impl EventEmitter<StartGraphSidebarResize> for GraphView {}
+
+/// A display setting was changed by hand: the settings to save.
+pub struct GraphDisplayChanged(pub GraphDisplay);
+impl EventEmitter<GraphDisplayChanged> for GraphView {}
 
 #[derive(Clone)]
 pub(crate) struct SavedGraphState {
@@ -207,10 +212,15 @@ impl GraphView {
                 .default_value(60.0)
         });
         cx.subscribe(&label_slider, |this, _, event: &SliderEvent, cx| {
-            let SliderEvent::Change(val) = event else {
-                return;
+            // Saved on release only: a drag ticks on every step.
+            let (val, released) = match event {
+                SliderEvent::Change(val) => (val, false),
+                SliderEvent::Release(val) => (val, true),
             };
             this.set_label_threshold((f64::from(val.start()) / 100.0).clamp(0.0, 1.0), cx);
+            if released {
+                this.emit_display(cx);
+            }
         })
         .detach();
 
@@ -222,10 +232,15 @@ impl GraphView {
                 .default_value(100.0)
         });
         cx.subscribe(&size_slider, |this, _, event: &SliderEvent, cx| {
-            let SliderEvent::Change(val) = event else {
-                return;
+            // Saved on release only: a drag ticks on every step.
+            let (val, released) = match event {
+                SliderEvent::Change(val) => (val, false),
+                SliderEvent::Release(val) => (val, true),
             };
             this.set_node_size_scale((f64::from(val.start()) / 100.0).clamp(0.5, 2.0), cx);
+            if released {
+                this.emit_display(cx);
+            }
         })
         .detach();
 
@@ -279,6 +294,63 @@ impl GraphView {
             self.inspector_width = width;
             cx.notify();
         }
+    }
+
+    /// Applies saved display settings to the drawer controls and the plot.
+    pub fn set_display(
+        &mut self,
+        display: GraphDisplay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_arrows(display.show_arrows, cx);
+        self.set_label_threshold(display.label_threshold, cx);
+        self.set_node_size_scale(display.node_size_scale, cx);
+        self.sync_sliders(window, cx);
+    }
+
+    fn sync_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.label_slider.update(cx, |s, cx| {
+            s.set_value((self.filters.label_threshold * 100.0) as f32, window, cx);
+        });
+        self.size_slider.update(cx, |s, cx| {
+            s.set_value((self.filters.node_size_scale * 100.0) as f32, window, cx);
+        });
+    }
+
+    fn emit_display(&mut self, cx: &mut Context<Self>) {
+        cx.emit(GraphDisplayChanged(GraphDisplay {
+            show_arrows: self.filters.show_arrows,
+            label_threshold: self.filters.label_threshold,
+            node_size_scale: self.filters.node_size_scale,
+        }));
+    }
+
+    /// The settings the drawer holds and the ones the plot draws with.
+    #[cfg(test)]
+    pub(crate) fn display_for_test(&self, cx: &gpui_kit::App) -> (GraphDisplay, GraphDisplay) {
+        let plot = self.plot.read(cx);
+        (
+            GraphDisplay {
+                show_arrows: self.filters.show_arrows,
+                label_threshold: self.filters.label_threshold,
+                node_size_scale: self.filters.node_size_scale,
+            },
+            GraphDisplay {
+                show_arrows: plot.arrows,
+                label_threshold: plot.label_threshold,
+                node_size_scale: plot.node_size_scale,
+            },
+        )
+    }
+
+    fn set_arrows(&mut self, arrows: bool, cx: &mut Context<Self>) {
+        self.filters.show_arrows = arrows;
+        self.plot.update(cx, |p, cx| {
+            p.arrows = arrows;
+            cx.notify();
+        });
+        cx.notify();
     }
 
     fn set_label_threshold(&mut self, threshold: f64, cx: &mut Context<Self>) {
@@ -375,12 +447,7 @@ impl GraphView {
         self.status_select.update(cx, |sel, cx| {
             sel.set_selected_index(Some(IndexPath::new(status_idx)), window, cx);
         });
-        self.label_slider.update(cx, |s, cx| {
-            s.set_value((self.filters.label_threshold * 100.0) as f32, window, cx);
-        });
-        self.size_slider.update(cx, |s, cx| {
-            s.set_value((self.filters.node_size_scale * 100.0) as f32, window, cx);
-        });
+        self.sync_sliders(window, cx);
         if state.loaded {
             self.snapshot = state.snapshot;
             self.loaded = true;
@@ -1166,12 +1233,8 @@ impl GraphView {
                             self.filters.show_arrows,
                             p,
                             |this, checked, cx| {
-                                this.filters.show_arrows = checked;
-                                this.plot.update(cx, |plot, cx| {
-                                    plot.arrows = checked;
-                                    cx.notify();
-                                });
-                                cx.notify();
+                                this.set_arrows(checked, cx);
+                                this.emit_display(cx);
                             },
                             cx,
                         ))
@@ -2619,5 +2682,72 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn display_settings_apply_to_the_view_and_report_only_finished_changes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let seen = seen.clone();
+            cx.subscribe(&graph, move |_, ev: &GraphDisplayChanged, _| {
+                seen.borrow_mut().push(ev.0)
+            })
+            .detach();
+        });
+        let saved = GraphDisplay {
+            show_arrows: true,
+            label_threshold: 0.25,
+            node_size_scale: 1.5,
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            graph.update(cx, |v, cx| {
+                v.set_display(saved, window, cx);
+                assert_eq!(v.display_for_test(cx), (saved, saved));
+                assert_eq!(v.label_slider.read(cx).value().start(), 25.0);
+                assert_eq!(v.size_slider.read(cx).value().start(), 150.0);
+            });
+        })
+        .unwrap();
+        assert!(
+            seen.borrow().is_empty(),
+            "applying saved settings is not a change"
+        );
+
+        let (label, size_slider) =
+            graph.read_with(cx, |v, _| (v.label_slider.clone(), v.size_slider.clone()));
+        label.update(cx, |_, cx| cx.emit(SliderEvent::Change(40.0.into())));
+        cx.run_until_parked();
+        assert!(seen.borrow().is_empty(), "a drag tick is not saved");
+        label.update(cx, |_, cx| cx.emit(SliderEvent::Release(40.0.into())));
+        size_slider.update(cx, |_, cx| cx.emit(SliderEvent::Change(80.0.into())));
+        size_slider.update(cx, |_, cx| cx.emit(SliderEvent::Release(80.0.into())));
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [
+                GraphDisplay {
+                    label_threshold: 0.4,
+                    ..saved
+                },
+                GraphDisplay {
+                    label_threshold: 0.4,
+                    node_size_scale: 0.8,
+                    ..saved
+                },
+            ]
+        );
     }
 }

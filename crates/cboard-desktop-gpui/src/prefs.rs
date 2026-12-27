@@ -1,5 +1,7 @@
 use crate::{model::SidebarState, notebooks_model::InkPresets};
+use cboard_graph_layout::GraphFilters;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::path::Path;
 
 pub const GPUI_PREFS_FILE: &str = "gpui-prefs.json";
@@ -38,6 +40,57 @@ impl ThemePreference {
     }
 }
 
+/// The Graph tab's display settings. The other graph filters are not saved.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct GraphDisplay {
+    pub show_arrows: bool,
+    pub label_threshold: f64,
+    pub node_size_scale: f64,
+}
+
+impl Default for GraphDisplay {
+    fn default() -> Self {
+        let f = GraphFilters::default();
+        Self {
+            show_arrows: f.show_arrows,
+            label_threshold: f.label_threshold,
+            node_size_scale: f.node_size_scale,
+        }
+    }
+}
+
+impl GraphDisplay {
+    /// A value outside its slider's range, or not finite, goes back to the default.
+    pub fn sanitized(mut self) -> Self {
+        let def = Self::default();
+        if !(0.0..=1.0).contains(&self.label_threshold) {
+            self.label_threshold = def.label_threshold;
+        }
+        if !(0.5..=2.0).contains(&self.node_size_scale) {
+            self.node_size_scale = def.node_size_scale;
+        }
+        self
+    }
+}
+
+/// Lenient, value by value, so a damaged entry never costs the rest of the prefs file.
+impl<'de> Deserialize<'de> for GraphDisplay {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let saved = Value::deserialize(de)?;
+        let def = Self::default();
+        let number = |name, fallback| saved.get(name).and_then(Value::as_f64).unwrap_or(fallback);
+        Ok(Self {
+            show_arrows: saved
+                .get("show_arrows")
+                .and_then(Value::as_bool)
+                .unwrap_or(def.show_arrows),
+            label_threshold: number("label_threshold", def.label_threshold),
+            node_size_scale: number("node_size_scale", def.node_size_scale),
+        }
+        .sanitized())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AppPrefs {
     #[serde(default)]
@@ -67,6 +120,8 @@ pub struct AppPrefs {
     /// The sizes of Annotate (margin ink) on Documents; nothing is shared with `ink_presets`.
     #[serde(default)]
     pub annotate_ink_presets: InkPresets,
+    #[serde(default)]
+    pub graph_display: GraphDisplay,
 }
 
 fn default_true() -> bool {
@@ -94,9 +149,9 @@ fn deserialize_optional_relay_url<'de, D>(deserializer: D) -> Result<Option<Stri
 where
     D: serde::Deserializer<'de>,
 {
-    let val = serde_json::Value::deserialize(deserializer)?;
+    let val = Value::deserialize(deserializer)?;
     Ok(match val {
-        serde_json::Value::String(s) => sanitize_relay_url(&s),
+        Value::String(s) => sanitize_relay_url(&s),
         _ => None,
     })
 }
@@ -117,6 +172,7 @@ impl Default for AppPrefs {
             window_height: None,
             ink_presets: InkPresets::default(),
             annotate_ink_presets: InkPresets::default(),
+            graph_display: GraphDisplay::default(),
         }
     }
 }
@@ -143,6 +199,7 @@ impl AppPrefs {
             .map(|h| h.clamp(480.0, 2160.0));
         self.ink_presets = self.ink_presets.sanitized();
         self.annotate_ink_presets = self.annotate_ink_presets.sanitized();
+        self.graph_display = self.graph_display.sanitized();
         self.last_active_project = self.last_active_project.filter(|id| !id.trim().is_empty());
         self.default_relay_url = self
             .default_relay_url
@@ -245,6 +302,7 @@ mod tests {
             window_height: Some(100.0),
             ink_presets: InkPresets::default(),
             annotate_ink_presets: InkPresets::default(),
+            graph_display: GraphDisplay::default(),
         };
         save_prefs(&path, &prefs).unwrap();
         let loaded = load_prefs(&path);
@@ -563,6 +621,70 @@ mod tests {
             let p = load_with(&format!(r#""default_relay_url": {raw}"#));
             others_kept(&p, raw);
             assert_eq!(p.default_relay_url, None, "{raw}");
+        }
+    }
+
+    #[test]
+    fn graph_display_round_trips_through_the_prefs_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        let prefs = AppPrefs {
+            graph_display: GraphDisplay {
+                show_arrows: true,
+                label_threshold: 0.25,
+                node_size_scale: 1.5,
+            },
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &prefs).unwrap();
+        assert_eq!(load_prefs(&path), prefs);
+    }
+
+    #[test]
+    fn a_bad_graph_display_value_falls_back_alone_and_keeps_the_other_prefs() {
+        let def = GraphDisplay::default();
+        assert_eq!(
+            (def.show_arrows, def.label_threshold, def.node_size_scale),
+            (false, 0.60, 1.0)
+        );
+        for text in ["", r#""graph_display": null"#, r#""graph_display": 7"#] {
+            let p = load_with(text);
+            others_kept(&p, text);
+            assert_eq!(p.graph_display, def, "{text}");
+        }
+        for bad in ["-0.1", "1.01", "null", "\"big\""] {
+            let p = load_with(&format!(
+                r#""graph_display": {{"show_arrows": true, "label_threshold": {bad}, "node_size_scale": 2.0}}"#
+            ));
+            others_kept(&p, bad);
+            let kept = GraphDisplay {
+                show_arrows: true,
+                node_size_scale: 2.0,
+                ..def
+            };
+            assert_eq!(p.graph_display, kept, "{bad}");
+        }
+        for bad in ["0.4", "2.5", "null", "true"] {
+            let p = load_with(&format!(
+                r#""graph_display": {{"show_arrows": "yes", "label_threshold": 0.0, "node_size_scale": {bad}}}"#
+            ));
+            others_kept(&p, bad);
+            let kept = GraphDisplay {
+                label_threshold: 0.0,
+                ..def
+            };
+            assert_eq!(p.graph_display, kept, "{bad}");
+        }
+        for bad in [f64::NAN, f64::INFINITY] {
+            let prefs = AppPrefs {
+                graph_display: GraphDisplay {
+                    label_threshold: bad,
+                    node_size_scale: bad,
+                    ..def
+                },
+                ..AppPrefs::default()
+            };
+            assert_eq!(prefs.sanitized().graph_display, def, "{bad}");
         }
     }
 }
