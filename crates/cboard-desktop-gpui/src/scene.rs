@@ -25,8 +25,10 @@ pub use grid::{
     grid_color, grid_lines, grid_shown, grid_size, GRID_COLOR, GRID_SIZE, MAX_GRID_SIZE,
 };
 mod groups;
+mod layout;
 pub use frames::{preset_frame_ops, DevicePreset, DEVICE_PRESETS};
 pub use groups::GroupRefusal;
+pub use layout::StackDrop;
 mod links;
 pub use links::{screen_camera, Arrow, History, Link, LINK_TO, MAX_ARROWS};
 mod styles;
@@ -1559,6 +1561,7 @@ pub fn field_ops(layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
             set(json!((v / 100.0).clamp(0.0, 1.0)))
         }
         "stroke_width" => set(json!(num().filter(|v| *v >= 0.0)?.clamp(0.0, 64.0))),
+        "layout_gap" | "layout_padding" => set(json!(num()?.clamp(0.0, 10_000.0).round())),
         "font_size" => set(json!(num().filter(|v| *v > 0.0)?.clamp(6.0, 256.0))),
         _ => None,
     }
@@ -1637,6 +1640,12 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
             format!("{:.0}%", op * 100.0)
         }
         "stroke_width" => fmt_num(Some(f64::from(layer.style.stroke_width))),
+        "layout_gap" => fmt_num(Some(meta_num(&layer.node.meta, key).unwrap_or(0.0))),
+        // Four different sides do not fit one field.
+        "layout_padding" => match layer.node.meta.get(key) {
+            Some(Value::Array(_)) => String::new(),
+            _ => fmt_num(Some(meta_num(&layer.node.meta, key).unwrap_or(0.0))),
+        },
         "font_size" => fmt_num(Some(f64::from(layer.style.font_size))),
         GRID_SIZE => fmt_num(Some(grid_size(&layer.node.meta))),
         GRID_COLOR => layer

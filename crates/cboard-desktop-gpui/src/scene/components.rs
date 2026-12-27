@@ -9,8 +9,9 @@ use cboard_canvas::flags::{HIDDEN, LOCKED};
 use cboard_canvas::{Aabb, Point};
 use cboard_core::component::{
     is_virtual, override_key, parse_override_key, split_virtual, CopyState, Prop, COMPONENT,
-    DELETED, KIT,
+    DELETED, KIT, STACK,
 };
+use cboard_core::layout;
 use cboard_core::scene::{SceneNodeKind, SceneOp, PROTECTED_META};
 use cboard_core::{style::Styles, ui_kit};
 use serde::Deserialize;
@@ -205,11 +206,21 @@ impl DesignScene {
         }
         *kind = SceneNodeKind::ComponentMaster;
         meta.insert("title".to_owned(), json!(title));
+        // Made from a stack it hugs it, so its copies are as long as what they say.
+        if only.is_some_and(|l| self.is_stack(&l.node.id)) {
+            for (key, value) in [
+                (layout::LAYOUT, "row"),
+                (layout::WIDTH_MODE, "fit"),
+                (layout::HEIGHT_MODE, "fit"),
+            ] {
+                meta.insert(key.to_owned(), json!(value));
+            }
+        }
         Ok(ops)
     }
 
     /// Turns each selected copy into ordinary layers that look as it does: a group, or a frame
-    /// when the copy's own box paints something. Copies inside it stay copies.
+    /// when the copy's own box paints something or is a stack. Copies inside it stay copies.
     pub fn detach_ops(
         &self,
         ids: &[String],
@@ -233,7 +244,12 @@ impl DesignScene {
             });
             let mut meta = Map::new();
             let mut keep = vec!["x", "y", "w", "h", "opacity", HIDDEN, LOCKED];
-            if painted {
+            keep.extend([layout::WIDTH_MODE, layout::HEIGHT_MODE, layout::ABSOLUTE]);
+            let stack = shown.get(layout::LAYOUT).is_some();
+            if stack {
+                keep.extend(STACK);
+            }
+            if painted || stack {
                 keep.extend(["fill", "stroke", "stroke_width", "radius"]);
                 // A frame left without them would paint its own.
                 meta.insert("fill".to_owned(), json!("none"));
@@ -249,7 +265,7 @@ impl DesignScene {
                 .iter()
                 .filter(|l| l.parent() == layer.parent() && !is_virtual(&l.node.id));
             ops.push(SceneOp::Create {
-                kind: if painted {
+                kind: if painted || stack {
                     SceneNodeKind::Frame
                 } else {
                     SceneNodeKind::Group
@@ -326,6 +342,7 @@ impl DesignScene {
         });
         let of = made.map_or_else(|| component.to_owned(), |c| c.id);
         let (parent, origin) = self.parent_at(at);
+        let index = self.insert_index(&parent, at);
         let meta = [
             (COMPONENT, json!(of)),
             ("x", json!((at.x - origin.x).round())),
@@ -334,7 +351,7 @@ impl DesignScene {
         vec![SceneOp::Create {
             kind: SceneNodeKind::ComponentInstance,
             parent: Some(parent),
-            index: None,
+            index,
             client_id: Some(client_id.to_owned()),
             meta: meta.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
             text: None,

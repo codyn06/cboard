@@ -219,3 +219,86 @@ fn reaching_follows_copies_and_ends_on_loops() {
     assert!(!reaches("c", "a", uses));
     assert!(!reaches("a", "z", uses));
 }
+
+/// Main `1@1`: a row with padding 10 that fits its label `3@1` (fit) and a 20 x 20 icon `2@1`.
+fn hugging_button() -> Vec<Node> {
+    let mut label = node(
+        "3@1",
+        "TextNode",
+        "1@1",
+        1,
+        json!({"x": 30, "y": 10, "w": 1, "h": 1, "layout_w": "fit", "layout_h": "fit"}),
+    );
+    label.5 = "mm".into();
+    vec![
+        node(
+            "1@1",
+            "ComponentMaster",
+            "",
+            0,
+            json!({"x": 0, "y": 0, "w": 1, "h": 1, "layout": "row", "layout_padding": 10,
+                "layout_w": "fit", "layout_h": "fit"}),
+        ),
+        node("2@1", "VectorPath", "1@1", 0, at(10.0, 10.0, 20.0, 20.0)),
+        label,
+    ]
+}
+
+fn wh(meta: &Value) -> (f64, f64) {
+    (meta["w"].as_f64().unwrap(), meta["h"].as_f64().unwrap())
+}
+
+#[test]
+fn a_copy_of_a_stack_grows_with_its_own_text() {
+    let mut nodes = hugging_button();
+    nodes.push(copy_of("8@1", "1@1", json!({})));
+    nodes.push(copy_of("9@1", "1@1", json!({"override:3@1:text": "mmmm"})));
+    let e = expand_all(&nodes, &["8@1", "9@1"]);
+    // "m" is 0.98 em wide at 16 px: 32 for two and 63 for four, one line is 20 high.
+    assert_eq!(wh(&e.copies["8@1"].shown), (72.0, 40.0));
+    assert_eq!(wh(&e.copies["9@1"].shown), (103.0, 40.0));
+    let label = &layer(&e, "9@1/3@1").meta;
+    assert_eq!(
+        (label["x"].as_f64(), label["w"].as_f64()),
+        (Some(30.0), Some(63.0))
+    );
+}
+
+#[test]
+fn a_resized_copy_of_a_stack_lays_out_again_instead_of_scaling() {
+    let mut nodes = hugging_button();
+    nodes[0].4["layout_justify"] = json!("end");
+    nodes.push(copy_of("8@1", "1@1", json!({"w": 200, "h": 80})));
+    let e = expand_all(&nodes, &["8@1"]);
+    assert_eq!(wh(&e.copies["8@1"].shown), (200.0, 80.0));
+    let icon = &layer(&e, "8@1/2@1").meta;
+    assert_eq!(wh(icon), (20.0, 20.0), "a layer in a stack keeps its size");
+    assert_eq!(icon["x"].as_f64(), Some(200.0 - 10.0 - 32.0 - 20.0));
+}
+
+#[test]
+fn a_copy_inside_a_stack_component_is_placed_by_its_real_size() {
+    let mut nodes = hugging_button();
+    nodes.push(node(
+        "5@1",
+        "ComponentMaster",
+        "",
+        0,
+        json!({"x": 0, "y": 0, "w": 1, "h": 1, "layout": "row", "layout_gap": 5,
+            "layout_w": "fit", "layout_h": "fit"}),
+    ));
+    let mut inner = copy_of("6@1", "1@1", json!({"x": 0, "y": 0}));
+    inner.2 = Some("5@1".into());
+    let mut after = node("7@1", "VectorPath", "5@1", 1, at(0.0, 0.0, 10.0, 10.0));
+    after.3 = 1;
+    nodes.extend([inner, after]);
+    nodes.push(copy_of(
+        "9@1",
+        "5@1",
+        json!({"override:6@1/3@1:text": "mmmm"}),
+    ));
+    let e = expand_all(&nodes, &["9@1"]);
+    assert_eq!(wh(&e.copies["9@1/6@1"].shown), (103.0, 40.0));
+    assert_eq!(layer(&e, "9@1/7@1").meta["x"].as_f64(), Some(108.0));
+    assert_eq!(wh(&e.copies["9@1"].shown), (118.0, 40.0));
+}

@@ -80,6 +80,8 @@ pub(super) struct Writer {
     index: Option<HashMap<String, HashSet<TreeID>>>,
     /// Nodes whose plain values or links the batch wrote.
     touched: HashSet<TreeID>,
+    /// Nodes whose text size a style wrote.
+    resized: Vec<TreeID>,
 }
 
 impl Writer {
@@ -172,7 +174,7 @@ impl Writer {
             if before.get(&changed).is_none_or(|old| *old == style) {
                 continue;
             }
-            for (_, meta) in self.linked(doc, &changed) {
+            for (id, meta) in self.linked(doc, &changed) {
                 let plain = meta_json(&meta);
                 for slot in StyleSlot::ALL {
                     if live_link(&plain, slot) != Some(changed.as_str()) {
@@ -181,6 +183,9 @@ impl Writer {
                     if let Some(value) = plain_value(slot, &style) {
                         write(&meta, slot.plain_key(), &value)?;
                         write(&meta, slot.link_key(), &link_json(&changed, &style))?;
+                        if slot == StyleSlot::Text {
+                            self.resized.push(id);
+                        }
                     }
                 }
             }
@@ -272,10 +277,11 @@ impl Writer {
         Ok(())
     }
 
-    /// Gives layers written with a live link to an older value the current one.
-    pub fn finish(self, doc: &LoroDoc) -> Result<(), SceneError> {
+    /// Gives layers written with a live link to an older value the current one. Returns the nodes whose
+    /// text size a style changed.
+    pub fn finish(mut self, doc: &LoroDoc) -> Result<Vec<TreeID>, SceneError> {
         if self.touched.is_empty() {
-            return Ok(());
+            return Ok(self.resized);
         }
         let styles = styles_of(doc);
         let tree = doc.get_tree(SCENE_TREE);
@@ -285,9 +291,12 @@ impl Writer {
             };
             for (key, value) in resolve(&meta_json(&meta), &styles) {
                 write(&meta, key, &value)?;
+                if key == StyleSlot::Text.plain_key() {
+                    self.resized.push(id);
+                }
             }
         }
-        Ok(())
+        Ok(self.resized)
     }
 }
 

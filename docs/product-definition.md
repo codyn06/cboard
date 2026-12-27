@@ -62,6 +62,10 @@ itself never calls an AI model.
 - **Canvas layers.** Layers can be grouped, hidden and locked, and frames can show a grid. A project has
   named colour and text styles; a layer linked to a style follows its changes, and setting the value
   directly detaches it.
+- **Auto layout.** A frame or component can place its children in a row or column with padding, gap and
+  alignment. Children are a fixed size, fit their content or fill the space. The positions are stored, so
+  exports, agents' reads and older versions show the same page. Every write is laid out, also an agent's,
+  and so are changes merged from another computer.
 - **Components.** A component is a main layer and copies that follow it. A copy may override the text,
   fill, stroke and visibility of single layers, and can be reset or detached. A component cannot contain
   itself. Deleting a main leaves its copies working. People and agents can also place components from a

@@ -9,6 +9,7 @@ pub mod frac_index;
 pub mod graph;
 pub mod ids;
 pub mod ink;
+pub mod layout;
 pub mod notes;
 pub mod policy;
 pub mod presence;

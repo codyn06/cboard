@@ -22,6 +22,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
 
+pub(crate) mod layout;
 mod styles;
 pub use styles::styles_of;
 
@@ -297,7 +298,9 @@ pub fn apply_ops_projected(
     let mut styles = styles::Writer::default();
     // Nodes whose place or component this batch set, for the loop check.
     let mut placed = Vec::new();
+    let mut touched = Vec::new();
     for op in ops {
+        layout::note_parent(&cx.tree, op, &mut touched);
         match op {
             SceneOp::Create {
                 kind,
@@ -472,8 +475,23 @@ pub fn apply_ops_projected(
             }
         }
     }
-    styles.finish(doc)?;
+    touched.extend(styles.finish(doc)?);
     components::refuse_loops(&cx, &placed)?;
+    let made = created.iter().map(|c| c.node_id.as_str());
+    let named = ops.iter().filter_map(|op| match op {
+        SceneOp::Create { .. } | SceneOp::Mark { .. } => None,
+        SceneOp::Move { node, .. }
+        | SceneOp::Delete { node }
+        | SceneOp::SetMeta { node, .. }
+        | SceneOp::EditText { node, .. }
+        | SceneOp::ApplyStyle { node, .. } => Some(node.as_str()),
+        // The layers these resize are in `touched` already.
+        SceneOp::SetStyle { .. } | SceneOp::RenameStyle { .. } | SceneOp::DeleteStyle { .. } => {
+            None
+        }
+    });
+    touched.extend(made.chain(named).filter_map(|r| cx.resolve(r).ok()));
+    layout::apply(&cx.tree, &touched)?;
     let projected = sync_backlinks(doc)?;
     doc.commit();
     Ok((created, projected))

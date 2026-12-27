@@ -236,6 +236,11 @@ impl InspectorView {
         layer: &Layer,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let placeable = self.editable && !layer.locked;
+        let stacked = self
+            .scene
+            .as_ref()
+            .is_some_and(|s| s.in_stack(&layer.node.id));
         let position = div()
             .flex()
             .gap(px(8.0))
@@ -244,14 +249,14 @@ impl InspectorView {
                 "inspector-x",
                 "X",
                 &self.x_input,
-                self.editable && !layer.locked,
+                placeable && !stacked,
             ))
             .child(labeled_input(
                 p,
                 "inspector-y",
                 "Y",
                 &self.y_input,
-                self.editable && !layer.locked,
+                placeable && !stacked,
             ));
         let size = div()
             .flex()
@@ -261,14 +266,14 @@ impl InspectorView {
                 "inspector-w",
                 "W",
                 &self.w_input,
-                self.editable && !layer.locked,
+                placeable,
             ))
             .child(labeled_input(
                 p,
                 "inspector-h",
                 "H",
                 &self.h_input,
-                self.editable && !layer.locked,
+                placeable,
             ));
         div()
             .id("inspector-fields")
@@ -288,6 +293,7 @@ impl InspectorView {
             )
             .child(prop_section(p, "POSITION", position.into_any_element()))
             .child(prop_section(p, "SIZE", size.into_any_element()))
+            .children(self.layout_sections(p, layer, placeable, cx))
             .child(self.component_section(p, layer, cx))
             .into_any_element()
     }

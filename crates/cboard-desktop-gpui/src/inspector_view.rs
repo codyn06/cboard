@@ -2,6 +2,7 @@
 
 mod component;
 mod frame;
+mod layout;
 mod links;
 mod styles;
 
@@ -39,6 +40,8 @@ pub enum InspectorField {
     FontSize,
     TextContent,
     GridSize,
+    LayoutGap,
+    LayoutPadding,
 }
 
 impl InspectorField {
@@ -54,6 +57,8 @@ impl InspectorField {
             Self::FontSize => "font_size",
             Self::TextContent => "text",
             Self::GridSize => crate::scene::GRID_SIZE,
+            Self::LayoutGap => cboard_core::layout::GAP,
+            Self::LayoutPadding => cboard_core::layout::PADDING,
         }
     }
 }
@@ -125,6 +130,12 @@ pub enum InspectorEvent {
         node_id: String,
     },
     Component(crate::canvas_view::ComponentAction),
+    /// A layout setting of a stack or of a layer in one.
+    SetLayout {
+        node_id: String,
+        key: &'static str,
+        value: Value,
+    },
 }
 
 pub struct InspectorView {
@@ -147,6 +158,8 @@ pub struct InspectorView {
     font_size_input: Entity<InputState>,
     text_input: Entity<InputState>,
     grid_size_input: Entity<InputState>,
+    gap_input: Entity<InputState>,
+    padding_input: Entity<InputState>,
 
     dirty_fields: HashSet<InspectorField>,
     force_sync_field: Option<InspectorField>,
@@ -171,6 +184,8 @@ impl InspectorView {
         let font_size_input = cx.new(|cx| InputState::new(window, cx));
         let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         let grid_size_input = cx.new(|cx| InputState::new(window, cx));
+        let gap_input = cx.new(|cx| InputState::new(window, cx));
+        let padding_input = cx.new(|cx| InputState::new(window, cx));
 
         let style_panel = styles::StylePanel::new(window, cx);
         let mut subs = style_panel.observe(cx);
@@ -185,6 +200,8 @@ impl InspectorView {
             (InspectorField::FontSize, &font_size_input),
             (InspectorField::TextContent, &text_input),
             (InspectorField::GridSize, &grid_size_input),
+            (InspectorField::LayoutGap, &gap_input),
+            (InspectorField::LayoutPadding, &padding_input),
         ] {
             let sub = cx.subscribe(entity, move |this, input, ev: &InputEvent, cx| {
                 if this.syncing_inputs {
@@ -228,6 +245,8 @@ impl InspectorView {
             font_size_input,
             text_input,
             grid_size_input,
+            gap_input,
+            padding_input,
             dirty_fields: HashSet::new(),
             force_sync_field: None,
             force_sync_all: false,
@@ -238,7 +257,7 @@ impl InspectorView {
         }
     }
 
-    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 10] {
+    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 12] {
         [
             (InspectorField::X, &self.x_input),
             (InspectorField::Y, &self.y_input),
@@ -250,6 +269,8 @@ impl InspectorView {
             (InspectorField::FontSize, &self.font_size_input),
             (InspectorField::TextContent, &self.text_input),
             (InspectorField::GridSize, &self.grid_size_input),
+            (InspectorField::LayoutGap, &self.gap_input),
+            (InspectorField::LayoutPadding, &self.padding_input),
         ]
     }
 
@@ -441,6 +462,8 @@ impl InspectorView {
         let has_box = layer.local.is_some();
         // A locked layer keeps its place and size.
         let placeable = editable && !layer.locked;
+        // A stack says where its children are.
+        let stacked = self.scene.as_ref().is_some_and(|s| s.in_stack(&node_id));
         // A group paints nothing of its own.
         let is_group = layer.kind == Some(SceneNodeKind::Group);
 
@@ -520,14 +543,14 @@ impl InspectorView {
                         "inspector-x",
                         "X",
                         &self.x_input,
-                        placeable && has_box,
+                        placeable && has_box && !stacked,
                     ))
                     .child(labeled_input(
                         p,
                         "inspector-y",
                         "Y",
                         &self.y_input,
-                        placeable && has_box,
+                        placeable && has_box && !stacked,
                     ))
                     .into_any_element(),
             ))
@@ -553,6 +576,7 @@ impl InspectorView {
                     ))
                     .into_any_element(),
             ))
+            .children(self.layout_sections(p, layer, placeable, cx))
             .when(layer.shape == Shape::Frame, |this| {
                 this.children(self.frame_sections(p, layer, placeable, cx))
                     .child(self.grid_section(p, layer, cx))

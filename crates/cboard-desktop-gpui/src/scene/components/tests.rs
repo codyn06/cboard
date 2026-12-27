@@ -395,3 +395,125 @@ fn a_frame_inside_a_copy_is_not_a_screen_and_its_links_still_open() {
         Some(crate::scene::Link::To("9@1".into()))
     );
 }
+
+/// Page `page`: main `1@1`, a row with padding 10 that fits its label `3@1`; row `4@1` (gap 10)
+/// of a copy `5@1` and a 20 x 20 rectangle `6@1`.
+fn stacks() -> Vec<SceneNode> {
+    let fit = json!({"x": 10, "y": 10, "w": 32, "h": 20, "layout_w": "fit", "layout_h": "fit"});
+    let mut label = node("3@1", "TextNode", Some("1@1"), 0, fit);
+    label.text = "mm".into();
+    let main = json!({"title": "B", "x": 0, "y": 300, "w": 52, "h": 40, "layout": "row",
+        "layout_padding": 10, "layout_w": "fit", "layout_h": "fit"});
+    let row = json!({"x": 0, "y": 0, "w": 400, "h": 100, "layout": "row", "layout_gap": 10});
+    vec![
+        node("1@1", "ComponentMaster", Some("page"), 0, main),
+        label,
+        node("4@1", "Frame", Some("page"), 1, row),
+        node(
+            "5@1",
+            "ComponentInstance",
+            Some("4@1"),
+            0,
+            json!({"component": "1@1", "x": 0, "y": 0}),
+        ),
+        node(
+            "6@1",
+            "VectorPath",
+            Some("4@1"),
+            1,
+            at(62.0, 0.0, 20.0, 20.0),
+        ),
+    ]
+}
+
+fn x_of(ops: &[SceneOp], id: &str) -> Option<f64> {
+    ops.iter().find_map(|op| match op {
+        SceneOp::SetMeta { node, key, value } if node == id && key == "x" => value.as_f64(),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_stack_on_the_page_follows_the_copies_in_it() {
+    let scene = DesignScene::from_nodes("page", false, &stacks());
+    let wide = scene.get("5@1").unwrap().local.unwrap().width();
+    assert_eq!(wide, 52.0);
+    let insert = |node: &str| {
+        scene.with_layout(scene.component_ops(vec![SceneOp::EditText {
+            node: node.into(),
+            pos: 0,
+            delete: 0,
+            insert: "mm".into(),
+        }]))
+    };
+    // The main's text, then only this copy's.
+    assert_eq!(x_of(&insert("3@1"), "6@1"), Some(93.0));
+    let own = insert("5@1/3@1");
+    assert_eq!(x_of(&own, "6@1"), Some(93.0));
+    assert!(own.iter().all(|op| match op {
+        SceneOp::SetMeta { node, .. } => !is_virtual(node) && node != "1@1" && node != "3@1",
+        _ => false,
+    }));
+}
+
+#[test]
+fn a_layer_is_never_dropped_into_a_stack_inside_a_copy() {
+    let mut all = stacks();
+    all.push(node(
+        "7@1",
+        "ComponentInstance",
+        Some("page"),
+        2,
+        json!({"component": "8@1", "x": 500, "y": 0}),
+    ));
+    all.push(node(
+        "8@1",
+        "ComponentMaster",
+        None,
+        0,
+        json!({"w": 100, "h": 100}),
+    ));
+    let mut inner = at(0.0, 0.0, 100.0, 100.0);
+    inner["layout"] = json!("row");
+    all.push(node("9@1", "Frame", Some("8@1"), 0, inner));
+    let scene = DesignScene::from_nodes("page", false, &all);
+    let drop = scene
+        .stack_drop(&["6@1".into()], Point::new(550.0, 50.0), 480.0, 40.0)
+        .unwrap();
+    assert!(drop.line.is_none(), "it leaves its row for the page");
+    assert!(
+        matches!(&drop.ops[0], SceneOp::Move { parent: Some(p), .. } if p == "page"),
+        "{:?}",
+        drop.ops
+    );
+}
+
+#[test]
+fn a_copy_placed_over_a_stack_takes_a_place_in_it() {
+    let scene = DesignScene::from_nodes("page", false, &stacks());
+    let ops = scene.place_ops("1@1", Point::new(1.0, 1.0), "c");
+    let SceneOp::Create { parent, index, .. } = &ops[0] else {
+        panic!("{ops:?}");
+    };
+    assert_eq!((parent.as_deref(), *index), (Some("4@1"), Some(0)));
+}
+
+#[test]
+fn a_component_made_from_a_stack_hugs_it_and_a_detached_copy_stays_a_stack() {
+    let scene = DesignScene::from_nodes("page", false, &stacks());
+    let ops = scene.create_component_ops(&["4@1".into()], "c").unwrap();
+    let SceneOp::Create { meta, .. } = &ops[0] else {
+        panic!("{ops:?}");
+    };
+    let set = ["layout", "layout_w", "layout_h"].map(|k| meta[k].as_str());
+    assert_eq!(set, [Some("row"), Some("fit"), Some("fit")]);
+
+    let ops = scene.detach_ops(&["5@1".into()], || "d".into());
+    let SceneOp::Create { kind, meta, .. } = &ops[0] else {
+        panic!("{ops:?}");
+    };
+    assert_eq!(*kind, SceneNodeKind::Frame);
+    let set = ["layout", "layout_w", "layout_h"].map(|k| meta[k].as_str());
+    assert_eq!(set, [Some("row"), Some("fit"), Some("fit")]);
+    assert_eq!(meta["layout_padding"], json!(10));
+}

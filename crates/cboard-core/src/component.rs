@@ -2,6 +2,7 @@
 //! `ComponentInstance` is a copy with no children of its own. A copy is expanded when it is read
 //! and never written out: its layers are virtual, with ids `<copy>/<node of the main>`.
 
+use crate::layout::{self, SizeMode};
 use crate::scene::{valid_node_id, SceneError, SceneNodeKind};
 use crate::style::StyleSlot;
 use serde_json::{json, Map, Value};
@@ -27,6 +28,14 @@ pub const DEFAULT_SIZE: (f64, f64) = (160.0, 100.0);
 const MIN_SIZE: f64 = 4.0;
 /// What a copy takes from its main's own meta unless it sets its own.
 const APPEARANCE: [&str; 5] = ["fill", "stroke", "stroke_width", "radius", "opacity"];
+/// What a copy takes from a main that is a stack, whatever it stores itself.
+pub const STACK: [&str; 5] = [
+    layout::LAYOUT,
+    layout::GAP,
+    layout::PADDING,
+    layout::ALIGN,
+    layout::JUSTIFY,
+];
 
 /// What a copy may change about one layer of its main. The colour of text is its `Fill`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -149,7 +158,7 @@ pub struct CopyInfo {
     pub title: String,
     pub deleted: bool,
     /// What the copy's own box draws and where it is: its meta over its main's appearance, with
-    /// `x`, `y`, `w` and `h` filled in.
+    /// `x`, `y`, `w` and `h` filled in, and the main's layout when that is a stack.
     pub shown: Value,
 }
 
@@ -206,6 +215,8 @@ struct Expander<'a> {
     /// Mains being expanded, outermost first.
     open: Vec<&'a str>,
     out: Expansion,
+    /// Whether anything in the copy being expanded is a stack.
+    stacks: bool,
 }
 
 impl<'a> Expander<'a> {
@@ -227,6 +238,25 @@ impl<'a> Expander<'a> {
         for (key, or) in [("x", 0.0), ("y", 0.0), ("w", size.0), ("h", size.1)] {
             if num(meta, key).is_none() {
                 shown.insert(key.to_owned(), json!(or));
+            }
+        }
+        for key in STACK {
+            shown.remove(key);
+        }
+        let stack = main.filter(|m| layout::stack_axis(m.kind, m.meta).is_some());
+        if let Some(main) = stack {
+            self.stacks = true;
+            for key in STACK {
+                shown.extend(main.meta.get(key).map(|v| (key.to_owned(), v.clone())));
+            }
+            // It fits its contents as the main does, until it is given a size.
+            for (mode, side) in [(layout::WIDTH_MODE, "w"), (layout::HEIGHT_MODE, "h")] {
+                if layout::size_mode(meta, mode) == SizeMode::Fixed
+                    && layout::size_mode(main.meta, mode) == SizeMode::Fit
+                    && num(meta, side).is_none()
+                {
+                    shown.insert(mode.to_owned(), json!("fit"));
+                }
             }
         }
         let state = match main {
@@ -251,7 +281,11 @@ impl<'a> Expander<'a> {
             return;
         };
         let ratio = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
-        let scale = (ratio(size.0, own.0), ratio(size.1, own.1));
+        let scale = if stack.is_some() {
+            (1.0, 1.0)
+        } else {
+            (ratio(size.0, own.0), ratio(size.1, own.1))
+        };
         let overrides: Vec<(&str, Prop, &Value)> = meta
             .as_object()
             .into_iter()
@@ -263,6 +297,55 @@ impl<'a> Expander<'a> {
         self.open.push(main.id);
         self.children(id, main.id, id, scale, &overrides);
         self.open.pop();
+    }
+
+    /// Lays out the stacks of `copy`, whose layers are those from `from` on: its texts and its
+    /// size may not be those the main was laid out with.
+    fn lay_out(&mut self, copy: &str, from: usize) {
+        let Expansion { layers, copies } = &mut self.out;
+        let layers = &mut layers[from..];
+        let Some(root) = copies.get(copy) else { return };
+        let mut at: HashMap<&str, usize> = HashMap::with_capacity(layers.len() + 1);
+        at.insert(copy, 0);
+        at.extend(
+            layers
+                .iter()
+                .enumerate()
+                .map(|(i, l)| (l.id.as_str(), i + 1)),
+        );
+        // A copy acts as the frame its main is.
+        let holder = Some(SceneNodeKind::ComponentMaster);
+        let mut nodes = vec![layout::Node {
+            kind: holder,
+            parent: None,
+            meta: &root.shown,
+            text: "",
+            size: None,
+        }];
+        nodes.extend(layers.iter().map(|l| {
+            let inner = copies.get(&l.id);
+            layout::Node {
+                kind: inner.map_or(Some(l.kind), |_| holder),
+                parent: at.get(l.parent.as_str()).copied(),
+                meta: inner.map_or(&l.meta, |c| &c.shown),
+                text: &l.text,
+                size: None,
+            }
+        }));
+        let changes = layout::changes(&nodes);
+        for change in changes {
+            let put = |meta: &mut Value| meta[change.key] = json!(change.value);
+            let Some(i) = change.node.checked_sub(1) else {
+                if let Some(info) = copies.get_mut(copy) {
+                    put(&mut info.shown);
+                }
+                continue;
+            };
+            put(&mut layers[i].meta);
+            if let Some(info) = copies.get_mut(&layers[i].id) {
+                put(&mut info.shown);
+            }
+        }
     }
 
     /// The layers under node `from` of a main, as children of the virtual layer `parent`.
@@ -278,6 +361,7 @@ impl<'a> Expander<'a> {
         let list = self.index.children.get(from).cloned().unwrap_or_default();
         for node in list {
             let Some(kind) = node.kind else { continue };
+            self.stacks |= layout::stack_axis(node.kind, node.meta).is_some();
             if self.out.layers.len() >= MAX_COPIED_LAYERS {
                 if let Some(info) = self.out.copies.get_mut(copy) {
                     info.state = CopyState::TooLarge;
@@ -363,10 +447,16 @@ pub fn expand(nodes: &[Source<'_>], copies: &[&str]) -> Expansion {
         index: Index::new(nodes),
         open: Vec::new(),
         out: Expansion::default(),
+        stacks: false,
     };
     for id in copies {
         if let Some(node) = expander.index.nodes.get(id).copied() {
+            let from = expander.out.layers.len();
+            expander.stacks = false;
             expander.copy(node.id, node.meta);
+            if expander.stacks {
+                expander.lay_out(node.id, from);
+            }
         }
     }
     expander.out

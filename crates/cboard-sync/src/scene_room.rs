@@ -340,6 +340,12 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                             if let (Some(vv), Ok(meta)) = (relay_vv.as_mut(), LoroDoc::decode_import_blob_meta(payload, false)) {
                                                 vv.merge(&meta.partial_end_vv);
                                             }
+                                            // Stacks laid out after the merge go to the relay at once.
+                                            if let Some(vv) = relay_vv.as_mut() {
+                                                if let PushResult::SocketClosed = push_local(&mut ws, &scene, project, vv).await {
+                                                    break;
+                                                }
+                                            }
                                         }
                                         Err(e) => eprintln!(
                                             "cboard-sync: dropped remote update for project {project}: {e}"

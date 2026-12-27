@@ -456,6 +456,7 @@ pub enum CommandKind {
     Redo,
     Group,
     Ungroup,
+    WrapStack,
     RefreshProjects,
     Quit,
 }
@@ -588,6 +589,13 @@ pub fn build_commands(
             title: "Ungroup Selection".into(),
             hint: "Ctrl+Shift+G",
             kind: CommandKind::Ungroup,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:wrap-stack".into(),
+            group: "Canvas",
+            title: "Wrap Selection in a Stack".into(),
+            hint: "Shift+A",
+            kind: CommandKind::WrapStack,
         });
         cmds.push(PaletteCommand {
             id: "view:present".into(),
