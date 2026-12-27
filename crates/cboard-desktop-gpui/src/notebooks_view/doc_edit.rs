@@ -61,6 +61,9 @@ pub(super) struct DocEd {
     /// The anchor of a drag with the button down, and the last pointer position.
     pub drag: Option<Point<Pixels>>,
     pub drag_task: Option<Task<()>>,
+    /// What was last copied here with a picture in it, and the text the clipboard got for it:
+    /// other apps take only that.
+    pub copied: Option<(String, Vec<Block>)>,
     /// Text an input method has marked (composition): the range it covers, in source bytes.
     pub marked: Option<(usize, Range<usize>)>,
     /// Failed writes in a row (the retry waits longer each time and gives up after a few).
@@ -98,6 +101,7 @@ impl DocEd {
             reveal: Rc::new(Cell::new(false)),
             drag: None,
             drag_task: None,
+            copied: None,
             marked: None,
             failures: 0,
             skipped_read: false,
@@ -1012,12 +1016,20 @@ impl NotebooksView {
     }
 
     pub(super) fn ed_copy(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if !self.documents || self.ed.sel.is_empty() {
+        let sel = self.ed.sel;
+        let blocks = self.ed_blocks();
+        // A picture is selected by the caret standing on it.
+        let on_picture = self.ed.active && blocks.get(sel.head.block).is_some_and(de::is_picture);
+        if !self.documents || (sel.is_empty() && !on_picture) {
             return;
         }
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-            self.doc_selected_text(),
-        ));
+        let text = self.doc_selected_text();
+        let part = de::blocks_between(blocks, sel.start(), sel.end());
+        self.ed.copied = part
+            .iter()
+            .any(de::is_picture)
+            .then(|| (text.clone(), part));
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         if cut {
             self.ed_backspace(false, cx);
         }
@@ -1027,7 +1039,18 @@ impl NotebooksView {
         if self.paste_pictures(cx) {
             return;
         }
-        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        let copied = self.ed.copied.as_ref();
+        if let Some((_, part)) = copied.filter(|(of, _)| *of == *text.as_deref().unwrap_or("")) {
+            let part = part.clone();
+            self.ed.pending = None;
+            self.ed_edit(EditKind::Other, true, cx, |blocks, sel, ids| {
+                let at = de::delete_range(blocks, sel.start(), sel.end());
+                Some(Sel::caret(de::insert_blocks(blocks, at, &part, ids)))
+            });
+            return;
+        }
+        if let Some(text) = text {
             self.ed.pending = None;
             // A pasted line break is a new block: its own step, never merged into typing.
             let lines = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -1035,7 +1058,7 @@ impl NotebooksView {
         }
     }
 
-    fn ed_type_paste(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub(super) fn ed_type_paste(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.is_empty() || !self.docs_live() {
             return;
         }
@@ -1231,7 +1254,7 @@ impl NotebooksView {
         }
         self.ed.focus.focus(window, cx);
         self.doc_menu = None;
-        self.pictures.describing = None;
+        self.save_description(cx);
         if self.ed_blocks().is_empty() && !self.state.pages.is_empty() {
             // A new document has no block yet: the first click makes the paragraph to write in.
             self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
@@ -1954,6 +1977,11 @@ impl NotebooksView {
         if let Some(p) = self.picker.as_mut() {
             if let Some(n) = real.get(&p.block) {
                 p.block = n.clone();
+            }
+        }
+        if let Some(id) = self.pictures.describing.as_mut() {
+            if let Some(n) = real.get(id) {
+                *id = n.clone();
             }
         }
         self.ed.failures = 0;

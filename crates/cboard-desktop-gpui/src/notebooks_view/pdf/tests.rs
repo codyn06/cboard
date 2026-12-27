@@ -534,7 +534,35 @@ fn an_export_says_which_pdf_pages_it_had_to_leave_blank(cx: &mut TestAppContext)
     open.until(cx, "the note", |_, v| {
         v.error
             .as_ref()
-            .is_some_and(|e| e.contains("1 PDF page") && e.contains("not on this computer"))
+            .is_some_and(|e| e.contains("1 PDF page is not on this computer"))
     });
     live.stop();
+}
+
+#[gpui_kit::test]
+fn an_export_that_cannot_read_a_pdf_page_writes_nothing_and_says_so(cx: &mut TestAppContext) {
+    let mut live = Live::start();
+    let path = live.file("two.pdf", &two_pages());
+    let open = mount(cx, &live);
+    open.update(cx, |v, _, cx| v.import_pdf(path, cx));
+    open.until(cx, "the first page", |window, v| {
+        v.state.pages.len() == 2 && Open::shows(window, v, 0)
+    });
+    live.server.shutdown();
+    let target = live.dir.path().join("out.pdf");
+    open.update(cx, |v, _, cx| {
+        v.request_export(NotesExport::Notebook(Format::Pdf), cx)
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    while !cx.did_prompt_for_new_path() {
+        assert!(Instant::now() < deadline, "no save dialog");
+        open.step(cx, |_, _| {});
+    }
+    cx.simulate_new_path_selection(|_: &Path| Some(target.clone()));
+    open.until(cx, "the failure is shown", |_, v| {
+        v.error
+            .as_ref()
+            .is_some_and(|e| e.starts_with("Could not export") && e.contains("PDF page"))
+    });
+    assert!(!target.exists());
 }

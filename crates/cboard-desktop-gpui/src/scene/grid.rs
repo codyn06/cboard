@@ -48,7 +48,9 @@ pub fn grid_lines(frame: &Aabb, size: f64, view: &Aabb, zoom: f64) -> (Vec<f64>,
     }
     let along = |from: f64, to: f64, lo: f64, hi: f64| {
         let first = ((lo - from) / size).ceil().max(1.0);
-        (0..)
+        // Counted too: far enough out, adding a cell no longer changes the position.
+        let most = ((hi - lo) / size).max(0.0) as u32 + 2;
+        (0..most)
             .map(|i| from + (first + f64::from(i)) * size)
             .take_while(|&at| at < to && at <= hi)
             .collect()
@@ -163,6 +165,11 @@ mod tests {
             (vec![25.0], vec![20.0])
         );
         assert_eq!(grid_lines(&frame, 10.0, &all, 0.3), (vec![], vec![]));
+        // So far out that adding a cell changes nothing.
+        let absurd = Aabb::from_xywh(-1e300, 0.0, 2e300, 30.0);
+        let (xs, ys) = grid_lines(&absurd, 10.0, &all, 1.0);
+        assert!(xs.len() <= 52, "{}", xs.len());
+        assert_eq!(ys, [10.0, 20.0]);
     }
 
     #[test]

@@ -269,11 +269,7 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
+      # No cache: what runs next to the signing key is built or installed in this job.
       - name: Decide what to sign
         id: plan
         shell: bash
@@ -321,20 +317,25 @@ jobs:
           VERSION: ${{ steps.plan.outputs.version }}
         run: cargo run --release -p cboard-release --bin cboard-update-manifest -- create dist "$VERSION"
 
-      # The check reads the files as the app does, with the key built into it, so a wrong secret
-      # fails here instead of in every installed app.
-      - name: Sign update.json and check it
+      - name: Sign update.json
         if: steps.plan.outputs.sign == 'true' && github.ref_type == 'tag'
         shell: bash
         env:
-          VERSION: ${{ steps.plan.outputs.version }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           # cargo-packager reads the key and the password from these variables. Versions after 0.11.8
           # also want --app-version.
           cargo packager signer sign dist/update.json
-          cargo run --release -p cboard-release --bin cboard-update-manifest -- check dist "$VERSION"
+
+      # The check reads the files as the app does, with the key built into it, so a wrong secret
+      # fails here instead of in every installed app. It runs without the signing key.
+      - name: Check update.json
+        if: steps.plan.outputs.sign == 'true' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: cargo run --release -p cboard-release --bin cboard-update-manifest -- check dist "$VERSION"
 
       - name: Sign update.json with a throwaway key and check it (dry run)
         if: steps.plan.outputs.sign == 'true' && github.ref_type != 'tag'

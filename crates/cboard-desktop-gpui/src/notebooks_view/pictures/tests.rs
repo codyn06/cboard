@@ -435,3 +435,123 @@ fn exports_carry_the_pictures(cx: &mut TestAppContext) {
         }
     }
 }
+
+/// Opens the fields of the picture at `ix` and types both, without saving.
+fn describe(open: &Open, cx: &mut TestAppContext, ix: usize, alt: &str, caption: &str) {
+    let id = open.blocks(cx)[ix].id.clone();
+    let (alt, caption) = (alt.to_owned(), caption.to_owned());
+    open.update(cx, move |v, window, cx| {
+        v.describe_picture(&id, window, cx);
+        let ui = &v.pictures;
+        ui.alt.update(cx, |i, cx| i.set_value(alt, window, cx));
+        ui.caption
+            .update(cx, |i, cx| i.set_value(caption, window, cx));
+    });
+}
+
+#[gpui_kit::test]
+fn words_typed_for_a_picture_are_kept_unless_escape_is_pressed(cx: &mut TestAppContext) {
+    let live = Live::start();
+    let file = live.file("Cat.png", &encoded(image::ImageFormat::Png, 40, 20));
+    let open = mount(cx, &live);
+    open.update(cx, |v, _, cx| {
+        v.drop_pictures(&[file.clone(), file], None, cx)
+    });
+    open.until(cx, "both pictures show", |window, v| {
+        shows(window, v, 0) && shows(window, v, 1)
+    });
+    open.saved(cx);
+
+    // A click elsewhere in the document.
+    describe(&open, cx, 0, "A cat", "Tom");
+    let other = open.blocks(cx)[1].id.clone();
+    open.step(cx, |window, cx| {
+        window.click(format!("doc-picture-{other}"), cx)
+    });
+    assert_eq!(open.shape(cx), ["<A cat>", "<Cat>", ""]);
+
+    // The fields of another picture.
+    describe(&open, cx, 0, "A cat asleep", "Tom");
+    describe(&open, cx, 1, "A dog", "");
+    assert_eq!(open.shape(cx), ["<A cat asleep>", "<Cat>", ""]);
+
+    // Closing the window.
+    open.update(cx, |v, _, cx| v.commit_all(cx));
+    open.saved(cx);
+    assert_eq!(shape(&live.saved()), ["<A cat asleep>", "<A dog>", ""]);
+    assert_eq!(live.saved()[0].picture.as_ref().unwrap().caption, "Tom");
+
+    // Nothing typed is no edit.
+    describe(&open, cx, 1, "A dog", "");
+    open.update(cx, |v, _, cx| {
+        v.commit_all(cx);
+        assert!(!v.unsaved());
+    });
+
+    describe(&open, cx, 1, "A mouse", "");
+    open.step(cx, |window, cx| window.press("escape", cx));
+    open.update(cx, |v, _, cx| v.commit_all(cx));
+    assert_eq!(open.shape(cx), ["<A cat asleep>", "<A dog>", ""]);
+
+    // The project stops taking edits while the words are being typed.
+    describe(&open, cx, 1, "A mouse", "");
+    open.update(cx, |v, _, cx| {
+        v.set_editable(false, cx);
+        v.commit_all(cx);
+        assert!(v.edits_refused(cx));
+    });
+}
+
+#[gpui_kit::test]
+fn cut_and_copied_pictures_come_back_when_pasted(cx: &mut TestAppContext) {
+    let live = Live::start();
+    let file = live.file("Cat.png", &encoded(image::ImageFormat::Png, 40, 20));
+    let open = mount(cx, &live);
+    open.update(cx, |v, _, cx| {
+        v.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
+            if blocks.is_empty() {
+                blocks.push(de::blank(ids.next()));
+            }
+            Some(Sel::default())
+        });
+        v.ed.active = true;
+        v.ed_type_paste("one", cx);
+    });
+    open.update(cx, |v, _, cx| v.drop_pictures(&[file], None, cx));
+    open.until(cx, "the picture shows", |window, v| shows(window, v, 1));
+    assert_eq!(open.shape(cx), ["one", "<Cat>", ""]);
+    open.update(cx, |v, _, cx| v.ed_type_paste("two", cx));
+    open.saved(cx);
+
+    open.update(cx, |v, window, cx| v.ed_select_all(window, cx));
+    open.update(cx, |v, _, cx| v.ed_copy(true, cx));
+    assert_eq!(open.shape(cx), [""]);
+    open.update(cx, |v, _, cx| v.ed_paste(cx));
+    assert_eq!(open.shape(cx), ["one", "<Cat>", "two"]);
+    open.saved(cx);
+    assert_eq!(shape(&live.saved()), ["one", "<Cat>", "two"]);
+
+    // One picture, selected by a click.
+    let id = open.blocks(cx)[1].id.clone();
+    open.step(cx, |window, cx| {
+        window.click(format!("doc-picture-{id}"), cx)
+    });
+    open.update(cx, |v, _, cx| v.ed_copy(true, cx));
+    assert_eq!(open.shape(cx), ["one", "two"]);
+    open.update(cx, |v, _, cx| v.ed_paste(cx));
+    open.update(cx, |v, _, cx| v.ed_paste(cx));
+    assert_eq!(
+        open.shape(cx).iter().filter(|s| *s == "<Cat>").count(),
+        2,
+        "{:?}",
+        open.shape(cx)
+    );
+
+    // What was copied since, here or in another app, wins.
+    let before = open.shape(cx).len();
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("text".into())));
+    open.update(cx, |v, _, cx| v.ed_paste(cx));
+    let shape = open.shape(cx);
+    assert_eq!(shape.len(), before);
+    assert!(shape.iter().any(|s| s.contains("text")), "{shape:?}");
+}

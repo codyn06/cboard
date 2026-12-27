@@ -556,6 +556,7 @@ impl NotebooksView {
         else {
             return;
         };
+        self.save_description(cx);
         let ui = &self.pictures;
         ui.alt
             .update(cx, |i, cx| i.set_value(picture.alt.clone(), window, cx));
@@ -566,21 +567,53 @@ impl NotebooksView {
         cx.notify();
     }
 
-    /// Writes the two fields to the picture, as one undo step.
+    /// What the two fields say: alt text and caption.
+    fn typed_description(&self, cx: &gpui_kit::App) -> (String, String) {
+        let text = |input: &Entity<InputState>| input.read(cx).value().trim().to_owned();
+        (text(&self.pictures.alt), text(&self.pictures.caption))
+    }
+
+    /// The two fields are open and differ from the picture's words.
+    pub(super) fn description_typed_in(&self, cx: &gpui_kit::App) -> bool {
+        let Some(id) = &self.pictures.describing else {
+            return false;
+        };
+        let block = self.ed_blocks().iter().find(|b| b.id == *id);
+        let (alt, caption) = self.typed_description(cx);
+        block
+            .and_then(|b| b.picture.as_ref())
+            .is_some_and(|p| p.alt.trim() != alt || p.caption.trim() != caption)
+    }
+
+    /// Saves the two fields and gives the keyboard back to the document.
     pub fn commit_description(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pictures.describing.is_some() {
+            self.save_description(cx);
+            self.ed.focus.focus(window, cx);
+        }
+    }
+
+    /// Writes the two fields to the picture, as one undo step, and closes them. While the project
+    /// takes no edits they stay open with what was typed.
+    pub(super) fn save_description(&mut self, cx: &mut Context<Self>) {
+        if !self.docs_live() {
+            return;
+        }
+        let typed = self.description_typed_in(cx);
         let Some(id) = self.pictures.describing.take() else {
             return;
         };
-        let alt = self.pictures.alt.read(cx).value().trim().to_owned();
-        let caption = self.pictures.caption.read(cx).value().trim().to_owned();
+        cx.notify();
+        if !typed {
+            return;
+        }
+        let (alt, caption) = self.typed_description(cx);
         self.ed_edit(EditKind::Other, true, cx, |blocks, sel, _| {
             let picture = blocks.iter_mut().find(|b| b.id == id)?.picture.as_mut()?;
             picture.alt = alt;
             picture.caption = caption;
             Some(sel)
         });
-        self.ed.focus.focus(window, cx);
-        cx.notify();
     }
 
     /// The two fields under the picture being described.
