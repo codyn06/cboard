@@ -1071,6 +1071,100 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Why a file transfer was refused: the HTTP status and the server's error code and message.
+/// `status` is None when the server could not be reached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HttpFailure {
+    pub status: Option<u16>,
+    pub code: String,
+    pub message: String,
+}
+
+impl HttpFailure {
+    fn unreached(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
+
+    async fn of(res: reqwest::Response) -> Self {
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        let code = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["error"]["code"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        Self {
+            status: Some(status.as_u16()),
+            code,
+            message: extract_error_from_text(status, &text),
+        }
+    }
+}
+
+/// A file can take longer than the 10 s of an ordinary request: the server parses or renders it.
+const FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stored files and images: raw bytes rather than JSON.
+impl ApiClient {
+    /// `GET path` as bytes, such as a rendered page or an image named by its hash.
+    pub async fn fetch_bytes(&self, path: &str) -> Result<Vec<u8>, HttpFailure> {
+        self.fetch_session().await.map_err(HttpFailure::unreached)?;
+        let url = format!("{}{path}", self.base_url);
+        let mut req = self.http.get(&url).timeout(FILE_TIMEOUT);
+        if let Some(cookie) = self.current_cookie() {
+            req = req.header(COOKIE, cookie);
+        }
+        let unreached = |e| HttpFailure::unreached(format!("cannot reach {url}: {e}"));
+        let res = req.send().await.map_err(unreached)?;
+        if !res.status().is_success() {
+            return Err(HttpFailure::of(res).await);
+        }
+        res.bytes().await.map(|b| b.to_vec()).map_err(unreached)
+    }
+
+    /// `POST path` with a file as the body. A stale session is renewed once.
+    pub async fn upload(
+        &self,
+        path: &str,
+        content_type: &str,
+        data: Vec<u8>,
+    ) -> Result<Value, HttpFailure> {
+        let data = std::sync::Arc::new(data);
+        for attempt in 0..2 {
+            let sess = self.fetch_session().await.map_err(HttpFailure::unreached)?;
+            let url = format!("{}{path}", self.base_url);
+            let res = self
+                .http
+                .post(&url)
+                .timeout(FILE_TIMEOUT)
+                .header(ORIGIN, &self.base_url)
+                .header(COOKIE, &sess.cookie_pair)
+                .header(CSRF_HEADER, &sess.csrf_token)
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(data.to_vec())
+                .send()
+                .await
+                .map_err(|e| HttpFailure::unreached(format!("cannot reach {url}: {e}")))?;
+            if res.status().is_success() {
+                return res
+                    .json()
+                    .await
+                    .map_err(|e| HttpFailure::unreached(format!("invalid {path} JSON: {e}")));
+            }
+            let failure = HttpFailure::of(res).await;
+            let stale = failure.status == Some(401) || failure.code == "CSRF_REJECTED";
+            if attempt == 0 && stale {
+                self.clear_auth();
+                continue;
+            }
+            return Err(failure);
+        }
+        Err(HttpFailure::unreached("session refresh failed".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

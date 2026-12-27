@@ -293,7 +293,7 @@ pub struct Page {
     pub layers: Vec<String>,
     /// Strokes of every layer, by layer position then stroke position (ADR 0004).
     pub strokes: Vec<Stroke>,
-    /// A `PdfPage` (#285): its image comes from the server; it holds ink but no text blocks.
+    /// A `PdfPage` (#285): its image comes from the server; its text boxes are `TextNode`s.
     pub pdf: Option<PdfRef>,
 }
 
@@ -599,7 +599,8 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
             h: page_dim(&p.meta, "h", PAGE_DEFAULT_H),
             blocks: rows(&p.id)
                 .into_iter()
-                .filter(|b| b.kind == "RichBlock")
+                // A `RichBlock` may not sit under a `PdfPage`: a text box there is a `TextNode`.
+                .filter(|b| b.kind == "RichBlock" || (pdf.is_some() && b.kind == "TextNode"))
                 .map(block_of)
                 .collect(),
             layers: rows(&p.id)
@@ -2904,6 +2905,32 @@ mod tests {
         );
         assert_eq!(pages[2].h, 533.33);
         assert!(pages[0].pdf.is_none() && pages[3].pdf.is_none());
+    }
+
+    /// `RichBlock` may not sit under a `PdfPage`, so a text box there is a `TextNode`.
+    #[test]
+    fn a_text_node_on_a_pdf_page_is_a_text_box() {
+        let resp: SceneResponse = serde_json::from_value(json!({"nodes": [
+            {"id": "nb", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "n", "meta": {}},
+            {"id": "doc", "kind": "PdfDocument", "parent": "nb", "position": 0, "title": "", "meta": {"asset": "ab"}},
+            {"id": "p0", "kind": "PdfPage", "parent": "doc", "position": 0, "title": "", "meta": {"index": 0, "w": 816, "h": 1056}},
+            {"id": "t", "kind": "TextNode", "parent": "p0", "position": 0, "title": "", "text": "on the page", "meta": {"x": 10, "y": 20}},
+            {"id": "c", "kind": "SpatialCanvas", "parent": "nb", "position": 1, "title": "", "meta": {}},
+            {"id": "d", "kind": "TextNode", "parent": "c", "position": 0, "title": "", "text": "design text", "meta": {}},
+        ]}))
+        .unwrap();
+        let pages = pages_of(&resp, "nb");
+        let boxes: Vec<(&str, Option<f64>)> = pages[0]
+            .blocks
+            .iter()
+            .map(|b| (b.id.as_str(), b.x))
+            .collect();
+        assert_eq!(boxes, [("t", Some(10.0))]);
+        assert_eq!(text_of(&pages[0].blocks[0].spans), "on the page");
+        assert!(
+            pages[1].blocks.is_empty(),
+            "canvas pages read RichBlocks only"
+        );
     }
 
     #[test]

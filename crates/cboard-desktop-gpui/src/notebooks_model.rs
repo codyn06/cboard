@@ -1153,6 +1153,10 @@ pub fn clamp_box(page: &Page, x: f64, y: f64) -> (f64, f64) {
 /// A new text box at page-local `at` (clamped), with `color` when it is not the default ink.
 pub fn new_text_box_ops(page: &Page, at: (f64, f64), color: Option<&str>) -> Value {
     let mut ops = notes::add_block_ops(&page.id, None, Some(clamp_box(page, at.0, at.1)));
+    // A `RichBlock` may not sit under a `PdfPage`.
+    if page.pdf.is_some() {
+        ops[0]["kind"] = "TextNode".into();
+    }
     // In the create's own meta, so undo captures the box and its colour as one create.
     if let Some(c) = color.filter(|c| valid_color(c)) {
         ops[0]["meta"]["color"] = json!(c);

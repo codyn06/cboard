@@ -101,6 +101,18 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
+## PDF files
+
+In Notebooks, choose **Import PDF**, or drop a `.pdf` file on the notebook. The pages join the open
+notebook, or a new one named after the file when none is open. A file may be up to 50 MB and 498
+pages.
+
+Draw, highlight, erase, lasso and add text boxes on a PDF page as on any other page. Deleting one of
+its pages from the page list removes the whole PDF and what was written on it, and cannot be undone.
+
+The PDF file stays on the computer that imported it. In a shared project the other computers get the
+pages' places, ink and text, and show a notice instead of the page.
+
 ## Share a project
 
 Sharing connects computers through a relay. Anyone can run one: see
@@ -135,7 +147,7 @@ show no tray icons; there, closing the window always quits.
   `CBOARD_WEB_DIST` is ignored. Use the desktop app.
 - Your data stays. Whiteboards are copied into the project's canvases. Agents can still read the
   original boards and the journals through MCP, but the app has no screen for them.
-- PDF import and viewing are not in the new app yet.
+- PDF files can be imported into notebooks again: see [PDF files](#pdf-files).
 - v0.3.0 does not offer the new version as an update. Download the installer and run it.
 
 ## Moving from the npm package or the hosted service
