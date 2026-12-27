@@ -6,6 +6,7 @@ use crate::{
         render_canvas_surface, CanvasViewportEvent, CanvasViewportView, LeftRailEvent,
         LeftRailView, ZoomBenchState,
     },
+    cli_tool::{self, keeper::Keeper},
     color_picker::{ColorPickerEvent, ColorPickerView},
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
     graph_view::{
@@ -80,7 +81,7 @@ use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -325,6 +326,8 @@ pub struct LaunchConfig {
     pub update_url: Option<String>,
     /// Set when this copy can replace itself; else the Update button opens the download page.
     pub self_update: Option<SelfUpdate>,
+    /// The `cboard` command this app came with, and where to install it.
+    pub cli_tool: Option<cli_tool::Places>,
 }
 
 impl Default for LaunchConfig {
@@ -343,6 +346,7 @@ impl Default for LaunchConfig {
             bench_out: None,
             update_url: None,
             self_update: None,
+            cli_tool: None,
         }
     }
 }
@@ -489,6 +493,7 @@ pub struct CboardApp {
     annotate_ink_session: InkSession,
     prefs_path: Option<PathBuf>,
     updater: Entity<Updater>,
+    cli_keeper: Option<Entity<Keeper>>,
     theme_pref: ThemePreference,
     theme_mode: AppThemeMode,
     surface: Surface,
@@ -757,6 +762,14 @@ impl CboardApp {
         );
         let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
 
+        let cli_keeper = Keeper::shared(config.cli_tool.clone(), prefs.cli_tool.clone(), cx);
+        let sub_keeper = cli_keeper.as_ref().map(|keeper| {
+            cx.observe(keeper, |this, _, cx| {
+                this.remember_cli_tool(cx);
+                cx.notify();
+            })
+        });
+
         crate::touch_input::set_draw_with_finger(cx, prefs.draw_with_finger);
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
@@ -909,6 +922,7 @@ impl CboardApp {
             annotate_ink_session: InkSession::default(),
             prefs_path: config.prefs_path,
             updater,
+            cli_keeper,
             theme_pref,
             theme_mode,
             surface: initial_surface,
@@ -1034,6 +1048,9 @@ impl CboardApp {
                 sub_updater,
             ],
         };
+        app._subscriptions.extend(sub_keeper);
+        // It may have finished while there was no window.
+        app.remember_cli_tool(cx);
 
         if connect_live {
             if app.api.is_none() {
@@ -1204,6 +1221,23 @@ impl CboardApp {
         self.persist_prefs();
         self.updater.update(cx, |u, cx| u.set_auto(on, cx));
         cx.notify();
+    }
+
+    /// Saves which `cboard` command to keep up to date, as the keeper has it.
+    fn remember_cli_tool(&mut self, cx: &App) {
+        let keeper = self.cli_keeper.as_ref().map(|k| k.read(cx));
+        if let Some(kept) = keeper.and_then(Keeper::kept) {
+            if self.prefs.cli_tool.as_deref() != kept {
+                self.prefs.cli_tool = kept.map(Path::to_owned);
+                self.persist_prefs();
+            }
+        }
+    }
+
+    pub(crate) fn set_cli_tool(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(keeper) = &self.cli_keeper {
+            keeper.update(cx, |k, cx| k.set_on(on, cx));
+        }
     }
 
     pub fn set_draw_with_finger(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -5598,6 +5632,7 @@ impl Render for CboardApp {
                     update_line: self.updater.read(cx).status_line(),
                     update_checking: self.updater.read(cx).status() == CheckStatus::Checking,
                     check_for_updates: self.prefs.check_for_updates,
+                    cli_tool: self.cli_keeper.as_ref().map(|k| k.read(cx).view()),
                     draw_with_finger: self.prefs.draw_with_finger,
                     scroll_handle: &self.settings_scroll,
                 },

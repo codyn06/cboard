@@ -315,10 +315,14 @@ pub fn relaunch(restart: &Restart, target: &Target) -> Run {
 
 /// A new folder in `parent` with a name nobody can guess.
 fn scratch(parent: &Path) -> io::Result<PathBuf> {
+    scratch_named(parent, ".cboard-update-")
+}
+
+pub(crate) fn scratch_named(parent: &Path, prefix: &str) -> io::Result<PathBuf> {
     let mut name = [0; 8];
     getrandom::fill(&mut name).map_err(io::Error::other)?;
     let name: String = name.iter().map(|b| format!("{b:02x}")).collect();
-    let dir = parent.join(format!(".cboard-update-{name}"));
+    let dir = parent.join(format!("{prefix}{name}"));
     fs::create_dir(&dir)?;
     Ok(dir)
 }

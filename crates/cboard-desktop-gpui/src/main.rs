@@ -2,6 +2,7 @@
 
 use cboard_desktop_gpui::{
     assets::AppAssets,
+    cli_tool,
     instance::{claim, Claim, Instance, SHOW_WAIT},
     lifecycle,
     model::Surface,
@@ -171,6 +172,9 @@ fn main() {
         update_url: (!bench).then(|| RELEASE_URL.to_owned()),
         self_update: (!bench && embedded_server)
             .then(|| SelfUpdate::detect(&data_dir))
+            .flatten(),
+        cli_tool: (!bench && embedded_server)
+            .then(cli_tool::Places::detect)
             .flatten(),
     };
 
