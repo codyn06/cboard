@@ -30,6 +30,7 @@ No `.env` file is needed or loaded by any Rust binary. Optional process environm
 - `crates/cboard-cli/` — `cboard` CLI binary (`serve`, `mcp`, `setup`, `init`, `sync` and more; see `cboard --help`)
 - `crates/cboard-desktop-gpui/` — the native desktop app (GPUI) with the local server inside
 - `crates/cboard-notes/`, `crates/cboard-canvas/`, `crates/cboard-graph-layout/` — the app's note rules, canvas geometry and graph layout, without UI code
+- `crates/cboard-release/` — the latest published release and the signed update download, for the app and `cboard brief`
 - `crates/cboard-sync/` & `crates/cboard-relay/` — Loro CRDT sync engine and relay binary
 - `crates/cboard-context/` — code-layer indexing, docs/issues import and the connect kit (`cboard sync`, `cboard connect`, ...)
 
@@ -55,6 +56,14 @@ bash scripts/package-desktop.sh x86_64-unknown-linux-gnu deb,appimage
 Installing the result replaces an installed cboard and opens your real data. To try a Windows build without installing it, unpack it with `msiexec /a <file>.msi /qn TARGETDIR=<empty folder>` and run `cboard.exe --data-dir <temp folder> --port 0`.
 
 The installers are not signed. A fork that publishes its own needs its own `identifier` in `crates/cboard-desktop-gpui/packaging/packager.json` and its own `UpgradeCode` in `packaging/main.wxs`.
+
+The app updates itself only from releases signed with the key built into it. A fork needs its own key and
+its own releases: make a key pair with `cargo packager signer generate --path <file>`, put the private
+key and its password in the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and
+`TAURI_SIGNING_PRIVATE_KEY_PASSWORD`, and replace `PUBLIC_KEY` (the content of `<file>.pub`) and
+`DOWNLOAD_BASE` in `crates/cboard-release/src/update.rs`, and `RELEASE_URL` in
+`crates/cboard-release/src/lib.rs`. Never commit the private key. Without the secret, releases are
+published without update files and the app sends people to the download page.
 
 ## Verification
 

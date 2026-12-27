@@ -62,7 +62,12 @@ icon_assets!(
         TextAlignEnd,
         TextAlignJustify,
         TextAlignStart,
-        Ellipsis
+        Ellipsis,
+        Component,
+        Diamond,
+        LockOpen,
+        Crosshair,
+        Download
     ]
 );
 
@@ -90,24 +95,40 @@ impl AssetSource for AppAssets {
 mod tests {
     use super::*;
 
-    /// Every `AssetIcon::Name` a view draws must be in the bundle: a missing icon draws nothing,
-    /// which hid the Pages strip's collapse toggle.
+    fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+
+    /// Every icon a view names must be in the bundle: a missing icon draws nothing, which hid the
+    /// Pages strip's collapse toggle and the marks of components.
     #[test]
     fn every_icon_the_views_name_is_bundled() {
-        let sources = [
-            include_str!("notebooks_view.rs"),
-            include_str!("share_view.rs"),
-            include_str!("home_view.rs"),
-            include_str!("shell_view.rs"),
-            include_str!("palette_view.rs"),
-        ];
+        let mut all = Vec::new();
+        sources(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut all,
+        );
+        assert!(all.len() > 40, "the sources are read");
         let mut missing = Vec::new();
-        for src in sources {
-            for (at, _) in src.match_indices("AssetIcon::") {
-                let name: String = src[at + "AssetIcon::".len()..]
+        for src in &all {
+            let named = ["AssetIcon::", "ExtraIcon::", "IconName::"]
+                .into_iter()
+                .flat_map(|prefix| src.match_indices(prefix));
+            for (at, prefix) in named {
+                let name: String = src[at + prefix.len()..]
                     .chars()
                     .take_while(|c| c.is_ascii_alphanumeric())
                     .collect();
+                if !name.starts_with(|c: char| c.is_ascii_uppercase()) {
+                    continue;
+                }
                 let mut kebab = String::new();
                 let mut prev_digit = false;
                 for (i, c) in name.chars().enumerate() {

@@ -141,6 +141,50 @@ pub struct Block {
     /// Alignment, indent, font, size and divider of a document block: all optional meta, so a
     /// block written before they existed reads as the default.
     pub look: BlockLook,
+    /// An `ImageNode` standing between the text blocks of a document (#342); it has no text.
+    pub picture: Option<Box<Picture>>,
+}
+
+/// What an `ImageNode` of a document says about its picture. Agents write these too, so any part
+/// may be missing or wrong.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Picture {
+    /// The file's SHA-256, when `meta.asset` is one.
+    pub asset: Option<String>,
+    /// Width and height in pixels, when both are sensible.
+    pub size: Option<(u32, u32)>,
+    pub alt: String,
+    pub caption: String,
+    /// The file itself, only where an export needs it.
+    pub data: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+/// The largest width or height `meta` may claim for a picture.
+const MAX_PICTURE_SIDE: f64 = 100_000.0;
+
+fn picture_of(meta: &Value) -> Picture {
+    let text = |key| {
+        meta.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let side = |key| {
+        num(meta, key)
+            .filter(|v| (1.0..=MAX_PICTURE_SIDE).contains(v))
+            .map(|v| v.round() as u32)
+    };
+    Picture {
+        asset: meta
+            .get("asset")
+            .and_then(Value::as_str)
+            .filter(|a| a.len() == 64 && a.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase),
+        size: side("w").zip(side("h")),
+        alt: text("alt"),
+        caption: text("caption"),
+        data: None,
+    }
 }
 
 /// How a block of a document is laid out (`meta.align`, `indent`, `font`, `size`, `divider`).
@@ -282,6 +326,44 @@ impl ListStyle {
     }
 }
 
+/// What leads a block of a document: nothing, a bullet, its number in a run of numbered items
+/// (it restarts at 1 after any other block, and a deeper level counts on its own), or a task box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListMarker {
+    None,
+    Bullet,
+    Number(usize),
+    Task { checked: bool },
+}
+
+pub fn list_markers(blocks: &[Block]) -> Vec<ListMarker> {
+    // One counter per indent level: a numbered item counts on its level and restarts the deeper
+    // ones; any other block restarts its own level and every deeper one (a paragraph is level 0).
+    let mut runs = [0usize; MAX_INDENT as usize + 1];
+    blocks
+        .iter()
+        .map(|b| {
+            let style = (b.kind == RichBlockKind::List).then_some(b.list);
+            let level = if style.is_some() {
+                usize::from(b.look.indent)
+            } else {
+                0
+            };
+            if style == Some(ListStyle::Numbered) {
+                runs[level] += 1;
+                runs[level + 1..].fill(0);
+                return ListMarker::Number(runs[level]);
+            }
+            runs[level..].fill(0);
+            match style {
+                Some(ListStyle::Bullet) => ListMarker::Bullet,
+                Some(ListStyle::Task) => ListMarker::Task { checked: b.checked },
+                _ => ListMarker::None,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     pub id: String,
@@ -293,7 +375,7 @@ pub struct Page {
     pub layers: Vec<String>,
     /// Strokes of every layer, by layer position then stroke position (ADR 0004).
     pub strokes: Vec<Stroke>,
-    /// A `PdfPage` (#285): its image comes from the server; it holds ink but no text blocks.
+    /// A `PdfPage` (#285): its image comes from the server; its text boxes are `TextNode`s.
     pub pdf: Option<PdfRef>,
 }
 
@@ -549,6 +631,7 @@ fn block_of(n: &SceneNode) -> Block {
         y: num(&n.meta, "y"),
         w: num(&n.meta, "w"),
         look: BlockLook::from_meta(&n.meta),
+        picture: (n.kind == "ImageNode").then(|| Box::new(picture_of(&n.meta))),
     }
 }
 
@@ -599,7 +682,14 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
             h: page_dim(&p.meta, "h", PAGE_DEFAULT_H),
             blocks: rows(&p.id)
                 .into_iter()
-                .filter(|b| b.kind == "RichBlock")
+                // A `RichBlock` may not sit under a `PdfPage`: a text box there is a `TextNode`.
+                // A document's pictures stand between its blocks.
+                .filter(|b| {
+                    b.kind == "RichBlock"
+                        || (pdf.is_some() && b.kind == "TextNode")
+                        || (b.kind == "ImageNode"
+                            && p.meta.get("template").and_then(Value::as_str) == Some("doc"))
+                })
                 .map(block_of)
                 .collect(),
             layers: rows(&p.id)
@@ -1379,12 +1469,17 @@ fn escape(s: &str) -> String {
     o
 }
 
-/// Only web and mail links become `href`s.
-fn safe_href(v: &Value) -> Option<String> {
+/// The address of a link mark, if it is a web or mail one: the only kinds that stay links.
+pub(crate) fn web_href(v: &Value) -> Option<&str> {
     let s = v.as_str()?.trim();
     let lower = s.to_ascii_lowercase();
     (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
-        .then(|| escape(s))
+        .then_some(s)
+}
+
+/// Only web and mail links become `href`s.
+fn safe_href(v: &Value) -> Option<String> {
+    web_href(v).map(escape)
 }
 
 /// `[[wikilink:…]]` / `[[cite:…]]` tokens of one span's text drawn as chips. The chip keeps the
@@ -1880,6 +1975,45 @@ pub fn nearest_block(rects: &[(f64, f64, f64, f64)], pt: (f64, f64), max: f64) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_image_node_of_a_document_page_is_a_picture_among_its_blocks() {
+        let hash = "ab".repeat(32);
+        let resp = resp(json!([
+            {"id": "nb", "kind": "NotebookDoc", "position": 0, "title": "", "meta": {"format": "document"}},
+            {"id": "p", "kind": "SpatialCanvas", "parent": "nb", "position": 0, "title": "", "meta": {"template": "doc"}},
+            {"id": "a", "kind": "RichBlock", "parent": "p", "position": 0, "title": "", "meta": {}},
+            {"id": "i", "kind": "ImageNode", "parent": "p", "position": 1, "title": "",
+             "meta": {"asset": hash.to_uppercase(), "w": 640, "h": 480, "alt": "A cat", "caption": "Tom", "indent": 1}},
+            {"id": "bad", "kind": "ImageNode", "parent": "p", "position": 2, "title": "",
+             "meta": {"asset": "../../x", "w": 1e300, "h": -4, "alt": 7}},
+            {"id": "b", "kind": "RichBlock", "parent": "p", "position": 3, "title": "", "meta": {}},
+            {"id": "c", "kind": "SpatialCanvas", "parent": "nb", "position": 1, "title": "", "meta": {"template": "ruled"}},
+            {"id": "j", "kind": "ImageNode", "parent": "c", "position": 0, "title": "", "meta": {"asset": hash}},
+        ]));
+        let pages = pages_of(&resp, "nb");
+        let ids: Vec<&str> = pages[0].blocks.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["a", "i", "bad", "b"]);
+        let picture = pages[0].blocks[1].picture.as_deref().unwrap();
+        assert_eq!(
+            (
+                picture.asset.as_deref(),
+                picture.size,
+                picture.alt.as_str(),
+                picture.caption.as_str()
+            ),
+            (Some(hash.as_str()), Some((640, 480)), "A cat", "Tom")
+        );
+        assert_eq!(pages[0].blocks[1].look.indent, 1);
+        assert!(pages[0].blocks[1].spans.is_empty());
+        assert_eq!(
+            pages[0].blocks[2].picture.as_deref(),
+            Some(&Picture::default())
+        );
+        assert!(pages[0].blocks[0].picture.is_none());
+        // Canvas pages keep to their boxes.
+        assert!(pages[1].blocks.is_empty());
+    }
 
     #[test]
     fn a_block_without_look_meta_reads_as_the_default_and_bad_values_are_ignored() {
@@ -2663,6 +2797,7 @@ mod tests {
             y: None,
             w: None,
             look: BlockLook::default(),
+            picture: None,
         };
         let ops = split_ops("2@1", &b, 1);
         assert!(
@@ -2906,6 +3041,32 @@ mod tests {
         assert!(pages[0].pdf.is_none() && pages[3].pdf.is_none());
     }
 
+    /// `RichBlock` may not sit under a `PdfPage`, so a text box there is a `TextNode`.
+    #[test]
+    fn a_text_node_on_a_pdf_page_is_a_text_box() {
+        let resp: SceneResponse = serde_json::from_value(json!({"nodes": [
+            {"id": "nb", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "n", "meta": {}},
+            {"id": "doc", "kind": "PdfDocument", "parent": "nb", "position": 0, "title": "", "meta": {"asset": "ab"}},
+            {"id": "p0", "kind": "PdfPage", "parent": "doc", "position": 0, "title": "", "meta": {"index": 0, "w": 816, "h": 1056}},
+            {"id": "t", "kind": "TextNode", "parent": "p0", "position": 0, "title": "", "text": "on the page", "meta": {"x": 10, "y": 20}},
+            {"id": "c", "kind": "SpatialCanvas", "parent": "nb", "position": 1, "title": "", "meta": {}},
+            {"id": "d", "kind": "TextNode", "parent": "c", "position": 0, "title": "", "text": "design text", "meta": {}},
+        ]}))
+        .unwrap();
+        let pages = pages_of(&resp, "nb");
+        let boxes: Vec<(&str, Option<f64>)> = pages[0]
+            .blocks
+            .iter()
+            .map(|b| (b.id.as_str(), b.x))
+            .collect();
+        assert_eq!(boxes, [("t", Some(10.0))]);
+        assert_eq!(text_of(&pages[0].blocks[0].spans), "on the page");
+        assert!(
+            pages[1].blocks.is_empty(),
+            "canvas pages read RichBlocks only"
+        );
+    }
+
     #[test]
     fn pdf_urls_and_lazy_page_window() {
         assert_eq!(query_escape("a b&c/ü.pdf"), "a%20b%26c%2F%C3%BC.pdf");
@@ -3051,6 +3212,7 @@ mod tests {
             y: None,
             w: None,
             look: BlockLook::default(),
+            picture: None,
         }
     }
 

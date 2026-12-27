@@ -1,3 +1,5 @@
+mod export;
+
 use crate::{
     api::{is_loopback_base_url, ApiClient, SessionInfo, WsEvent},
     canvas_view::{
@@ -36,9 +38,9 @@ use crate::{
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
         color_meta_ops, create_node_ops, create_page_ops, created_nodes_from_reply,
-        created_page_id, delete_page_ops, field_ops, next_page_after_delete, next_page_title,
-        parse_paint_str, rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops,
-        CanvasTool, DesignPage, DesignScene, SceneClip, SceneOpsReply, SceneResponse,
+        created_page_id, delete_page_ops, next_page_after_delete, next_page_title, parse_paint_str,
+        rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops, CanvasTool, DesignPage,
+        DesignScene, GroupRefusal, SceneClip, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
     share_view::{
@@ -46,10 +48,12 @@ use crate::{
         RelayAction, ShareState,
     },
     theme::{apply_theme, hex, palette, AppThemeMode},
+    update::{CheckStatus, SelfUpdate, Updater},
 };
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
 use cboard_core::{
+    component::is_virtual,
     scene::{SceneOp, MAX_OPS_PER_CALL},
     undo::{CreatedNode, Pending, Replay, UndoHistory},
 };
@@ -83,6 +87,9 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+mod narrow_glue;
+mod presence_glue;
+
 actions!(
     cboard_desktop_gpui,
     [
@@ -110,9 +117,23 @@ actions!(
         CanvasCopy,
         CanvasPaste,
         CanvasDuplicate,
+        CanvasGroup,
+        CanvasUngroup,
+        CanvasCreateComponent,
+        CanvasWrapStack,
+        CanvasToggleHidden,
+        CanvasToggleLocked,
+        PresentFrames,
         Quit
     ]
 );
+
+mod canvas_features;
+mod components;
+mod layout_glue;
+mod present;
+pub use present::Presented;
+mod styles;
 
 /// How far each paste or duplicate lands from what it was copied from.
 const PASTE_OFFSET: f64 = 16.0;
@@ -260,6 +281,19 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-v", CanvasPaste, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-d", CanvasDuplicate, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-d", CanvasDuplicate, Some("CanvasWorkspace")),
+        KeyBinding::new("shift-a", CanvasWrapStack, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-g", CanvasGroup, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-g", CanvasGroup, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-alt-k", CanvasCreateComponent, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-alt-k", CanvasCreateComponent, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-alt-enter", PresentFrames, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-alt-enter", PresentFrames, Some("CanvasWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -287,6 +321,10 @@ pub struct LaunchConfig {
     pub initial_theme_override: Option<ThemePreference>,
     pub bench_zoom_steps: Option<usize>,
     pub bench_out: Option<PathBuf>,
+    /// Where to ask for the latest release; None never asks.
+    pub update_url: Option<String>,
+    /// Set when this copy can replace itself; else the Update button opens the download page.
+    pub self_update: Option<SelfUpdate>,
 }
 
 impl Default for LaunchConfig {
@@ -303,6 +341,8 @@ impl Default for LaunchConfig {
             initial_theme_override: None,
             bench_zoom_steps: None,
             bench_out: None,
+            update_url: None,
+            self_update: None,
         }
     }
 }
@@ -448,6 +488,7 @@ pub struct CboardApp {
     ink_session: InkSession,
     annotate_ink_session: InkSession,
     prefs_path: Option<PathBuf>,
+    updater: Entity<Updater>,
     theme_pref: ThemePreference,
     theme_mode: AppThemeMode,
     surface: Surface,
@@ -475,6 +516,8 @@ pub struct CboardApp {
     docs_mine: bool,
     /// A notebook (false) or document (true) to create once its view exists.
     pending_create: Option<bool>,
+    /// An export chosen in the palette, for its tab once that can read what is exported.
+    pending_export: Option<CommandKind>,
     user_doc_selection: NotebookSelection,
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
@@ -507,8 +550,12 @@ pub struct CboardApp {
     in_flight_write_target: Option<(String, String)>,
     /// Whether the write in flight creates layers. Those are not on the canvas until it is saved.
     in_flight_creates: bool,
+    /// Whether it also puts existing layers in a new one, which changes what their x and y mean.
+    in_flight_regroups: bool,
     next_write_id: u64,
     pending_ws_refetch: bool,
+    /// A main component to select once the page it is on has loaded.
+    pending_main: Option<String>,
     next_client_seq: u64,
     canvas_clipboard: Option<CanvasClipboard>,
     conn: ConnState,
@@ -517,6 +564,8 @@ pub struct CboardApp {
 
     sidebar: SidebarState,
     sidebar_drag: Option<SidebarDrag>,
+    presenting: Option<present::Presentation>,
+    narrow: crate::narrow::Panels,
 
     palette_open: bool,
     palette_input: Entity<InputState>,
@@ -560,6 +609,8 @@ pub struct CboardApp {
 
     left_rail_renders: Rc<Cell<usize>>,
 
+    presence: presence_glue::PresenceState,
+
     /// The window was asked to close and waits for the last writes, or for the user's answer.
     closing: bool,
     window: AnyWindowHandle,
@@ -574,6 +625,20 @@ pub struct CboardApp {
 impl Focusable for CboardApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// Whether a write puts existing layers in one that it creates.
+fn regroups(ops: &[SceneOp]) -> bool {
+    ops.iter().any(|op| matches!(op, SceneOp::Create { .. }))
+        && ops.iter().any(|op| matches!(op, SceneOp::Move { .. }))
+}
+
+fn places_layers(op: &SceneOp) -> bool {
+    match op {
+        SceneOp::Move { .. } => true,
+        SceneOp::SetMeta { key, .. } => ["x", "y", "w", "h"].contains(&key.as_str()),
+        _ => false,
     }
 }
 
@@ -684,6 +749,16 @@ impl CboardApp {
             }
         });
 
+        let updater = Updater::shared(
+            config.update_url.clone(),
+            config.self_update.clone(),
+            prefs.check_for_updates,
+            cx,
+        );
+        let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
+
+        crate::touch_input::set_draw_with_finger(cx, prefs.draw_with_finger);
+
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let api = if connect_live {
             ApiClient::new(config.server_url.clone()).ok().map(Arc::new)
@@ -774,8 +849,41 @@ impl CboardApp {
             InspectorEvent::ClearColor { node_id, target } => {
                 this.clear_layer_color(node_id, *target, cx);
             }
+            InspectorEvent::ToggleHidden { node_id } => {
+                let ids = [node_id.clone()];
+                this.toggle_layer_flag(&ids, crate::scene::Flag::Hidden, cx);
+            }
+            InspectorEvent::Component(action) => {
+                this.run_component_action(action.clone(), cx);
+            }
+            InspectorEvent::ToggleGrid { node_id } => {
+                this.toggle_frame_grid(node_id, cx);
+            }
+            InspectorEvent::SetFrameSize { node_id, w, h } => {
+                this.set_frame_size(node_id, *w, *h, cx);
+            }
+            InspectorEvent::Style {
+                node_id,
+                slot,
+                action,
+            } => {
+                this.commit_style(node_id, *slot, action, cx);
+            }
             InspectorEvent::DeleteSelection => {
                 this.delete_selected_layers(cx);
+            }
+            InspectorEvent::SetLink { node_id, target } => {
+                this.set_layer_link(node_id, target.as_deref(), cx);
+            }
+            InspectorEvent::SetLayout {
+                node_id,
+                key,
+                value,
+            } => {
+                this.set_layer_layout(node_id, key, value.clone(), cx);
+            }
+            InspectorEvent::ShowFrame { id } => {
+                this.zoom_to_layer_from_rail(id, cx);
             }
         });
 
@@ -790,14 +898,17 @@ impl CboardApp {
         });
 
         let sidebar = prefs.sidebar_state();
+        let presence = presence_glue::PresenceState::new(&viewport, theme_mode, cx);
 
         let mut app = Self {
+            presence,
             focus_handle,
             connect_live,
             prefs,
             ink_session: InkSession::default(),
             annotate_ink_session: InkSession::default(),
             prefs_path: config.prefs_path,
+            updater,
             theme_pref,
             theme_mode,
             surface: initial_surface,
@@ -821,6 +932,7 @@ impl CboardApp {
             // Documents opens on the user's own documents; the Workspace tab is one click away.
             docs_mine: true,
             pending_create: None,
+            pending_export: None,
             user_doc_selection: NotebookSelection::default(),
             notebook_selection: NotebookSelection::default(),
             notebooks_seed: None,
@@ -849,8 +961,10 @@ impl CboardApp {
             in_flight_write: None,
             in_flight_write_target: None,
             in_flight_creates: false,
+            in_flight_regroups: false,
             next_write_id: 0,
             pending_ws_refetch: false,
+            pending_main: None,
             next_client_seq: 0,
             canvas_clipboard: None,
             conn: if connect_live {
@@ -862,6 +976,8 @@ impl CboardApp {
             scene_generation: 0,
             sidebar,
             sidebar_drag: None,
+            presenting: None,
+            narrow: Default::default(),
             palette_open: false,
             palette_input,
             palette_scroll: ScrollHandle::new(),
@@ -915,6 +1031,7 @@ impl CboardApp {
                 sub_viewport,
                 sub_inspector,
                 sub_picker,
+                sub_updater,
             ],
         };
 
@@ -1080,6 +1197,20 @@ impl CboardApp {
             project: self.active_project_id.clone(),
             surface: self.surface,
         }
+    }
+
+    pub(crate) fn set_check_for_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.check_for_updates = on;
+        self.persist_prefs();
+        self.updater.update(cx, |u, cx| u.set_auto(on, cx));
+        cx.notify();
+    }
+
+    pub fn set_draw_with_finger(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.draw_with_finger = on;
+        crate::touch_input::set_draw_with_finger(cx, on);
+        self.persist_prefs();
+        cx.notify();
     }
 
     pub fn set_close_to_tray(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1373,6 +1504,10 @@ impl CboardApp {
         .detach();
     }
 
+    pub fn updater(&self) -> &Entity<Updater> {
+        &self.updater
+    }
+
     fn persist_prefs(&self) {
         let Some(path) = &self.prefs_path else {
             return;
@@ -1529,6 +1664,11 @@ impl CboardApp {
                             self.pending_ws_refetch = true;
                             self.maybe_flush_ws_refetch(cx);
                         }
+                    }
+                    // Cursors move often: only what they change is drawn again.
+                    WsEvent::Presence(msg) => {
+                        self.receive_presence(msg, cx);
+                        return;
                     }
                     WsEvent::GraphChanged => {
                         if let Some(graph) = &self.graph {
@@ -2042,6 +2182,7 @@ impl CboardApp {
                 }
             }
         }
+        self.update_presence(cx);
         cx.notify();
     }
 
@@ -2053,6 +2194,7 @@ impl CboardApp {
         self.edit_refused = false;
         self.flush_pending_canvas_edits(cx);
         self.pending_create = None;
+        self.pending_export = None;
         self.graph = None;
         self.saved_graph_state = None;
         self.docs = None;
@@ -2107,6 +2249,7 @@ impl CboardApp {
             self.persist_prefs();
         }
         self.clear_workspace_panes(true, false, false, None, None, cx);
+        self.update_presence(cx);
         self.conn = if self.api.is_none()
             || self.projects_error.is_some()
             || self.server_healthy == Some(false)
@@ -2167,7 +2310,13 @@ impl CboardApp {
             self.left_rail.update(cx, |rail, cx| {
                 rail.set_pages(resp.design_pages, active_page, cx);
             });
-            self.apply_scene_arc(scene_arc, pending_fit, cx);
+            self.apply_scene_arc(Arc::clone(&scene_arc), pending_fit, cx);
+            if let Some(main) = self.pending_main.take() {
+                if scene_arc.get(&main).is_some() {
+                    self.select_layers(vec![main.clone()], true, cx);
+                    self.zoom_to_layer_from_rail(&main, cx);
+                }
+            }
         } else {
             self.scene = None;
             self.confirmed_scene = None;
@@ -2832,6 +2981,9 @@ impl CboardApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        if surface != self.surface {
+            self.narrow.close();
+        }
         if self.surface == Surface::Canvas && surface != Surface::Canvas {
             self.flush_pending_canvas_edits(cx);
         }
@@ -2906,7 +3058,10 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_sidebars(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn toggle_sidebars(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.toggle_narrow_panels(window.as_deref_mut(), cx) {
+            return;
+        }
         match self.surface {
             Surface::Canvas => self.sidebar.toggle_both(),
             Surface::Notebooks | Surface::Documents => self.sidebar.toggle_left(),
@@ -2931,7 +3086,10 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_left_sidebar(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn toggle_left_sidebar(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.toggle_narrow_panel(ResizeSide::Left, window.as_deref_mut(), cx) {
+            return;
+        }
         self.sidebar.toggle_left();
         if !self.sidebar.left_open && self.modal.is_none() && !self.palette_open {
             if let Some(w) = window {
@@ -2946,7 +3104,14 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_right_sidebar(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+    pub fn toggle_right_sidebar(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.toggle_narrow_panel(ResizeSide::Right, window.as_deref_mut(), cx) {
+            return;
+        }
         self.sidebar.toggle_right();
         if !self.sidebar.right_open {
             if self.surface == Surface::Canvas {
@@ -2967,24 +3132,25 @@ impl CboardApp {
     }
 
     fn sync_sidebar_entities(&self, cx: &mut Context<Self>) {
+        let shown = self.shown_sidebar();
         if let Some(notebooks) = &self.notebooks {
             notebooks.update(cx, |n, cx| {
-                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                n.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(docs) = &self.docs {
             docs.update(cx, |d, cx| {
-                d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                d.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(mine) = &self.user_docs {
             mine.update(cx, |n, cx| {
-                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                n.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(graph) = &self.graph {
             graph.update(cx, |g, cx| {
-                g.set_inspector_sidebar(self.sidebar.right_open, self.sidebar.right_width, cx);
+                g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
             });
         }
     }
@@ -3063,6 +3229,7 @@ impl CboardApp {
         {
             view.update(cx, |v, cx| v.set_editable(editable, cx));
         }
+        self.update_presence(cx);
     }
 
     /// Lets go of the Notebooks view when another surface shows, unless it holds text the project
@@ -3124,7 +3291,7 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let ops = scene.move_selection_ops(ids, dx, dy);
+        let ops = scene.move_selection_ops(&scene.pickable(ids), dx, dy);
         if !ops.is_empty() {
             self.submit_scene_ops(ops, false, false, false, cx);
         }
@@ -3134,7 +3301,7 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let Some(origin) = scene.parent_origin(id) else {
+        let Some(origin) = scene.parent_origin(id).filter(|_| scene.is_pickable(id)) else {
             return;
         };
         let new_local = to_local(new_world, origin);
@@ -3152,8 +3319,12 @@ impl CboardApp {
         }
         let (parent, origin) = scene.parent_at(world_box.min);
         let local = to_local(world_box, origin);
+        let at = scene.insert_index(&parent, world_box.min);
         let cid = self.next_client_id();
-        if let Some(ops) = create_node_ops(tool, &parent, &local, &cid) {
+        if let Some(mut ops) = create_node_ops(tool, &parent, &local, &cid) {
+            if let Some(SceneOp::Create { index, .. }) = ops.first_mut() {
+                *index = at;
+            }
             let enter_inline = tool == CanvasTool::Text;
             self.submit_scene_ops(ops, false, true, enter_inline, cx);
         }
@@ -3174,6 +3345,11 @@ impl CboardApp {
     fn is_create_pending(&self) -> bool {
         (self.in_flight_write.is_some() && self.in_flight_creates)
             || self.write_queue.iter().any(|w| !w.optimistically_applied)
+    }
+
+    fn is_regroup_pending(&self) -> bool {
+        (self.in_flight_write.is_some() && self.in_flight_regroups)
+            || self.write_queue.iter().any(|w| regroups(&w.ops))
     }
 
     fn has_pending_write_for(&self, project_id: &str, page_id: Option<&str>) -> bool {
@@ -3230,7 +3406,7 @@ impl CboardApp {
         };
         let ops = match field {
             InspectorField::TextContent => text_edit_ops(node_id, &layer.node.text, raw),
-            _ => field_ops(layer, field.meta_key(), raw).filter(|ops| {
+            _ => scene.field_ops(layer, field.meta_key(), raw).filter(|ops| {
                 !ops.iter().all(|op| match op {
                     SceneOp::SetMeta { key, value, .. } => {
                         inspector_meta_unchanged(layer, key, value)
@@ -3401,11 +3577,22 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let ops = scene.delete_selection_ops(&self.selected_layers);
+        let going = scene.pickable(&self.selected_layers);
+        let ops = scene.delete_selection_ops(&going);
         if ops.is_empty() {
+            let inside_copy = self.selected_layers.iter().all(|id| is_virtual(id));
+            self.toast(
+                ToastKind::Warn,
+                if inside_copy {
+                    "Layers inside a copy are not deleted. Hide them or detach the copy."
+                } else {
+                    "Hidden and locked layers are not deleted here. Use the layer list."
+                },
+                cx,
+            );
             return;
         }
-        self.selected_layers.clear();
+        self.selected_layers.retain(|id| !going.contains(id));
         self.close_color_picker(None, cx);
         self.submit_scene_ops(ops, false, false, false, cx);
     }
@@ -3418,9 +3605,10 @@ impl CboardApp {
         let ids = scene
             .layers()
             .iter()
-            .filter(|l| l.world.is_some())
+            .filter(|l| l.world.is_some() && !l.hidden && !l.locked)
             .map(|l| l.node.id.clone())
             .collect();
+        let ids = scene.at_selection_level(ids, &[]);
         self.select_layers(ids, false, cx);
     }
 
@@ -3493,6 +3681,54 @@ impl CboardApp {
         true
     }
 
+    /// The page, when it can be regrouped: from another surface the canvas is out of sight, and
+    /// until new layers arrive they are not selected.
+    fn regroupable_scene(&self, cx: &App) -> Option<Arc<DesignScene>> {
+        let ready = self.surface == Surface::Canvas
+            && self.is_canvas_editable()
+            && !self.is_create_pending()
+            && !self.viewport.read(cx).is_dragging();
+        self.scene.clone().filter(|s| ready && s.can_restructure())
+    }
+
+    fn canvas_group(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.regroupable_scene(cx) else {
+            return;
+        };
+        let cid = self.next_client_id();
+        match scene.group_ops(&scene.unlocked(&self.selected_layers), &cid) {
+            Ok(ops) if ops.len() > MAX_OPS_PER_CALL => self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to group at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            ),
+            Ok(ops) => self.submit_scene_ops(ops, false, true, false, cx),
+            Err(GroupRefusal::Placement) => self.toast(
+                ToastKind::Warn,
+                "Ink, notebook blocks and components cannot go in a group",
+                cx,
+            ),
+            Err(GroupRefusal::Nothing) => {}
+        }
+    }
+
+    fn canvas_ungroup(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.regroupable_scene(cx) else {
+            return;
+        };
+        let (ops, released) = scene.ungroup_ops(&scene.unlocked(&self.selected_layers));
+        if ops.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to ungroup at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+        } else if !ops.is_empty() {
+            self.submit_scene_ops(ops, false, false, false, cx);
+            self.select_layers(released, false, cx);
+        }
+    }
+
     fn delete_layer_by_id(&mut self, id: String, cx: &mut Context<Self>) {
         if !self.is_canvas_editable() {
             return;
@@ -3518,7 +3754,13 @@ impl CboardApp {
         else {
             return;
         };
-        let ops = scene.move_selection_ops(&self.selected_layers, dx, dy);
+        let picked = scene.pickable(&self.selected_layers);
+        // In a stack an arrow moves a place, not a pixel.
+        if let Some(ops) = scene.stack_step_ops(&picked, dx, dy) {
+            self.submit_scene_ops(ops, false, false, false, cx);
+            return;
+        }
+        let ops = scene.move_selection_ops(&picked, dx, dy);
         if ops.is_empty() {
             return;
         }
@@ -3559,6 +3801,21 @@ impl CboardApp {
         ) else {
             return;
         };
+        if self.is_regroup_pending() && ops.iter().any(places_layers) {
+            return;
+        }
+        let ops = scene.with_layout(scene.tidy_groups(scene.component_ops(ops)));
+        if ops.is_empty() {
+            return;
+        }
+        if ops.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to change at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+            return;
+        }
         if !is_nudge {
             self.close_nudge_group();
         }
@@ -3752,6 +4009,7 @@ impl CboardApp {
             self.in_flight_write = Some(write_id);
             self.in_flight_write_target = Some((item.project_id.clone(), item.page_id.clone()));
             self.in_flight_creates = !item.optimistically_applied;
+            self.in_flight_regroups = regroups(&item.ops);
             let tx = self.event_tx.clone();
             let api_call = Arc::clone(&api);
             api.spawn_write(async move {
@@ -3834,6 +4092,8 @@ impl CboardApp {
         }
 
         if same_context {
+            // A kit item's main is made by the server; read it in place of the stand-in.
+            self.pending_ws_refetch |= components::places_kit_item(ops);
             if !optimistically_applied {
                 self.rebuild_optimistic_scene(cx);
             }
@@ -3845,6 +4105,7 @@ impl CboardApp {
                     .update(cx, |vp, cx| vp.request_inline_text_edit(tid, cx));
             }
             self.sync_undo_redo_ui(cx);
+            self.maybe_flush_ws_refetch(cx);
         }
     }
 
@@ -3942,6 +4203,7 @@ impl CboardApp {
             || self.workspace_editing
             || self.viewport.read(cx).is_editing_text()
             || self.inspector.read(cx).is_any_input_focused(window, cx)
+            || self.left_rail.read(cx).is_search_focused(window, cx)
             || (self.color_picker_target.is_some()
                 && self.color_picker.read(cx).is_hex_focused(window, cx))
             || self.search_input.focus_handle(cx).is_focused(window)
@@ -4308,6 +4570,7 @@ impl CboardApp {
                 canvases: pages.iter().map(|p| p.id.clone()).collect(),
                 designs: pages.iter().map(|p| p.id.clone()).collect(),
                 design_pages: pages,
+                styles: Default::default(),
             };
             self.apply_scene_response(&pid, Some(&id), resp, false, cx);
         }
@@ -4549,6 +4812,7 @@ impl CboardApp {
                         canvases: pages.iter().map(|p| p.id.clone()).collect(),
                         designs: pages.iter().map(|p| p.id.clone()).collect(),
                         design_pages: pages,
+                        styles: Default::default(),
                     };
                     self.modal = None;
                     self.apply_scene_response(&pid, next_page.as_deref(), resp, false, cx);
@@ -4656,6 +4920,11 @@ impl CboardApp {
             CommandKind::Share => self.open_share(cx),
             CommandKind::NewNotebook => self.create_notes(false, window_opt.as_deref_mut(), cx),
             CommandKind::NewDocument => self.create_notes(true, window_opt.as_deref_mut(), cx),
+            what @ (CommandKind::ExportDocument(_)
+            | CommandKind::ExportCanvas(_)
+            | CommandKind::ExportNotebook(_)) => {
+                self.start_export(what, window_opt.as_deref_mut(), cx)
+            }
             CommandKind::ToggleTheme => {
                 let next = match self.theme_mode {
                     AppThemeMode::AshDark => ThemePreference::Light,
@@ -4664,6 +4933,7 @@ impl CboardApp {
                 self.set_theme_preference(next, window_opt.as_deref_mut(), cx);
             }
             CommandKind::ToggleSidebars => self.toggle_sidebars(window_opt.as_deref_mut(), cx),
+            CommandKind::Present => self.present(cx),
             CommandKind::ZoomFit => self.viewport.update(cx, |vp, cx| vp.zoom_fit(cx)),
             CommandKind::ZoomReset => self.viewport.update(cx, |vp, cx| vp.zoom_reset(cx)),
             CommandKind::ZoomIn => self.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx)),
@@ -4671,6 +4941,9 @@ impl CboardApp {
                 .viewport
                 .update(cx, |vp, cx| vp.zoom_by_step(false, cx)),
             CommandKind::Undo => self.trigger_undo(cx),
+            CommandKind::Group => self.canvas_group(cx),
+            CommandKind::WrapStack => self.canvas_wrap_stack(cx),
+            CommandKind::Ungroup => self.canvas_ungroup(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
             CommandKind::Quit => cx.defer(lifecycle::quit),
@@ -4778,6 +5051,8 @@ impl CboardApp {
                 self.open_rename_layer_modal(id, current_name, None, cx);
             }
             LeftRailEvent::DeleteLayer(id) => self.delete_layer_by_id(id, cx),
+            LeftRailEvent::ToggleFlag { ids, flag } => self.toggle_layer_flag(&ids, flag, cx),
+            LeftRailEvent::Component(action) => self.run_component_action(action, cx),
         }
     }
 
@@ -4790,12 +5065,20 @@ impl CboardApp {
                 self.commit_canvas_move(&ids, dx, dy, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
+            CanvasViewportEvent::CommitStackDrop(ops) => {
+                self.submit_scene_ops(ops, false, false, false, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
             CanvasViewportEvent::CommitResize { id, new_world } => {
                 self.commit_canvas_resize(&id, new_world, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
             CanvasViewportEvent::CommitCreate { tool, world_box } => {
                 self.commit_canvas_create(tool, world_box, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::CommitPreset { preset, center } => {
+                self.commit_canvas_preset(preset, center, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
             CanvasViewportEvent::CommitTextEdit {
@@ -4814,14 +5097,21 @@ impl CboardApp {
             CanvasViewportEvent::DragEnded => {
                 self.maybe_flush_ws_refetch(cx);
             }
+            CanvasViewportEvent::UserNavigated => self.stop_following(cx),
+            CanvasViewportEvent::RequestExport(format) => self.export_canvas(format, cx),
             CanvasViewportEvent::RequestUndo => {
                 self.trigger_undo(cx);
             }
             CanvasViewportEvent::RequestRedo => {
                 self.trigger_redo(cx);
             }
+            CanvasViewportEvent::RequestPresent => self.present(cx),
             CanvasViewportEvent::EyedropperPick(hex) => {
                 self.apply_eyedropper_pick(&hex, cx);
+            }
+            CanvasViewportEvent::Component(action) => {
+                self.run_component_action(action, cx);
+                self.maybe_flush_ws_refetch(cx);
             }
         }
     }
@@ -5007,6 +5297,8 @@ impl CboardApp {
 impl Render for CboardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note_failures(cx);
+        self.follow_window_width(window, cx);
+        crate::touch_input::follow_last_input(window, cx);
         if let Some(initial_val) = self.pending_modal_input_init.take() {
             self.modal_input.update(cx, |input, cx| {
                 input.set_value(initial_val, window, cx);
@@ -5015,6 +5307,14 @@ impl Render for CboardApp {
         } else if self.pending_root_focus {
             self.pending_root_focus = false;
             self.focus_handle.focus(window, cx);
+        }
+        self.sync_presentation(cx);
+        // A presentation that just ended asks for the focus back.
+        if std::mem::take(&mut self.pending_root_focus) {
+            self.focus_handle.focus(window, cx);
+        }
+        if let Some(presentation) = self.render_presentation(cx) {
+            return presentation;
         }
         if let Some(initial_url) = self.pending_share_relay_url_init.take() {
             self.share_relay_url_input.update(cx, |input, cx| {
@@ -5089,7 +5389,11 @@ impl Render for CboardApp {
                 if let Some(mine) = self.user_docs.as_ref() {
                     let editable = self.is_canvas_editable();
                     mine.update(cx, |n, cx| {
-                        n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                        n.set_sidebar(
+                            self.shown_sidebar().left_open,
+                            self.shown_sidebar().left_width,
+                            cx,
+                        );
                         n.set_editable(editable, cx);
                     });
                 }
@@ -5137,7 +5441,11 @@ impl Render for CboardApp {
             if let Some(notebooks) = self.notebooks.as_ref() {
                 let editable = self.is_canvas_editable();
                 notebooks.update(cx, |n, cx| {
-                    n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                    n.set_sidebar(
+                        self.shown_sidebar().left_open,
+                        self.shown_sidebar().left_width,
+                        cx,
+                    );
                     n.set_editable(editable, cx);
                 });
             }
@@ -5145,11 +5453,15 @@ impl Render for CboardApp {
         if let (Some(api), Some(project)) = (self.api.clone(), self.active_project_id.clone()) {
             match self.surface {
                 Surface::Graph => {
-                    if self.jump.is_some() && !self.sidebar.right_open {
+                    if self.jump.is_some()
+                        && !self.reveal_right_panel_if_narrow()
+                        && !self.sidebar.right_open
+                    {
                         self.sidebar.right_open = true;
                         self.prefs.apply_sidebar(self.sidebar);
                         self.persist_prefs();
                     }
+                    let shown = self.shown_sidebar();
                     let graph = self.graph.get_or_insert_with(|| {
                         let saved = self.saved_graph_state.take();
                         let display = self.prefs.graph_display;
@@ -5185,11 +5497,7 @@ impl Render for CboardApp {
                     });
                     graph.update(cx, |g, cx| {
                         g.set_mode(self.theme_mode, cx);
-                        g.set_inspector_sidebar(
-                            self.sidebar.right_open,
-                            self.sidebar.right_width,
-                            cx,
-                        );
+                        g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
                         if let Some(id) = self.jump.take() {
                             g.jump(id, cx);
                         }
@@ -5211,9 +5519,10 @@ impl Render for CboardApp {
                         .detach();
                         self.docs = Some(docs);
                     }
+                    let shown = self.shown_sidebar();
                     if let Some(docs) = self.docs.as_ref() {
                         docs.update(cx, |d, cx| {
-                            d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                            d.set_sidebar(shown.left_open, shown.left_width, cx);
                             if let Some(path) = self.open_doc_path.take() {
                                 d.open_path(path, cx);
                             }
@@ -5234,6 +5543,7 @@ impl Render for CboardApp {
                 view.update(cx, |n, cx| n.create_notebook(cx));
             }
         }
+        self.run_pending_export(cx);
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
                 p,
@@ -5251,14 +5561,15 @@ impl Render for CboardApp {
             ),
             Surface::Canvas => render_canvas_surface(
                 p,
-                self.sidebar,
+                self.inline_sidebar(),
                 f32::from(window.viewport_size().width),
                 &self.left_rail,
                 &self.viewport,
                 &self.inspector,
-                self.color_picker_target
-                    .is_some()
-                    .then_some(&self.color_picker),
+                (self.color_picker_target.is_some()
+                    && self.narrow.open() != Some(ResizeSide::Right))
+                .then_some(&self.color_picker),
+                &self.presence.overlay,
                 cx,
             ),
             Surface::Settings => render_settings(
@@ -5284,6 +5595,10 @@ impl Render for CboardApp {
                     close_to_tray: self.prefs.close_to_tray,
                     tray_shown: lifecycle::tray_shown(cx),
                     mcp_copied: self.mcp_copied,
+                    update_line: self.updater.read(cx).status_line(),
+                    update_checking: self.updater.read(cx).status() == CheckStatus::Checking,
+                    check_for_updates: self.prefs.check_for_updates,
+                    draw_with_finger: self.prefs.draw_with_finger,
                     scroll_handle: &self.settings_scroll,
                 },
                 cx,
@@ -5432,6 +5747,8 @@ impl Render for CboardApp {
                     for ev in events {
                         this.handle_viewport_event(ev, cx);
                     }
+                } else if this.is_following() {
+                    this.stop_following(cx);
                 } else if this.surface == Surface::Canvas && this.viewport.read(cx).is_dragging() {
                     if this.viewport.update(cx, |vp, cx| vp.cancel_drag(cx)) {
                         this.maybe_flush_ws_refetch(cx);
@@ -5460,6 +5777,8 @@ impl Render for CboardApp {
                         .is_some_and(|n| n.update(cx, |n, cx| n.close_context_menu(cx)))
                 {
                     // Closed a Notebooks or Documents row menu.
+                } else if this.close_narrow_overlay(window, cx) {
+                    // Closed a panel lying over the page.
                 } else if this.surface == Surface::Graph {
                     if let Some(graph) = &this.graph {
                         if !graph.update(cx, |g, cx| g.clear_selection(cx)) {
@@ -5509,6 +5828,17 @@ impl Render for CboardApp {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(|this, _: &PresentFrames, _, cx| {
+                if this.surface == Surface::Canvas
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
+                    this.present(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.delete_selected_layers(cx);
@@ -5540,6 +5870,42 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &CanvasDuplicate, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.canvas_duplicate(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(Self::on_canvas_wrap_stack))
+            .on_action(cx.listener(|this, _: &CanvasGroup, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_group(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasUngroup, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_ungroup(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasCreateComponent, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.create_component(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasToggleHidden, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.toggle_selection_flag(crate::scene::Flag::Hidden, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasToggleLocked, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.toggle_selection_flag(crate::scene::Flag::Locked, cx);
                 } else {
                     cx.propagate();
                 }
@@ -5760,7 +6126,7 @@ impl Render for CboardApp {
                     )
                 },
             )
-            .child(body)
+            .child(self.narrow_body(body, p, f32::from(window.viewport_size().width), cx))
             .when_some(self.share.clone(), |this, st| {
                 this.child(render_share(
                     p,
@@ -5795,6 +6161,7 @@ impl Render for CboardApp {
                     cx,
                 ))
             })
+            .into_any_element()
     }
 }
 
@@ -5932,8 +6299,7 @@ impl CboardApp {
         viewport_w: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let narrow = viewport_w > 0.0 && viewport_w < 960.0;
-        let very_narrow = viewport_w > 0.0 && viewport_w < 780.0;
+        let (narrow, very_narrow) = self.top_bar_fit(viewport_w, cx);
         let (pill_label, tone) = status_pill(
             self.conn,
             self.active_project_id.is_some(),
@@ -5950,6 +6316,9 @@ impl CboardApp {
         div()
             .id("topbar")
             .h(px(44.0))
+            .when(crate::touch_input::last_input_was_touch(cx), |d| {
+                d.h(px(48.0))
+            })
             .w_full()
             .flex_none()
             .overflow_hidden()
@@ -5972,6 +6341,7 @@ impl CboardApp {
                         div()
                             .id("brand-home-btn")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .px(px(8.0))
                             .py(px(5.0))
@@ -6016,11 +6386,12 @@ impl CboardApp {
                         })
                     })
                     .when(self.surface.has_left_sidebar(), |this| {
-                        let open = self.sidebar.left_open;
+                        let open = self.shown_sidebar().left_open;
                         this.child(
                             div()
                                 .id("toggle-left-sidebar-btn")
                                 .test_support()
+                                .map(|d| crate::touch_input::target(d, cx))
                                 .flex_none()
                                 .size(px(28.0))
                                 .rounded(px(6.0))
@@ -6059,7 +6430,9 @@ impl CboardApp {
                     .when(!self.surface.has_left_sidebar(), |this| {
                         // Keeps the cluster width constant so nothing shifts between surfaces.
                         this.child(div().size(px(28.0)).flex_none())
-                    }),
+                    })
+                    // Last here: the project name truncates to make room, and the tabs stay put.
+                    .children(self.updater.read(cx).button(narrow, very_narrow)),
             )
             .child(
                 div()
@@ -6079,6 +6452,7 @@ impl CboardApp {
                         div()
                             .id(format!("nav-tab-{}", label))
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .px(px(if narrow { 7.0 } else { 10.0 }))
                             .py(px(5.0))
@@ -6097,33 +6471,36 @@ impl CboardApp {
                             } else {
                                 p.text_2
                             }))
-                            .child(
-                                div()
-                                    .text_size(px(if narrow { 12.0 } else { 13.0 }))
-                                    .font_weight(if active {
-                                        gpui_kit::FontWeight::MEDIUM
-                                    } else {
-                                        gpui_kit::FontWeight::NORMAL
-                                    })
-                                    .text_color(if active { p.accent_text } else { p.text_2 })
-                                    .child(label),
-                            )
+                            .when(!very_narrow || active, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(if narrow { 12.0 } else { 13.0 }))
+                                        .font_weight(if active {
+                                            gpui_kit::FontWeight::MEDIUM
+                                        } else {
+                                            gpui_kit::FontWeight::NORMAL
+                                        })
+                                        .text_color(if active { p.accent_text } else { p.text_2 })
+                                        .child(label),
+                                )
+                            })
                     })),
             )
             .child(
+                // No `min_w_0`: when room runs out the left side gives way, not these buttons.
                 div()
                     .flex_1()
-                    .min_w_0()
                     .flex()
                     .items_center()
                     .justify_end()
                     .gap(px(if narrow { 4.0 } else { 6.0 }))
                     .when(self.surface.has_right_sidebar(), |this| {
-                        let open = self.sidebar.right_open;
+                        let open = self.shown_sidebar().right_open;
                         this.child(
                             div()
                                 .id("toggle-right-sidebar-btn")
                                 .test_support()
+                                .map(|d| crate::touch_input::target(d, cx))
                                 .flex_none()
                                 .size(px(28.0))
                                 .rounded(px(6.0))
@@ -6167,6 +6544,7 @@ impl CboardApp {
                         div()
                             .id("palette-trigger")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .h(px(28.0))
                             .px(px(if narrow { 7.0 } else { 9.0 }))
@@ -6197,12 +6575,14 @@ impl CboardApp {
                                 )
                             }),
                     )
+                    .children(self.render_presence_bar(p, viewport_w, cx))
                     .child({
                         // Present on every surface so the bar keeps its width; inert without a project.
                         let can_share = self.active_project_id.is_some();
                         div()
                             .id("share-btn")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .flex_none()
                             .px(px(if narrow { 7.0 } else { 10.0 }))
                             .py(px(4.0))
@@ -6258,6 +6638,7 @@ impl CboardApp {
                     .child(
                         Button::new("settings-btn")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .selected(settings_active)
                             .icon(Icon::new(AssetIcon::Settings))
@@ -6269,6 +6650,7 @@ impl CboardApp {
                     .child(
                         Button::new("theme-toggle-btn")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .icon(if self.theme_mode.is_dark() {
                                 IconName::Sun
@@ -6514,6 +6896,7 @@ mod tests {
                         id: "page-1".into(),
                         title: "P1".into(),
                     }],
+                    styles: Default::default(),
                 };
                 a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
                 a.commit_inspector_field("r1", InspectorField::X, "24", cx);
@@ -6534,6 +6917,87 @@ mod tests {
             cx.run_until_parked();
         }
         (closes, cx.has_pending_prompt())
+    }
+
+    #[gpui_kit::test]
+    fn an_update_restart_asks_about_unsaved_edits_and_keep_open_cancels_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_keybindings(cx);
+        });
+        let (_requests, rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = LaunchConfig {
+            embedded_server: true,
+            server_url: "http://127.0.0.1:1".into(),
+            ..LaunchConfig::default()
+        };
+        cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+        cx.run_until_parked();
+        let window = cx.windows()[0].downcast::<Root>().unwrap();
+        let app = window
+            .update(cx, |root, _, _| {
+                root.view().clone().downcast::<CboardApp>().unwrap()
+            })
+            .unwrap();
+        app.update(cx, |a, cx| {
+            let text = crate::scene::SceneNode {
+                id: "t1".into(),
+                kind: "TextNode".into(),
+                parent: Some("page-1".into()),
+                position: 0,
+                title: String::new(),
+                text: "Old".into(),
+                meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+            };
+            let resp = SceneResponse {
+                nodes: vec![text],
+                truncated: false,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                design_pages: vec![DesignPage {
+                    id: "page-1".into(),
+                    title: "P1".into(),
+                }],
+                styles: Default::default(),
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+            a.viewport
+                .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx))
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        })
+        .unwrap();
+        app.update(cx, |a, cx| {
+            a.handle_event(
+                AppEvent::Ws(a.ws_generation, WsEvent::Conn(ConnState::ReadOnly)),
+                cx,
+            )
+        });
+        cx.update(crate::update::restart_for_test);
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        assert!(cx.has_pending_prompt(), "quitting asks first");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        // Quitting later, for any other reason, installs nothing.
+        cx.update(lifecycle::quit);
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        cx.simulate_prompt_answer("Close anyway");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert!(cx.update(crate::update::take_confirmed).is_none());
     }
 
     #[gpui_kit::test]
@@ -6572,6 +7036,7 @@ mod tests {
                     id: "page-1".into(),
                     title: "P1".into(),
                 }],
+                styles: Default::default(),
             };
             a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
         });
@@ -6649,7 +7114,14 @@ mod tests {
             window.render_frame(cx);
             app.read(cx).focus_handle.clone().focus(window, cx);
             window.render_frame(cx);
-            for key in ["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-d"] {
+            for key in [
+                "ctrl-a",
+                "ctrl-c",
+                "ctrl-v",
+                "ctrl-d",
+                "ctrl-g",
+                "ctrl-shift-g",
+            ] {
                 window.press(key, cx);
             }
             let app = app.read(cx);
@@ -6712,6 +7184,111 @@ mod tests {
             // These copies are not here yet, so a second set would land on them.
             window.press("ctrl-d", cx);
             assert_eq!(creates(app.read(cx)), [27.0]);
+        })
+        .unwrap();
+    }
+
+    /// `n` paths under `parent`, 80 by 40.
+    fn paths(n: i64, parent: &str) -> Vec<crate::scene::SceneNode> {
+        (0..n)
+            .map(|i| crate::scene::SceneNode {
+                id: format!("{i}@1"),
+                kind: "VectorPath".into(),
+                parent: Some(parent.into()),
+                position: i,
+                title: String::new(),
+                text: String::new(),
+                meta: serde_json::json!({"x": 10 + i, "y": 10 + i, "w": 80.0, "h": 40.0}),
+            })
+            .collect()
+    }
+
+    fn open_scene(
+        cx: &mut TestAppContext,
+        app: &Entity<CboardApp>,
+        nodes: Vec<crate::scene::SceneNode>,
+    ) {
+        app.update(cx, |a, cx| {
+            let scene = SceneResponse {
+                nodes,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                ..SceneResponse::default()
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
+        });
+        set_conn(cx, app, ConnState::Live);
+    }
+
+    #[gpui_kit::test]
+    fn a_group_too_large_for_one_write_is_not_made_in_part(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        // A create, then a move and two positions each: 601 operations.
+        open_scene(cx, &app, paths(200, "page-1"));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-g", cx);
+            let app = app.read(cx);
+            assert_eq!(app.scene().unwrap().layers().len(), 200);
+            assert!(!app.can_undo());
+            let toast = &app.toasts.last().expect("a warning").message;
+            assert!(toast.contains("limit 500"), "{toast}");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_group_too_large_to_resize_in_one_write_says_so(cx: &mut TestAppContext) {
+        let (_window, app) = test_app(cx);
+        let mut nodes = paths(200, "g");
+        nodes.insert(
+            0,
+            crate::scene::SceneNode {
+                id: "g".into(),
+                kind: "Group".into(),
+                parent: Some("page-1".into()),
+                position: 0,
+                title: String::new(),
+                text: String::new(),
+                meta: serde_json::json!({"x": 0.0, "y": 0.0}),
+            },
+        );
+        open_scene(cx, &app, nodes);
+        app.update(cx, |a, cx| {
+            let before = a.scene().unwrap().get("0@1").unwrap().world;
+            a.commit_canvas_resize("g", Aabb::from_xywh(0.0, 0.0, 900.0, 900.0), cx);
+            assert_eq!(a.scene().unwrap().get("0@1").unwrap().world, before);
+            assert!(!a.can_undo());
+            assert_eq!(a.toasts.len(), 1);
+            let toast = &a.toasts[0].message;
+            assert!(toast.contains("limit 500"), "{toast}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn layers_on_their_way_into_a_group_are_not_moved_from_their_old_place(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = test_app(cx);
+        open_scene(cx, &app, paths(2, "page-1"));
+        app.update(cx, |a, _| {
+            a.api = Some(Arc::new(ApiClient::unanswered()));
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-g", cx);
+            assert!(app.read(cx).is_create_pending(), "the group is saving");
+            window.press("right", cx);
+            app.update(cx, |a, cx| {
+                a.commit_canvas_move(&["0@1".to_owned()], 5.0, 5.0, cx);
+                assert!(a.write_queue.is_empty());
+            });
         })
         .unwrap();
     }
@@ -6947,6 +7524,7 @@ mod tests {
                 canvases: vec!["page-1".into(), "page-2".into()],
                 designs: vec!["page-1".into(), "page-2".into()],
                 design_pages: vec![page("page-1"), page("page-2")],
+                styles: Default::default(),
             };
             a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
             a.viewport

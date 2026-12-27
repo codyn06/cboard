@@ -1,7 +1,9 @@
+use crate::presence::TAG_EPHEMERAL;
 use crate::{
     model::{ConnState, ProjectEntry},
     scene::{SceneOpsReply, SceneResponse},
 };
+use cboard_core::presence::Ephemeral;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
 use reqwest::Method;
@@ -35,6 +37,8 @@ pub enum WsEvent {
     Conn(ConnState),
     SceneChanged,
     GraphChanged,
+    /// Someone else's cursor, selection or view.
+    Presence(Ephemeral),
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +182,8 @@ pub struct ApiClient {
     auth: Arc<Mutex<AuthState>>,
     auth_lock: Arc<AsyncMutex<()>>,
     ws_cancel: Mutex<Option<watch::Sender<bool>>>,
+    /// Presence frames on their way out of the open scene socket.
+    ws_out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
 }
 
 impl ApiClient {
@@ -219,6 +225,7 @@ impl ApiClient {
             auth: Arc::new(Mutex::new(AuthState::default())),
             auth_lock: Arc::new(AsyncMutex::new(())),
             ws_cancel: Mutex::new(None),
+            ws_out: Mutex::new(None),
         })
     }
 
@@ -756,6 +763,11 @@ impl ApiClient {
         if let Ok(mut guard) = self.ws_cancel.lock() {
             *guard = Some(cancel_tx);
         }
+        // Presence is worthless late, so little is held and the rest is dropped.
+        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(16);
+        if let Ok(mut guard) = self.ws_out.lock() {
+            *guard = Some(out_tx);
+        }
 
         let base_url = self.base_url.clone();
         let project_id = project_id.to_owned();
@@ -821,10 +833,16 @@ impl ApiClient {
                     res = connect_async(req) => res,
                 };
                 if let Ok((mut stream, _)) = connect_res {
+                    while out_rx.try_recv().is_ok() {}
                     loop {
                         tokio::select! {
                             _ = cancel_rx.changed() => {
                                 return;
+                            }
+                            Some(frame) = out_rx.recv() => {
+                                if stream.send(Message::Binary(frame.into())).await.is_err() {
+                                    break;
+                                }
                             }
                             msg = stream.next() => {
                                 match msg {
@@ -852,6 +870,13 @@ impl ApiClient {
                                                     let _ = tx.send(WsEvent::SceneChanged);
                                                 }
                                                 _ => {}
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Binary(frame))) => {
+                                        if let Some((&TAG_EPHEMERAL, payload)) = frame.split_first() {
+                                            if let Ok(msg) = Ephemeral::decode(payload) {
+                                                let _ = tx.send(WsEvent::Presence(msg));
                                             }
                                         }
                                     }
@@ -895,6 +920,15 @@ impl ApiClient {
         });
 
         rx
+    }
+
+    /// Sends a binary frame on the open scene socket, if it has room.
+    pub fn send_scene_frame(&self, frame: Vec<u8>) {
+        if let Ok(guard) = self.ws_out.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.try_send(frame);
+            }
+        }
     }
 
     pub fn stop_scene_ws(&self) {
@@ -1068,6 +1102,108 @@ pub(crate) struct AbortOnDrop(pub tokio::task::AbortHandle);
 impl Drop for AbortOnDrop {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+/// Why a file transfer was refused: the HTTP status and the server's error code and message.
+/// `status` is None when the server could not be reached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HttpFailure {
+    pub status: Option<u16>,
+    pub code: String,
+    pub message: String,
+}
+
+impl HttpFailure {
+    fn unreached(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
+
+    async fn of(res: reqwest::Response) -> Self {
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        let code = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["error"]["code"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        Self {
+            status: Some(status.as_u16()),
+            code,
+            message: extract_error_from_text(status, &text),
+        }
+    }
+}
+
+/// A file can take longer than the 10 s of an ordinary request: the server parses or renders it.
+const FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stored files and images: raw bytes rather than JSON.
+impl ApiClient {
+    /// `GET path` as bytes, such as a rendered page or an image named by its hash.
+    pub async fn fetch_bytes(&self, path: &str) -> Result<Vec<u8>, HttpFailure> {
+        self.fetch_session().await.map_err(HttpFailure::unreached)?;
+        let url = format!("{}{path}", self.base_url);
+        let mut req = self.http.get(&url).timeout(FILE_TIMEOUT);
+        if let Some(cookie) = self.current_cookie() {
+            req = req.header(COOKIE, cookie);
+        }
+        let unreached = |e| HttpFailure::unreached(format!("cannot reach {url}: {e}"));
+        let res = req.send().await.map_err(unreached)?;
+        if !res.status().is_success() {
+            return Err(HttpFailure::of(res).await);
+        }
+        res.bytes().await.map(|b| b.to_vec()).map_err(unreached)
+    }
+
+    /// [`Self::fetch_bytes`] for a thread that may wait, such as an export's.
+    pub fn fetch_bytes_blocking(&self, path: &str) -> Result<Vec<u8>, HttpFailure> {
+        match &self.runtime {
+            Some(rt) => rt.block_on(self.fetch_bytes(path)),
+            None => Err(HttpFailure::unreached("cboard is closing".to_owned())),
+        }
+    }
+
+    /// `POST path` with a file as the body. A stale session is renewed once.
+    pub async fn upload(
+        &self,
+        path: &str,
+        content_type: &str,
+        data: Vec<u8>,
+    ) -> Result<Value, HttpFailure> {
+        let data = std::sync::Arc::new(data);
+        for attempt in 0..2 {
+            let sess = self.fetch_session().await.map_err(HttpFailure::unreached)?;
+            let url = format!("{}{path}", self.base_url);
+            let res = self
+                .http
+                .post(&url)
+                .timeout(FILE_TIMEOUT)
+                .header(ORIGIN, &self.base_url)
+                .header(COOKIE, &sess.cookie_pair)
+                .header(CSRF_HEADER, &sess.csrf_token)
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(data.to_vec())
+                .send()
+                .await
+                .map_err(|e| HttpFailure::unreached(format!("cannot reach {url}: {e}")))?;
+            if res.status().is_success() {
+                return res
+                    .json()
+                    .await
+                    .map_err(|e| HttpFailure::unreached(format!("invalid {path} JSON: {e}")));
+            }
+            let failure = HttpFailure::of(res).await;
+            let stale = failure.status == Some(401) || failure.code == "CSRF_REJECTED";
+            if attempt == 0 && stale {
+                self.clear_auth();
+                continue;
+            }
+            return Err(failure);
+        }
+        Err(HttpFailure::unreached("session refresh failed".into()))
     }
 }
 

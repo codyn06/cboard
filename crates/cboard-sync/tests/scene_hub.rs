@@ -1,7 +1,7 @@
 //! The per-project scene hub works without any relay or room loop: validated publish and
 //! subscribe, sender ids, and lag dropping frames.
 
-use cboard_core::presence::{AssetNotify, CursorState, Ephemeral};
+use cboard_core::presence::{AssetNotify, CursorState, Ephemeral, ViewState};
 use cboard_storage::Db;
 use cboard_sync::{
     client::{TAG_ASSET_NOTIFY, TAG_EPHEMERAL, TAG_UPDATE},
@@ -106,4 +106,32 @@ async fn a_lagging_receiver_loses_frames() {
     assert!(matches!(rx.recv().await, Err(RecvError::Lagged(10))));
     // It continues with the oldest frame still buffered.
     assert_eq!(&*rx.recv().await.unwrap().bytes, cursor(10.0).as_slice());
+}
+
+/// Apps without the view kind reject it here exactly as they reject any other unknown kind.
+#[tokio::test]
+async fn the_hub_passes_a_view_frame_and_drops_a_kind_it_does_not_know() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let hub = manager(&tmp).scene_hub("p1");
+    let mut rx = hub.subscribe();
+    let mut view = vec![TAG_EPHEMERAL];
+    view.extend(
+        Ephemeral::View(ViewState {
+            peer: 1,
+            page_id: "page-1".into(),
+            x: 1.0,
+            y: 2.0,
+            zoom: 1.0,
+            following: 0,
+        })
+        .encode()
+        .unwrap(),
+    );
+    assert!(hub.publish(1, &view));
+    assert_eq!(&*rx.recv().await.unwrap().bytes, view.as_slice());
+
+    let mut unknown = view.clone();
+    unknown[2] = 99;
+    assert!(!hub.publish(1, &unknown));
+    assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
 }

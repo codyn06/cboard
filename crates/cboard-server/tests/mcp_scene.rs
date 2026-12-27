@@ -264,3 +264,36 @@ async fn inspect_ui_frame_reads_frames_made_over_http() {
     assert_eq!(nodes[1]["meta"]["shape"], "ellipse");
     assert_eq!(nodes[1]["meta"]["fill"], "#ff0000");
 }
+
+#[tokio::test]
+async fn agents_apply_styles_by_name_and_read_them_resolved() {
+    let mut w = world().await;
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [
+            {"op": "create", "kind": "SpatialCanvas", "client_id": "c"},
+            {"op": "create", "kind": "VectorPath", "parent": "$c", "client_id": "r"},
+            {"op": "set_style", "name": "Brand", "value": "#111111"},
+            {"op": "apply_style", "node": "$r", "slot": "fill", "name": "Brand"},
+            {"op": "set_style", "name": "Brand", "value": "#222222"}
+        ]}),
+    )
+    .await;
+    let rect = data(&r)["created"][1]["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = tool(&mut w, "get_design_tokens", json!({})).await;
+    assert_eq!(data(&r)["modes"]["default"]["Brand"]["value"], "#222222");
+    let r = tool(&mut w, "inspect_ui_frame", json!({"node_id": rect})).await;
+    assert_eq!(data(&r)["nodes"][0]["meta"]["fill"], "#222222");
+
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [{"op": "apply_style", "node": rect, "slot": "fill", "name": "Nope"}]}),
+    )
+    .await;
+    assert!(r.json().to_string().contains("STYLE_NOT_FOUND"));
+}

@@ -1,10 +1,17 @@
 //! Cached right-hand `PROPERTIES` inspector for the GPUI Canvas workspace.
 
+mod component;
+mod frame;
+mod layout;
+mod links;
+mod styles;
+
 use crate::{
     canvas_view::shape_icon,
-    scene::{field_value, parse_css_color, DesignScene, Layer, Shape},
+    scene::{field_value, parse_css_color, DesignScene, Layer, Shape, StyleAction},
     theme::{palette, AppThemeMode, Palette},
 };
+use cboard_core::{scene::SceneNodeKind, style::StyleSlot};
 use gpui_kit::{
     assets::IconName as AssetIcon,
     component::{
@@ -32,6 +39,9 @@ pub enum InspectorField {
     StrokeWidth,
     FontSize,
     TextContent,
+    GridSize,
+    LayoutGap,
+    LayoutPadding,
 }
 
 impl InspectorField {
@@ -46,6 +56,9 @@ impl InspectorField {
             Self::StrokeWidth => "stroke_width",
             Self::FontSize => "font_size",
             Self::TextContent => "text",
+            Self::GridSize => crate::scene::GRID_SIZE,
+            Self::LayoutGap => cboard_core::layout::GAP,
+            Self::LayoutPadding => cboard_core::layout::PADDING,
         }
     }
 }
@@ -54,6 +67,7 @@ impl InspectorField {
 pub enum ColorTarget {
     Fill,
     Stroke,
+    Grid,
 }
 
 impl ColorTarget {
@@ -61,6 +75,7 @@ impl ColorTarget {
         match self {
             Self::Fill => "fill",
             Self::Stroke => "stroke",
+            Self::Grid => crate::scene::GRID_COLOR,
         }
     }
 
@@ -68,11 +83,12 @@ impl ColorTarget {
         match self {
             Self::Fill => "Fill Color",
             Self::Stroke => "Stroke Color",
+            Self::Grid => "Grid Color",
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InspectorEvent {
     CommitField {
         node_id: String,
@@ -89,6 +105,37 @@ pub enum InspectorEvent {
         target: ColorTarget,
     },
     DeleteSelection,
+    Style {
+        node_id: String,
+        slot: StyleSlot,
+        action: StyleAction,
+    },
+    ToggleGrid {
+        node_id: String,
+    },
+    SetFrameSize {
+        node_id: String,
+        w: f64,
+        h: f64,
+    },
+    /// Links the layer to the frame `target`, or removes its link.
+    SetLink {
+        node_id: String,
+        target: Option<String>,
+    },
+    ShowFrame {
+        id: String,
+    },
+    ToggleHidden {
+        node_id: String,
+    },
+    Component(crate::canvas_view::ComponentAction),
+    /// A layout setting of a stack or of a layer in one.
+    SetLayout {
+        node_id: String,
+        key: &'static str,
+        value: Value,
+    },
 }
 
 pub struct InspectorView {
@@ -97,6 +144,9 @@ pub struct InspectorView {
     scene: Option<Arc<DesignScene>>,
     selected_layers: Vec<String>,
     active_color_target: Option<ColorTarget>,
+    presets_open: bool,
+    links_open: bool,
+    style_panel: styles::StylePanel,
 
     x_input: Entity<InputState>,
     y_input: Entity<InputState>,
@@ -107,6 +157,9 @@ pub struct InspectorView {
     stroke_width_input: Entity<InputState>,
     font_size_input: Entity<InputState>,
     text_input: Entity<InputState>,
+    grid_size_input: Entity<InputState>,
+    gap_input: Entity<InputState>,
+    padding_input: Entity<InputState>,
 
     dirty_fields: HashSet<InspectorField>,
     force_sync_field: Option<InspectorField>,
@@ -130,8 +183,12 @@ impl InspectorView {
         let stroke_width_input = cx.new(|cx| InputState::new(window, cx));
         let font_size_input = cx.new(|cx| InputState::new(window, cx));
         let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
+        let grid_size_input = cx.new(|cx| InputState::new(window, cx));
+        let gap_input = cx.new(|cx| InputState::new(window, cx));
+        let padding_input = cx.new(|cx| InputState::new(window, cx));
 
-        let mut subs = Vec::new();
+        let style_panel = styles::StylePanel::new(window, cx);
+        let mut subs = style_panel.observe(cx);
         for (field, entity) in [
             (InspectorField::X, &x_input),
             (InspectorField::Y, &y_input),
@@ -142,6 +199,9 @@ impl InspectorView {
             (InspectorField::StrokeWidth, &stroke_width_input),
             (InspectorField::FontSize, &font_size_input),
             (InspectorField::TextContent, &text_input),
+            (InspectorField::GridSize, &grid_size_input),
+            (InspectorField::LayoutGap, &gap_input),
+            (InspectorField::LayoutPadding, &padding_input),
         ] {
             let sub = cx.subscribe(entity, move |this, input, ev: &InputEvent, cx| {
                 if this.syncing_inputs {
@@ -172,6 +232,9 @@ impl InspectorView {
             scene: None,
             selected_layers: Vec::new(),
             active_color_target: None,
+            presets_open: false,
+            links_open: false,
+            style_panel,
             x_input,
             y_input,
             w_input,
@@ -181,6 +244,9 @@ impl InspectorView {
             stroke_width_input,
             font_size_input,
             text_input,
+            grid_size_input,
+            gap_input,
+            padding_input,
             dirty_fields: HashSet::new(),
             force_sync_field: None,
             force_sync_all: false,
@@ -191,7 +257,7 @@ impl InspectorView {
         }
     }
 
-    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 9] {
+    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 12] {
         [
             (InspectorField::X, &self.x_input),
             (InspectorField::Y, &self.y_input),
@@ -202,6 +268,9 @@ impl InspectorView {
             (InspectorField::StrokeWidth, &self.stroke_width_input),
             (InspectorField::FontSize, &self.font_size_input),
             (InspectorField::TextContent, &self.text_input),
+            (InspectorField::GridSize, &self.grid_size_input),
+            (InspectorField::LayoutGap, &self.gap_input),
+            (InspectorField::LayoutPadding, &self.padding_input),
         ]
     }
 
@@ -309,8 +378,10 @@ impl InspectorView {
         self.selected_layers = selected_layers;
         let next_primary = self.primary_selected_id().map(str::to_owned);
         if next_primary != self.last_synced_node {
+            self.links_open = false;
             self.dirty_fields.clear();
             self.force_sync_field = None;
+            self.style_panel.close();
         }
         self.pending_input_sync = true;
         cx.notify();
@@ -319,7 +390,9 @@ impl InspectorView {
     pub fn is_any_input_focused(&self, window: &Window, cx: &App) -> bool {
         self.input_entries()
             .into_iter()
-            .any(|(_, input)| input.focus_handle(cx).is_focused(window))
+            .map(|(_, input)| input)
+            .chain(self.style_panel.inputs())
+            .any(|input| input.focus_handle(cx).is_focused(window))
     }
 
     fn sync_inputs_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -387,6 +460,12 @@ impl InspectorView {
         let fill_swatch = parse_css_color(&fill_disp);
         let stroke_swatch = parse_css_color(&stroke_disp);
         let has_box = layer.local.is_some();
+        // A locked layer keeps its place and size.
+        let placeable = editable && !layer.locked;
+        // A stack says where its children are.
+        let stacked = self.scene.as_ref().is_some_and(|s| s.in_stack(&node_id));
+        // A group paints nothing of its own.
+        let is_group = layer.kind == Some(SceneNodeKind::Group);
 
         div()
             .id("inspector-fields")
@@ -443,7 +522,11 @@ impl InspectorView {
                                     .truncate()
                                     .child(format!(
                                         "{} · {}",
-                                        shape_display_name(layer.shape),
+                                        if is_group {
+                                            "Group"
+                                        } else {
+                                            shape_display_name(layer.shape)
+                                        },
                                         layer.node.id
                                     )),
                             ),
@@ -460,14 +543,14 @@ impl InspectorView {
                         "inspector-x",
                         "X",
                         &self.x_input,
-                        editable && has_box,
+                        placeable && has_box && !stacked,
                     ))
                     .child(labeled_input(
                         p,
                         "inspector-y",
                         "Y",
                         &self.y_input,
-                        editable && has_box,
+                        placeable && has_box && !stacked,
                     ))
                     .into_any_element(),
             ))
@@ -482,75 +565,85 @@ impl InspectorView {
                         "inspector-w",
                         "W",
                         &self.w_input,
-                        editable && has_box,
+                        placeable && has_box,
                     ))
                     .child(labeled_input(
                         p,
                         "inspector-h",
                         "H",
                         &self.h_input,
-                        editable && has_box,
+                        placeable && has_box,
                     ))
                     .into_any_element(),
             ))
-            .child(prop_section(
-                p,
-                "APPEARANCE",
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(labeled_input(
-                        p,
-                        "inspector-radius",
-                        "R",
-                        &self.radius_input,
-                        editable,
-                    ))
-                    .child(labeled_input(
-                        p,
-                        "inspector-opacity",
-                        "Op",
-                        &self.opacity_input,
-                        editable,
-                    ))
-                    .into_any_element(),
-            ))
-            .child(prop_section(
-                p,
-                "FILL & STROKE",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.0))
-                    .child(self.color_row(
-                        p,
-                        &node_id,
-                        ColorTarget::Fill,
-                        "Fill",
-                        &fill_disp,
-                        fill_raw,
-                        fill_swatch,
-                        cx,
-                    ))
-                    .child(self.color_row(
-                        p,
-                        &node_id,
-                        ColorTarget::Stroke,
-                        "Stroke",
-                        &stroke_disp,
-                        stroke_raw,
-                        stroke_swatch,
-                        cx,
-                    ))
-                    .child(labeled_input(
-                        p,
-                        "inspector-stroke-width",
-                        "Width",
-                        &self.stroke_width_input,
-                        editable,
-                    ))
-                    .into_any_element(),
-            ))
+            .children(self.layout_sections(p, layer, placeable, cx))
+            .when(layer.shape == Shape::Frame, |this| {
+                this.children(self.frame_sections(p, layer, placeable, cx))
+                    .child(self.grid_section(p, layer, cx))
+            })
+            .children(self.link_section(p, layer, cx))
+            .when(!is_group, |this| {
+                this.child(prop_section(
+                    p,
+                    "APPEARANCE",
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(labeled_input(
+                            p,
+                            "inspector-radius",
+                            "R",
+                            &self.radius_input,
+                            editable,
+                        ))
+                        .child(labeled_input(
+                            p,
+                            "inspector-opacity",
+                            "Op",
+                            &self.opacity_input,
+                            editable,
+                        ))
+                        .into_any_element(),
+                ))
+                .child(prop_section(
+                    p,
+                    "FILL & STROKE",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(7.0))
+                        .child(self.color_row(
+                            p,
+                            &node_id,
+                            ColorTarget::Fill,
+                            "Fill",
+                            &fill_disp,
+                            fill_raw,
+                            fill_swatch,
+                            cx,
+                        ))
+                        .child(self.style_row(p, layer, StyleSlot::Fill, cx))
+                        .child(self.color_row(
+                            p,
+                            &node_id,
+                            ColorTarget::Stroke,
+                            "Stroke",
+                            &stroke_disp,
+                            stroke_raw,
+                            stroke_swatch,
+                            cx,
+                        ))
+                        .child(self.style_row(p, layer, StyleSlot::Stroke, cx))
+                        .child(labeled_input(
+                            p,
+                            "inspector-stroke-width",
+                            "Width",
+                            &self.stroke_width_input,
+                            editable,
+                        ))
+                        .into_any_element(),
+                ))
+            })
             .when(layer.shape == Shape::Text, |this| {
                 this.child(prop_section(
                     p,
@@ -559,6 +652,7 @@ impl InspectorView {
                         .flex()
                         .flex_col()
                         .gap(px(7.0))
+                        .child(self.style_row(p, layer, StyleSlot::Text, cx))
                         .child(labeled_input(
                             p,
                             "inspector-font-size",
@@ -576,7 +670,8 @@ impl InspectorView {
                         .into_any_element(),
                 ))
             })
-            .when(editable, |this| {
+            .child(self.component_section(p, layer, cx))
+            .when(placeable, |this| {
                 this.child(
                     div()
                         .pt(px(10.0))
@@ -614,10 +709,12 @@ impl InspectorView {
         let trigger_id = match target {
             ColorTarget::Fill => "inspector-fill-trigger",
             ColorTarget::Stroke => "inspector-stroke-trigger",
+            ColorTarget::Grid => "inspector-grid-color-trigger",
         };
         let clear_id = match target {
             ColorTarget::Fill => "inspector-fill-clear",
             ColorTarget::Stroke => "inspector-stroke-clear",
+            ColorTarget::Grid => "inspector-grid-color-clear",
         };
         let active = self.active_color_target == Some(target);
         let editable = self.editable;
@@ -714,6 +811,7 @@ impl InspectorView {
 impl Render for InspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_inputs_if_needed(window, cx);
+        self.sync_style_inputs(window, cx);
         let p = palette(self.theme_mode);
         let sel_count = self.selected_layers.len();
         let single_layer = self
@@ -859,6 +957,10 @@ impl Render for InspectorView {
                                 ),
                         )
                         .into_any_element(),
+                    Some(layer) if Self::is_inside_copy(&layer) => {
+                        self.render_inner_layer(p, &layer, cx)
+                    }
+                    Some(layer) if layer.copy.is_some() => self.render_copy(p, &layer, cx),
                     Some(layer) => self.render_single_layer(p, &layer, cx),
                 }
             })

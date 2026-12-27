@@ -1,0 +1,22 @@
+[package]
+name = "cboard-release"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "The latest published cboard release, and whether a version is older than it."
+
+[dependencies]
+base64.workspace = true
+getrandom.workspace = true
+minisign-verify = "0.3"
+regex = "1"
+reqwest.workspace = true
+semver = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+minisign = "0.7.9"
+tempfile.workspace = true
+tokio.workspace = true

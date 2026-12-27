@@ -60,6 +60,11 @@ mod imp {
                 e.retryable = true;
                 e
             }
+            PdfError::Slow => {
+                let mut e = ApiError::new(503, "PDF_SLOW", "this PDF takes too long to draw");
+                e.retryable = true;
+                e
+            }
         }
     }
 
@@ -174,7 +179,7 @@ mod imp {
         let doc = {
             let data = Arc::clone(&data);
             st.pdf
-                .run(move || pdf::parse(data).map(Arc::new))
+                .run(None, move || pdf::parse(data).map(Arc::new))
                 .await
                 .map_err(pdf_error)?
         };
@@ -315,7 +320,7 @@ mod imp {
                 let data = Arc::new(data);
                 let doc = st
                     .pdf
-                    .run(move || pdf::parse(data).map(Arc::new))
+                    .run(Some(&asset), move || pdf::parse(data).map(Arc::new))
                     .await
                     .map_err(pdf_error)?;
                 st.pdf.keep_doc(&asset, Arc::clone(&doc));

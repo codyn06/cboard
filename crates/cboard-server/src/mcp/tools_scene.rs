@@ -4,13 +4,18 @@
 //! validated). Agents write with the AI-board permission (board:write + editor role). The author of a
 //! node is not checked: people and agents share scene content (docs/product-definition.md, section 3).
 
+mod components;
+
 use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};
 use crate::app::AppState;
 use cboard_core::policy::{Action, Surface};
-use cboard_core::scene::{SceneError, SceneOp, MAX_OPS_PER_CALL};
+use cboard_core::{
+    scene::{SceneError, SceneOp, MAX_OPS_PER_CALL},
+    style::resolve,
+};
 use cboard_storage::access::{self, Principal};
-use cboard_sync::scene::{design_tokens, node_json};
+use cboard_sync::scene::{design_tokens, node_json, styles_of};
 use cboard_sync::scene_store::Origin;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -196,6 +201,15 @@ fn resolve_tokens(v: &Value, tokens: &Value, mode: &str) -> Value {
     }
 }
 
+/// The app writes `w`/`h`; older writers used `width`/`height`.
+fn geometry(meta: &Value) -> Value {
+    json!({
+        "x": meta.get("x"), "y": meta.get("y"),
+        "width": meta.get("width").or_else(|| meta.get("w")),
+        "height": meta.get("height").or_else(|| meta.get("h")),
+    })
+}
+
 /// A frame (or any node) and its descendants with stored geometry and resolved tokens. Layout is
 /// what the scene stores (x, y, width, height in meta); computed Auto Layout comes with the studio.
 pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
@@ -205,6 +219,17 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: A
     st.scene
         .read(&id, |d| -> Result<Value, ToolFail> {
             let tokens = design_tokens(d);
+            let styles = styles_of(d);
+            // A layer linked while its style changed elsewhere still holds the old value.
+            let current = |n: &str| {
+                let mut j = node_json(d, n)?;
+                if let Some(meta) = j["meta"].as_object_mut() {
+                    for (key, value) in resolve(meta, &styles) {
+                        meta.insert(key.into(), value);
+                    }
+                }
+                Ok::<_, SceneError>(j)
+            };
             let mut out = Vec::new();
             let mut stack = vec![(node.clone(), 0usize)];
             let mut truncated = false;
@@ -213,14 +238,9 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: A
                     truncated = true;
                     break;
                 }
-                let j = node_json(d, &n)?;
+                let j = current(&n)?;
                 let meta = resolve_tokens(&j["meta"], &tokens, &mode);
-                // The app writes `w`/`h`; older writers used `width`/`height`.
-                let geometry = json!({
-                    "x": meta.get("x"), "y": meta.get("y"),
-                    "width": meta.get("width").or_else(|| meta.get("w")),
-                    "height": meta.get("height").or_else(|| meta.get("h")),
-                });
+                let geometry = geometry(&meta);
                 if let Some(children) = j["children"].as_array() {
                     for c in children.iter().rev() {
                         if let Some(c) = c.as_str() {
@@ -233,6 +253,7 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: A
                     "geometry": geometry, "text": j["text"], "meta": meta,
                 }));
             }
+            truncated |= components::add(current, &tokens, &mode, &mut out)?;
             Ok(json!({"root": node, "mode": mode, "layout": "stored", "nodes": out, "truncated": truncated}))
         })
         .await?

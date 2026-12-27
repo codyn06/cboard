@@ -3,6 +3,7 @@ use crate::{
     prefs::ThemePreference,
     shell_view::CboardApp,
     theme::{live_on, AppThemeMode, Palette},
+    update::RELEASE_NOTES_URL,
 };
 use gpui_kit::{
     assets::IconName as AssetIcon,
@@ -14,7 +15,7 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    px, AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
 };
@@ -42,6 +43,11 @@ pub struct SettingsViewProps<'a> {
     /// The desktop shows cboard's tray icon.
     pub tray_shown: bool,
     pub mcp_copied: bool,
+    /// The installed version and what the last check said.
+    pub update_line: String,
+    pub update_checking: bool,
+    pub check_for_updates: bool,
+    pub draw_with_finger: bool,
     pub scroll_handle: &'a ScrollHandle,
 }
 
@@ -65,6 +71,7 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
                 .id("settings-body")
                 .test_support()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .h_full()
                 .overflow_y_scroll()
@@ -361,7 +368,12 @@ fn render_general_card(
         })
         .when(props.embedded_server, |this| {
             this.child(render_tray_row(p, props, cx))
-        });
+        })
+        .child(render_update_row(p, props, cx))
+        .when(crate::touch_input::REPORTED, |this| {
+            this.child(render_finger_row(p, props, cx))
+        })
+        .child(render_auto_update_row(p, props, cx));
 
     section_card(
         p,
@@ -595,6 +607,122 @@ fn render_tray_row(
         .into_any_element()
 }
 
+fn setting_text(p: Palette, title: &'static str, hint: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(p.text)
+                .child(title),
+        )
+        .child(div().text_size(px(12.0)).text_color(p.text_3).child(hint))
+}
+
+fn render_update_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let status = div()
+        .id("settings-update-status")
+        .test_support()
+        .aria_label(props.update_line.clone())
+        .child(props.update_line.clone());
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(p, "Updates", status))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new("settings-release-notes")
+                        .ghost()
+                        .small()
+                        .label("Release notes")
+                        .on_click(|_, _, cx| cx.open_url(RELEASE_NOTES_URL)),
+                )
+                .child(
+                    Button::new("settings-check-now")
+                        .secondary()
+                        .small()
+                        .label("Check now")
+                        .disabled(props.update_checking)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.updater().clone().update(cx, |u, cx| u.check_now(cx));
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_auto_update_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let hint = if props.check_for_updates {
+        "Asks GitHub at start and once a day. Nothing is installed without a click."
+    } else {
+        "cboard asks only when you press Check now."
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(p, "Check for updates automatically", hint))
+        .child(
+            div().flex_none().child(
+                Switch::new("settings-updates-switch")
+                    .accessibility_label("Check for updates automatically")
+                    .checked(props.check_for_updates)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_check_for_updates(*on, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_finger_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(
+            p,
+            "Draw with a finger",
+            "For people without a pen. Off, a finger moves the page.",
+        ))
+        .child(
+            div().flex_none().child(
+                Switch::new("settings-finger-draws-switch")
+                    .accessibility_label("Draw with a finger")
+                    .checked(props.draw_with_finger)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_draw_with_finger(*on, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
+}
+
 fn render_appearance_card(
     p: Palette,
     props: &SettingsViewProps<'_>,
@@ -805,6 +933,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+A", "Canvas: select all layers"),
     ("Ctrl+C / Ctrl+V", "Canvas: copy / paste layers"),
     ("Ctrl+D", "Canvas: duplicate selection"),
+    ("Ctrl+G / Ctrl+Shift+G", "Canvas: group / ungroup layers"),
+    ("Ctrl+Shift+H / Ctrl+Shift+L", "Canvas: hide / lock layers"),
     ("Arrow / Shift+Arrow", "Nudge selection 1px / 10px"),
     ("Delete / Backspace", "Delete selected layers"),
     ("Alt (hold while drag)", "Bypass snapping & smart guides"),

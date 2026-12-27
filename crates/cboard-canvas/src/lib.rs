@@ -5,7 +5,9 @@
 use cboard_core::scene::SceneNodeKind;
 
 pub mod design;
+pub mod flags;
 pub mod ink;
+pub mod pointer;
 pub mod snap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;

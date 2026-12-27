@@ -7,6 +7,7 @@
 //! that joins with an older invite syncs the legacy room only until it joins with a new one.
 
 use crate::{
+    assets::AssetSync,
     chunk::{export_chunked_updates, MAX_UPDATE_PAYLOAD_BYTES},
     client::{
         build_ws_request, create_room, encode_frame, RoomCmd, RoomErrorFn, SceneRoomInvite,
@@ -16,7 +17,10 @@ use crate::{
     scene_store::SceneStore,
     SyncError,
 };
-use cboard_core::seams::{Clock, SystemClock};
+use cboard_core::{
+    presence::AssetNotify,
+    seams::{Clock, SystemClock},
+};
 use cboard_storage::Db;
 use futures_util::{Sink, SinkExt, StreamExt};
 use loro::{LoroDoc, VersionVector};
@@ -198,6 +202,12 @@ pub(crate) async fn run_scene_room_loop_with_errors(
     let hub_id = hub.participant_id();
     let mut backoff = Duration::from_millis(250);
     let max_backoff = Duration::from_secs(30);
+    let assets = AssetSync::spawn(
+        Arc::clone(scene.db()),
+        Arc::clone(&hub),
+        room.clone(),
+        on_scene_changed.clone(),
+    );
 
     loop {
         if *shutdown_rx.borrow() {
@@ -260,6 +270,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                 }
                 Some(_) = cmd_rx.recv() => {
                     while cmd_rx.try_recv().is_ok() {}
+                    assets.scene_changed();
                     if let Some(vv) = relay_vv.as_mut() {
                         match push_local(&mut ws, &scene, project, vv).await {
                             PushResult::Ok => {
@@ -296,6 +307,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                             match data[0] {
                                 TAG_VV => {
                                     backoff = Duration::from_millis(250);
+                                    assets.reconnected();
                                     let vv = relay_vv.insert(VersionVector::decode(payload).unwrap_or_default());
                                     match push_local(&mut ws, &scene, project, vv).await {
                                         PushResult::Ok => {
@@ -319,6 +331,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                         Ok(out) => {
                                             // An empty update is a replay: nothing changed, so no hint.
                                             if !out.update.is_empty() {
+                                                assets.scene_changed();
                                                 if let Some(cb) = &on_scene_changed {
                                                     cb(project);
                                                 }
@@ -327,6 +340,12 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                             if let (Some(vv), Ok(meta)) = (relay_vv.as_mut(), LoroDoc::decode_import_blob_meta(payload, false)) {
                                                 vv.merge(&meta.partial_end_vv);
                                             }
+                                            // Stacks laid out after the merge go to the relay at once.
+                                            if let Some(vv) = relay_vv.as_mut() {
+                                                if let PushResult::SocketClosed = push_local(&mut ws, &scene, project, vv).await {
+                                                    break;
+                                                }
+                                            }
                                         }
                                         Err(e) => eprintln!(
                                             "cboard-sync: dropped remote update for project {project}: {e}"
@@ -334,6 +353,11 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                     }
                                 }
                                 TAG_EPHEMERAL | TAG_ASSET_NOTIFY => {
+                                    if data[0] == TAG_ASSET_NOTIFY {
+                                        if let Ok(notice) = AssetNotify::decode(payload) {
+                                            assets.announced(&notice);
+                                        }
+                                    }
                                     hub.publish(hub_id, &data);
                                 }
                                 _ => {}

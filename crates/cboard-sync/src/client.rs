@@ -246,6 +246,45 @@ pub async fn delete_room(
     }
 }
 
+/// The largest file a project or a relay keeps.
+const MAX_BLOB_BYTES: usize = 50 * 1024 * 1024;
+/// A download that brings nothing for this long has failed.
+const BLOB_STALL: Duration = Duration::from_secs(60);
+
+/// How long one file may take: slow connections need minutes for the largest.
+fn blob_timeout(bytes: usize) -> Duration {
+    Duration::from_secs(10 + (bytes / (64 * 1024)) as u64)
+}
+
+/// Whether the room already has this file.
+pub(crate) async fn has_blob(
+    http: &reqwest::Client,
+    relay_url: &str,
+    room_id: &str,
+    share_token: &str,
+    sha256: &str,
+) -> Result<bool, SyncError> {
+    let url = format!(
+        "{}/rooms/{room_id}/blobs/{sha256}",
+        relay_url.trim_end_matches('/')
+    );
+    let status = http
+        .head(&url)
+        .timeout(Duration::from_secs(10))
+        .header("Authorization", format!("Bearer {share_token}"))
+        .send()
+        .await
+        .map_err(|e| SyncError::Http(e.to_string()))?
+        .status();
+    match status {
+        reqwest::StatusCode::NOT_FOUND => Ok(false),
+        s if s.is_success() => Ok(true),
+        s => Err(SyncError::Http(format!(
+            "HEAD blob {sha256} failed with HTTP {s}"
+        ))),
+    }
+}
+
 pub async fn upload_blob(
     http: &reqwest::Client,
     relay_url: &str,
@@ -261,13 +300,18 @@ pub async fn upload_blob(
     );
     let res = http
         .put(&url)
-        .timeout(Duration::from_secs(10))
+        .timeout(blob_timeout(data.len()))
         .header("Authorization", format!("Bearer {share_token}"))
         .header("Content-Type", mime)
         .body(data)
         .send()
         .await
         .map_err(|e| SyncError::Http(e.to_string()))?;
+    if res.status() == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+        return Err(SyncError::PayloadTooLarge(format!(
+            "the relay's storage limit refused file {sha256}"
+        )));
+    }
     if !res.status().is_success() {
         return Err(SyncError::Http(format!(
             "PUT blob {sha256} failed with HTTP {}",
@@ -288,11 +332,14 @@ pub async fn download_blob(
         "{}/rooms/{room_id}/blobs/{sha256}",
         relay_url.trim_end_matches('/')
     );
-    let res = http
+    let stalled = |_| SyncError::Http(format!("GET blob {sha256} stalled"));
+    let request = http
         .get(&url)
         .header("Authorization", format!("Bearer {share_token}"))
-        .send()
+        .send();
+    let mut res = tokio::time::timeout(BLOB_STALL, request)
         .await
+        .map_err(stalled)?
         .map_err(|e| SyncError::Http(e.to_string()))?;
     if !res.status().is_success() {
         return Err(SyncError::Http(format!(
@@ -300,10 +347,21 @@ pub async fn download_blob(
             res.status()
         )));
     }
-    res.bytes()
+    let mut data = Vec::new();
+    while let Some(chunk) = tokio::time::timeout(BLOB_STALL, res.chunk())
         .await
-        .map(|b| b.to_vec())
-        .map_err(|e| SyncError::Http(e.to_string()))
+        .map_err(stalled)?
+        .map_err(|e| SyncError::Http(e.to_string()))?
+    {
+        // Anyone can host a relay, so what it says about the size counts for nothing.
+        if data.len() + chunk.len() > MAX_BLOB_BYTES {
+            return Err(SyncError::PayloadTooLarge(format!(
+                "file {sha256} is larger than a file may be"
+            )));
+        }
+        data.extend_from_slice(&chunk);
+    }
+    Ok(data)
 }
 
 pub async fn upload_project_blobs(

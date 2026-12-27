@@ -178,6 +178,17 @@ jobs:
           done
           ls -l dist
 
+      # What the app downloads to update itself: a .dmg cannot be unpacked in place.
+      - name: Archive the app bundle for updates
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          # Keep macOS's ._ files out of the archive.
+          COPYFILE_DISABLE: "1"
+        run: |
+          test -x out/cboard.app/Contents/MacOS/cboard
+          tar -C out -czf "dist/${{ matrix.asset }}.app.tar.gz" cboard.app
+
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v7
         with:
@@ -239,9 +250,119 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+  # update.json names each platform's file with its size and SHA-256, and update.json.sig signs it.
+  # The app updates itself only from a release that has both. A pre-release gets neither, and a
+  # release without the signing secret is published without them. A dry run signs with a key made for
+  # that run, so the real one signs only tagged releases. The job that holds the secret cannot write
+  # to the repository.
+  update-files:
+    name: Sign the update files
+    needs: [build-desktop]
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # No cache: what runs next to the signing key is built or installed in this job.
+      - name: Decide what to sign
+        id: plan
+        shell: bash
+        run: |
+          built="$(cargo pkgid -p cboard-desktop-gpui | sed 's/.*[#@]//')"
+          sign=true
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$version" == *-* ]]; then
+              echo "::notice::$GITHUB_REF_NAME is a pre-release, which is never offered: no update files"
+              sign=false
+            elif [ "$version" != "$built" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME but the app was built as $built: it would offer itself the update again"
+              exit 1
+            elif [ "$HAS_KEY" != true ]; then
+              echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: this release has no update.json, so the app cannot update itself to it"
+              sign=false
+            fi
+          else
+            version="${built%%-*}"
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "sign=$sign" >>"$GITHUB_OUTPUT"
+
+      - name: Download the installers
+        if: steps.plan.outputs.sign == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      - name: Install cargo-packager
+        if: steps.plan.outputs.sign == 'true'
+        shell: bash
+        run: |
+          if [ "$(cargo packager --version 2>/dev/null)" != "cargo-packager 0.11.8" ]; then
+            cargo install cargo-packager --locked --force --version 0.11.8
+          fi
+
+      - name: Write update.json
+        if: steps.plan.outputs.sign == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: cargo run --release -p cboard-release --bin cboard-update-manifest -- create dist "$VERSION"
+
+      - name: Sign update.json
+        if: steps.plan.outputs.sign == 'true' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          # cargo-packager reads the key and the password from these variables. Versions after 0.11.8
+          # also want --app-version.
+          cargo packager signer sign dist/update.json
+
+      # The check reads the files as the app does, with the key built into it, so a wrong secret
+      # fails here instead of in every installed app. It runs without the signing key.
+      - name: Check update.json
+        if: steps.plan.outputs.sign == 'true' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: cargo run --release -p cboard-release --bin cboard-update-manifest -- check dist "$VERSION"
+
+      - name: Sign update.json with a throwaway key and check it (dry run)
+        if: steps.plan.outputs.sign == 'true' && github.ref_type != 'tag'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          key="$RUNNER_TEMP/throwaway.key"
+          cargo packager signer generate --ci --password dry-run --path "$key"
+          # The same command as for a release, with the key as text too.
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY="$(cat "$key")" CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD=dry-run \
+            cargo packager signer sign dist/update.json
+          cargo run --release -p cboard-release --bin cboard-update-manifest -- check dist "$VERSION" "$(cat "$key.pub")"
+
+      - name: Upload the update files
+        if: steps.plan.outputs.sign == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-files
+          path: |
+            dist/update.json
+            dist/update.json.sig
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [build, build-desktop, build-relay]
+    needs: [build, build-desktop, build-relay, update-files]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -260,9 +381,8 @@ jobs:
           cat SHA256SUMS.txt
 
       # The Tauri app (v0.3.0 and older) updates to whatever the newest release's latest.json names.
-      # The GPUI app has no updater, so an install that took it would never update again. Publishing
-      # v0.3.0's own file keeps those installs where they are, without a failed check. Name this
-      # release here instead once the GPUI app can update itself.
+      # Publishing v0.3.0's own file keeps those installs where they are, without a failed check. They
+      # can move to this app, which updates itself from update.json, once that has been tried by hand.
       - name: Keep the Tauri app's update file at v0.3.0
         shell: bash
         env:

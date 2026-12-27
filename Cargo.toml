@@ -12,10 +12,12 @@ members = [
     "crates/cboard-canvas",
     "crates/cboard-graph-layout",
     "crates/cboard-notes",
+    "crates/cboard-release",
+    "crates/cboard-export",
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
 publish = false
 
@@ -35,6 +37,8 @@ cboard-core = { path = "crates/cboard-core" }
 cboard-canvas = { path = "crates/cboard-canvas" }
 cboard-graph-layout = { path = "crates/cboard-graph-layout" }
 cboard-notes = { path = "crates/cboard-notes" }
+cboard-release = { path = "crates/cboard-release" }
+cboard-export = { path = "crates/cboard-export" }
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }

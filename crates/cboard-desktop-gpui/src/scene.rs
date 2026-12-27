@@ -1,8 +1,11 @@
 pub use crate::color_picker::{parse_css_color, parse_css_color_or_none, ParsedCssColor};
 use cboard_canvas::design::{world_boxes, LocalNode};
+use cboard_canvas::flags::{hidden_ids, locked_ids, HIDDEN, LOCKED};
 use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX_ZOOM, MIN_ZOOM};
+use cboard_core::component::{self, is_virtual, CopyInfo, CopyState};
 use cboard_core::{
     scene::{SceneNodeKind, SceneOp, PROTECTED_META},
+    style::Styles,
     undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
 };
 #[cfg(test)]
@@ -11,6 +14,25 @@ use gpui_kit::Rgba;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
+
+mod flags;
+pub use components::{Component, ComponentRefusal};
+pub use flags::Flag;
+mod components;
+mod frames;
+mod grid;
+pub use grid::{
+    grid_color, grid_lines, grid_shown, grid_size, GRID_COLOR, GRID_SIZE, MAX_GRID_SIZE,
+};
+mod groups;
+mod layout;
+pub use frames::{preset_frame_ops, DevicePreset, DEVICE_PRESETS};
+pub use groups::GroupRefusal;
+pub use layout::StackDrop;
+mod links;
+pub use links::{screen_camera, Arrow, History, Link, LINK_TO, MAX_ARROWS};
+mod styles;
+pub use styles::{style_text, StyleAction};
 
 pub const ZOOM_STEP: f64 = 1.25;
 pub const FIT_PAD: f64 = 48.0;
@@ -123,17 +145,15 @@ pub struct SceneOpsReply {
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
+#[serde(from = "components::SceneWire")]
 pub struct SceneResponse {
-    #[serde(default)]
     pub nodes: Vec<SceneNode>,
-    #[serde(default)]
     pub truncated: bool,
-    #[serde(default)]
     pub canvases: Vec<String>,
-    #[serde(default)]
     pub designs: Vec<String>,
-    #[serde(default)]
     pub design_pages: Vec<DesignPage>,
+    /// Named styles of the project by name.
+    pub styles: Styles,
 }
 
 const NEW_PAGE_CLIENT_ID: &str = "new-page";
@@ -250,9 +270,14 @@ pub struct Layer {
     pub kind: Option<SceneNodeKind>,
     pub shape: Shape,
     pub depth: usize,
+    /// Its own flag or one on something around it.
+    pub hidden: bool,
+    pub locked: bool,
     pub local: Option<Aabb>,
     pub world: Option<Aabb>,
     pub style: LayerStyle,
+    /// What a copy of a component shows.
+    pub copy: Option<CopyInfo>,
 }
 
 impl Layer {
@@ -262,6 +287,8 @@ impl Layer {
 
     pub fn kind_name(&self) -> &str {
         match self.shape {
+            _ if self.kind == Some(SceneNodeKind::ComponentInstance) => "Copy",
+            _ if self.kind == Some(SceneNodeKind::ComponentMaster) => "Component",
             Shape::Frame => "Frame",
             Shape::Rect => "Rectangle",
             Shape::Ellipse => "Ellipse",
@@ -284,7 +311,12 @@ impl Layer {
                 (!t.is_empty()).then(|| t.to_owned())
             });
         let title_or_text = explicit.unwrap_or_else(|| {
-            if self.shape == Shape::Text {
+            if let Some(copy) = &self.copy {
+                match copy.state {
+                    CopyState::Missing => "Missing component".to_owned(),
+                    _ => copy.title.clone(),
+                }
+            } else if self.shape == Shape::Text {
                 self.node.text.chars().take(24).collect()
             } else {
                 String::new()
@@ -321,32 +353,28 @@ fn parse_paint_color(meta: &Value, key: &str) -> PaintColor {
         .map_or(PaintColor::Default, parse_paint_str)
 }
 
-fn build_layer_style(n: &SceneNode, shape: Shape) -> LayerStyle {
-    let opacity = n
-        .meta
+fn build_layer_style(n: &SceneNode, meta: &Value, shape: Shape) -> LayerStyle {
+    let opacity = meta
         .get("opacity")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .unwrap_or(1.0)
         .clamp(0.0, 1.0) as f32;
-    let radius = n
-        .meta
+    let radius = meta
         .get("radius")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .unwrap_or(0.0)
         .clamp(0.0, MAX_RADIUS) as f32;
-    let fill = parse_paint_color(&n.meta, "fill");
-    let stroke = parse_paint_color(&n.meta, "stroke");
-    let stroke_width = n
-        .meta
+    let fill = parse_paint_color(meta, "fill");
+    let stroke = parse_paint_color(meta, "stroke");
+    let stroke_width = meta
         .get("stroke_width")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
         .unwrap_or(1.0)
         .clamp(0.0, 64.0) as f32;
-    let font_size = n
-        .meta
+    let font_size = meta
         .get("font_size")
         .and_then(Value::as_f64)
         .filter(|v| v.is_finite())
@@ -404,7 +432,13 @@ enum ClipParent {
     /// An earlier item of the same clip.
     Copied(usize),
     /// Where a copied root lived, and that parent's world origin then.
-    Outside { id: String, origin: Point },
+    Outside {
+        id: String,
+        origin: Option<Point>,
+        group: bool,
+        hidden: bool,
+        locked: bool,
+    },
 }
 
 impl SceneClip {
@@ -424,17 +458,139 @@ pub struct DesignScene {
     layers: Vec<Layer>,
     by_id: HashMap<String, usize>,
     children: HashMap<String, Vec<usize>>,
+    /// Where the children of each placed layer are measured from.
+    origins: HashMap<String, Point>,
+    /// The nodes that are not on this page: mains elsewhere and what they sit in.
+    library: Library,
     pub index: SceneIndex,
+    styles: Styles,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Library {
+    nodes: Vec<SceneNode>,
+    by_id: HashMap<String, usize>,
+    children: HashMap<String, Vec<String>>,
+}
+
+impl Library {
+    fn new(mut nodes: Vec<SceneNode>) -> Self {
+        nodes.sort_by_key(|n| n.position);
+        let by_id = nodes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.id.clone(), i))
+            .collect();
+        let mut children: HashMap<String, Vec<String>> = HashMap::new();
+        for n in &nodes {
+            if let Some(p) = &n.parent {
+                children.entry(p.clone()).or_default().push(n.id.clone());
+            }
+        }
+        Self {
+            nodes,
+            by_id,
+            children,
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&SceneNode> {
+        self.by_id.get(id).map(|&i| &self.nodes[i])
+    }
+}
+
+/// Builds the virtual layers of the copies on the page rooted at `root`.
+fn expand_copies(root: &str, nodes: &[SceneNode]) -> (component::Expansion, HashSet<String>) {
+    let mut children: HashMap<&str, Vec<&SceneNode>> = HashMap::new();
+    for n in nodes {
+        if let Some(p) = n.parent.as_deref() {
+            children.entry(p).or_default().push(n);
+        }
+    }
+    let mut on_page = HashSet::new();
+    let mut copies = Vec::new();
+    let mut stack: Vec<&str> = vec![root];
+    while let Some(id) = stack.pop() {
+        for n in children.get(id).into_iter().flatten() {
+            if on_page.insert(n.id.clone()) {
+                if n.kind == SceneNodeKind::ComponentInstance.as_str() {
+                    copies.push(n.id.as_str());
+                }
+                stack.push(&n.id);
+            }
+        }
+    }
+    if copies.is_empty() {
+        return (component::Expansion::default(), on_page);
+    }
+    let sources: Vec<component::Source> = nodes
+        .iter()
+        .map(|n| component::Source {
+            id: &n.id,
+            kind: SceneNodeKind::parse(&n.kind),
+            parent: n.parent.as_deref(),
+            position: n.position,
+            meta: &n.meta,
+            text: &n.text,
+        })
+        .collect();
+    (component::expand(&sources, &copies), on_page)
 }
 
 impl DesignScene {
     pub fn new(resp: &SceneResponse, root: &str) -> Self {
-        Self::from_nodes(root, resp.truncated, &resp.nodes)
+        Self::from_styled_nodes(root, resp.truncated, &resp.nodes, resp.styles.clone())
     }
 
     pub fn from_nodes(root: &str, truncated: bool, source_nodes: &[SceneNode]) -> Self {
+        Self::from_styled_nodes(root, truncated, source_nodes, Styles::new())
+    }
+
+    fn from_styled_nodes(
+        root: &str,
+        truncated: bool,
+        source_nodes: &[SceneNode],
+        styles: Styles,
+    ) -> Self {
+        // Before the copies are built, so the layers inside them follow the styles too.
+        let source_nodes = &*styles::shown(source_nodes, &styles);
+        let (expansion, on_page) = expand_copies(root, source_nodes);
+        let inside: Vec<SceneNode> = expansion
+            .layers
+            .into_iter()
+            .map(|v| SceneNode {
+                title: v
+                    .meta
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                id: v.id,
+                kind: v.kind.as_str().to_owned(),
+                parent: Some(v.parent),
+                position: v.position,
+                text: v.text,
+                meta: v.meta,
+            })
+            .collect();
+        let copies = expansion.copies;
+        // A copy draws and is placed by what its main gives it, not only by what it stores.
+        let shown = |n: &'_ SceneNode| copies.get(&n.id).map(|c| &c.shown);
+        let library = Library::new(
+            source_nodes
+                .iter()
+                .filter(|n| n.id != root && !on_page.contains(&n.id))
+                .cloned()
+                .collect(),
+        );
+        let all = || {
+            source_nodes
+                .iter()
+                .filter(|n| on_page.contains(&n.id))
+                .chain(&inside)
+        };
         let mut kids: HashMap<&str, Vec<&SceneNode>> = HashMap::new();
-        for n in source_nodes {
+        for n in all() {
             if let Some(p) = n.parent.as_deref() {
                 kids.entry(p).or_default().push(n);
             }
@@ -443,15 +599,22 @@ impl DesignScene {
             list.sort_by_key(|n| n.position);
         }
 
-        let locals: Vec<LocalNode> = source_nodes
-            .iter()
+        let locals: Vec<LocalNode> = all()
             .map(|n| LocalNode {
                 id: &n.id,
                 parent: n.parent.as_deref(),
-                local: bounds_from_meta(&n.meta),
+                local: if n.kind == SceneNodeKind::Group.as_str() {
+                    Some(group_placement(&n.meta))
+                } else {
+                    bounds_from_meta(shown(n).unwrap_or(&n.meta))
+                },
             })
             .collect();
         let world = world_boxes(root, &locals);
+        let origins = world
+            .iter()
+            .map(|(id, b)| ((*id).to_owned(), b.min))
+            .collect();
 
         let mut layers = Vec::new();
         let mut seen = HashSet::new();
@@ -466,19 +629,44 @@ impl DesignScene {
             }
             let kind = SceneNodeKind::parse(&n.kind);
             let shape = shape_of(kind, &n.meta);
-            let style = build_layer_style(n, shape);
+            let meta = shown(n).unwrap_or(&n.meta);
+            let style = build_layer_style(n, meta, shape);
             layers.push(Layer {
                 node: n.clone(),
                 kind,
                 shape,
                 depth,
-                local: bounds_from_meta(&n.meta),
+                hidden: false,
+                locked: false,
+                local: bounds_from_meta(meta),
                 world: world.get(n.id.as_str()).copied(),
                 style,
+                copy: copies.get(&n.id).cloned(),
             });
             if let Some(l) = kids.get(n.id.as_str()) {
                 stack.extend(l.iter().rev().map(|c| (*c, depth + 1)));
             }
+        }
+
+        groups::measure(&mut layers, &origins, root);
+
+        let flagged = || {
+            layers
+                .iter()
+                .map(|l| (l.node.id.as_str(), l.node.parent.as_deref(), &l.node.meta))
+        };
+        let shut: Vec<(bool, bool)> = {
+            let (hidden, locked) = (hidden_ids(flagged()), locked_ids(flagged()));
+            layers
+                .iter()
+                .map(|l| {
+                    let id = l.node.id.as_str();
+                    (hidden.contains(id), locked.contains(id))
+                })
+                .collect()
+        };
+        for (layer, (hidden, locked)) in layers.iter_mut().zip(shut) {
+            (layer.hidden, layer.locked) = (hidden, locked);
         }
 
         let by_id: HashMap<String, usize> = layers
@@ -491,25 +679,40 @@ impl DesignScene {
             children.entry(l.parent().to_owned()).or_default().push(i);
         }
 
-        let items = layers
-            .iter()
-            .enumerate()
-            .filter_map(|(z, l)| {
-                Some(Item {
-                    id: l.node.id.clone(),
-                    kind: l.kind,
-                    z: z as i64,
-                    bounds: l.world?,
-                })
-            })
-            .collect();
+        // Hidden layers are left out, so nothing draws, hits or snaps to them. A group reaches as
+        // far as what it shows.
+        let mut shown: HashMap<&str, Aabb> = HashMap::new();
+        let mut items = Vec::with_capacity(layers.len());
+        for (z, l) in layers.iter().enumerate().rev() {
+            let bounds = if l.kind == Some(SceneNodeKind::Group) {
+                shown.get(l.node.id.as_str()).copied()
+            } else {
+                l.world
+            };
+            let Some(bounds) = bounds.filter(|_| !l.hidden) else {
+                continue;
+            };
+            let around = shown.get(l.parent()).copied();
+            if let Some(all) = aabb_union(around.into_iter().chain([bounds])) {
+                shown.insert(l.parent(), all);
+            }
+            items.push(Item {
+                id: l.node.id.clone(),
+                kind: l.kind,
+                z: z as i64,
+                bounds,
+            });
+        }
 
         Self {
+            styles,
             root: root.to_owned(),
             truncated,
             layers,
             by_id,
             children,
+            origins,
+            library,
             index: SceneIndex::new(GRID_CELL, items),
         }
     }
@@ -610,11 +813,15 @@ impl DesignScene {
     }
 
     pub fn parent_origin(&self, id: &str) -> Option<Point> {
-        let parent = self.get(id)?.parent();
-        if parent == self.root {
+        self.origin(self.get(id)?.parent())
+    }
+
+    /// Where the children of `id` are measured from.
+    fn origin(&self, id: &str) -> Option<Point> {
+        if id == self.root {
             return Some(Point::new(0.0, 0.0));
         }
-        self.get(parent)?.world.map(|b| b.min)
+        self.origins.get(id).copied()
     }
 
     pub fn parent_at(&self, p: Point) -> (String, Point) {
@@ -622,7 +829,12 @@ impl DesignScene {
             .visible(&Aabb::from_corners(p, p))
             .into_iter()
             .rev()
-            .find(|i| i.kind == Some(SceneNodeKind::Frame))
+            // A new layer in a locked frame could not be picked up again.
+            .find(|i| {
+                i.kind == Some(SceneNodeKind::Frame)
+                    && !is_virtual(&i.id)
+                    && self.get(&i.id).is_some_and(|l| !l.locked)
+            })
             .map(|i| (i.id.clone(), i.bounds.min))
             .unwrap_or_else(|| (self.root.clone(), Point::new(0.0, 0.0)))
     }
@@ -641,6 +853,7 @@ impl DesignScene {
     pub fn layers_in_rect(&self, marquee: &Aabb) -> Vec<String> {
         self.layers
             .iter()
+            .filter(|l| !l.hidden && !l.locked)
             .filter(|l| l.world.is_some_and(|w| w.intersects(marquee)))
             .map(|l| l.node.id.clone())
             .collect()
@@ -660,7 +873,12 @@ impl DesignScene {
     }
 
     pub fn bounds(&self) -> Option<Aabb> {
-        aabb_union(self.layers.iter().filter_map(|l| l.world))
+        aabb_union(
+            self.layers
+                .iter()
+                .filter(|l| !l.hidden)
+                .filter_map(|l| l.world),
+        )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -679,7 +897,10 @@ impl DesignScene {
             .visible(&probe)
             .into_iter()
             .rev()
-            .filter(move |item| item.bounds.contains(world_point))
+            // A group draws nothing itself, so only its contents are hit.
+            .filter(move |item| {
+                item.kind != Some(SceneNodeKind::Group) && item.bounds.contains(world_point)
+            })
             .filter_map(|item| self.get(&item.id))
     }
 
@@ -699,6 +920,12 @@ impl DesignScene {
         .all(|v| v.is_finite())
         {
             return None;
+        }
+        if self.get(id)?.kind == Some(SceneNodeKind::Group) {
+            return self.group_resize_ops(id, new_local);
+        }
+        if self.get(id)?.copy.is_some() {
+            return self.copy_geometry_ops(id, new_local);
         }
         let rx = round_clean(new_local.min.x);
         let ry = round_clean(new_local.min.y);
@@ -724,7 +951,7 @@ impl DesignScene {
         if resized && (dx.abs() > 1e-9 || dy.abs() > 1e-9) {
             for &i in self.children.get(id).into_iter().flatten() {
                 let child = &self.layers[i];
-                let Some(c) = child.local else { continue };
+                let Some(c) = placement(child) else { continue };
                 let cid = child.node.id.clone();
                 let cx = round_clean(c.min.x - dx);
                 let cy = round_clean(c.min.y - dy);
@@ -747,6 +974,48 @@ impl DesignScene {
         (!ops.is_empty()).then_some(ops)
     }
 
+    /// [`field_ops`], minding that a group's `x`, `y` place its contents and `w`, `h` scale them.
+    pub fn field_ops(&self, layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
+        if layer.locked && ["x", "y", "w", "h"].contains(&key) {
+            return None;
+        }
+        let ops = field_ops(layer, key, raw)?;
+        if let (Some(old), Some(_), "w" | "h") = (layer.local, &layer.copy, key) {
+            let [SceneOp::SetMeta { value, .. }] = ops.as_slice() else {
+                return Some(ops);
+            };
+            let side = value.as_f64()?;
+            let (w, h) = if key == "w" {
+                (side, old.height())
+            } else {
+                (old.width(), side)
+            };
+            let next = Aabb::from_xywh(old.min.x, old.min.y, w, h);
+            return self.copy_geometry_ops(&layer.node.id, &next);
+        }
+        if layer.kind != Some(SceneNodeKind::Group) {
+            return Some(ops);
+        }
+        let [SceneOp::SetMeta { value, .. }] = ops.as_slice() else {
+            return Some(ops);
+        };
+        let (id, old) = (layer.node.id.as_str(), layer.local?);
+        let next = value.as_f64();
+        match key {
+            "x" => Some(self.move_selection_ops(&[id.to_owned()], next? - old.min.x, 0.0)),
+            "y" => Some(self.move_selection_ops(&[id.to_owned()], 0.0, next? - old.min.y)),
+            "w" => self.group_resize_ops(
+                id,
+                &Aabb::from_xywh(old.min.x, old.min.y, next?, old.height()),
+            ),
+            "h" => self.group_resize_ops(
+                id,
+                &Aabb::from_xywh(old.min.x, old.min.y, old.width(), next?),
+            ),
+            _ => Some(ops),
+        }
+    }
+
     pub fn move_selection_ops(&self, ids: &[String], world_dx: f64, world_dy: f64) -> Vec<SceneOp> {
         if !world_dx.is_finite() || !world_dy.is_finite() {
             return Vec::new();
@@ -754,7 +1023,9 @@ impl DesignScene {
         let mut ops = Vec::new();
         for id in self.effective_roots(ids) {
             let Some(layer) = self.get(&id) else { continue };
-            let Some(local) = layer.local else { continue };
+            let Some(local) = placement(layer) else {
+                continue;
+            };
             let nx = round_clean(local.min.x + world_dx);
             let ny = round_clean(local.min.y + world_dy);
             if (nx - local.min.x).abs() > 1e-9 {
@@ -790,10 +1061,17 @@ impl DesignScene {
         for layer in &self.layers {
             let Some(kind) = layer.kind else { continue };
             let id = layer.node.id.as_str();
+            // The layers inside a copy are its main's, not nodes of their own.
+            if is_virtual(id) {
+                continue;
+            }
             let parent = if roots.contains(id) {
                 ClipParent::Outside {
                     id: layer.parent().to_owned(),
-                    origin: self.parent_origin(id).unwrap_or(Point::new(0.0, 0.0)),
+                    origin: self.parent_origin(id),
+                    group: self.is_group(layer.parent()),
+                    hidden: self.get(layer.parent()).is_some_and(|p| p.hidden),
+                    locked: self.get(layer.parent()).is_some_and(|p| p.locked),
                 }
             } else if let Some(&i) = at.get(layer.parent()) {
                 ClipParent::Copied(i)
@@ -802,6 +1080,15 @@ impl DesignScene {
             };
             let mut meta = layer.node.meta.as_object().cloned().unwrap_or_default();
             meta.retain(|k, _| !PROTECTED_META.contains(&k.as_str()));
+            // A duplicated main is a component of its own.
+            if kind == SceneNodeKind::ComponentMaster {
+                meta.retain(|k, _| k != component::KIT && k != component::DELETED);
+            }
+            if kind == SceneNodeKind::Group {
+                for key in ["x", "y"] {
+                    meta.entry(key).or_insert_with(|| json!(0.0));
+                }
+            }
             if !kind.has_text() && !layer.node.title.is_empty() {
                 meta.entry("title")
                     .or_insert_with(|| json!(layer.node.title));
@@ -818,8 +1105,9 @@ impl DesignScene {
     }
 
     /// Creates `clip` on top of this page, `offset` down and right of where it was copied. A root
-    /// goes back into its parent only while that parent is here and has not moved; otherwise it
-    /// goes on the page at the place it was copied from.
+    /// goes back into its parent only while that parent is here and has not moved (a group may
+    /// have: its box follows its children); otherwise it goes on the page at the place it was
+    /// copied from.
     pub fn paste_ops(
         &self,
         clip: &SceneClip,
@@ -834,22 +1122,37 @@ impl DesignScene {
                 let mut meta = item.meta.clone();
                 let parent = match &item.parent {
                     ClipParent::Copied(i) => format!("${}", ids[*i]),
-                    ClipParent::Outside { id, origin } => {
-                        let now = if *id == self.root {
-                            Some(Point::new(0.0, 0.0))
-                        } else {
-                            self.get(id).and_then(|l| l.world).map(|b| b.min)
-                        };
-                        let kept = now == Some(*origin);
-                        for (key, base) in [("x", origin.x), ("y", origin.y)] {
+                    ClipParent::Outside {
+                        id,
+                        origin,
+                        group,
+                        hidden,
+                        locked,
+                    } => {
+                        // A copy in a hidden or locked parent could not be seen or moved.
+                        let shut = self.get(id).is_some_and(|l| l.hidden || l.locked);
+                        let here = *id == self.root || (self.get(id).is_some() && !shut);
+                        let now = self.origin(id);
+                        let regrouped =
+                            *group && self.is_group(id) && now.is_some() && origin.is_some();
+                        let kept = here && (now == *origin || regrouped);
+                        let zero = Point::new(0.0, 0.0);
+                        let from = origin.unwrap_or(zero);
+                        let to = if kept { now.unwrap_or(zero) } else { zero };
+                        for (key, delta) in [("x", from.x - to.x), ("y", from.y - to.y)] {
                             if let Some(v) = meta.get(key).and_then(Value::as_f64) {
-                                let shift = if kept { offset } else { base + offset };
-                                meta.insert(key.to_owned(), json!(round_clean(v + shift)));
+                                meta.insert(key.to_owned(), json!(round_clean(v + delta + offset)));
                             }
                         }
                         if kept {
                             id.clone()
                         } else {
+                            // It keeps what it had from the parent it leaves.
+                            for (key, had) in [(HIDDEN, *hidden), (LOCKED, *locked)] {
+                                if had {
+                                    meta.insert(key.to_owned(), json!(true));
+                                }
+                            }
                             self.root.clone()
                         }
                     }
@@ -867,9 +1170,16 @@ impl DesignScene {
     }
 
     pub fn apply_ops(&self, ops: &[SceneOp], created: &[CreatedNode]) -> Self {
-        let mut nodes: Vec<SceneNode> = self.layers.iter().map(|l| l.node.clone()).collect();
+        let mut nodes: Vec<SceneNode> = self
+            .layers
+            .iter()
+            .filter(|l| !is_virtual(&l.node.id))
+            .map(|l| l.node.clone())
+            .chain(self.library.nodes.iter().cloned())
+            .collect();
         let mut alias: HashMap<String, String> = HashMap::new();
         let mut created_idx = 0usize;
+        let mut styles = self.styles.clone();
 
         let resolve_ref = |r: &str, alias: &HashMap<String, String>| -> String {
             alias.get(r).cloned().unwrap_or_else(|| r.to_owned())
@@ -906,6 +1216,7 @@ impl DesignScene {
                         text: text.clone().unwrap_or_default(),
                         meta: Value::Object(meta.clone()),
                     };
+                    let new_node = components::with_kit_main(&mut nodes, new_node);
                     insert_and_renumber(&mut nodes, new_node, resolved_parent.as_deref(), *index);
                 }
                 SceneOp::Move {
@@ -972,10 +1283,14 @@ impl DesignScene {
                     }
                 }
                 SceneOp::Mark { .. } => {}
+                SceneOp::SetStyle { .. }
+                | SceneOp::RenameStyle { .. }
+                | SceneOp::DeleteStyle { .. }
+                | SceneOp::ApplyStyle { .. } => styles::apply_local(op, &mut nodes, &mut styles),
             }
         }
 
-        Self::from_nodes(&self.root, self.truncated, &nodes)
+        Self::from_styled_nodes(&self.root, self.truncated, &nodes, styles)
     }
 }
 
@@ -1017,29 +1332,38 @@ impl SceneSnapshot for DesignScene {
                 text: None,
             });
         }
-        let layer = self.get(id)?;
-        let kind = layer.kind?;
+        if is_virtual(id) {
+            return None;
+        }
+        let node = match self.get(id) {
+            Some(layer) => &layer.node,
+            None => self.library.get(id)?,
+        };
+        let kind = SceneNodeKind::parse(&node.kind)?;
         Some(NodeState {
             kind,
-            parent: layer.node.parent.clone(),
-            meta: layer.node.meta.as_object().cloned().unwrap_or_default(),
-            text: kind.has_text().then(|| layer.node.text.clone()),
+            parent: node.parent.clone(),
+            meta: node.meta.as_object().cloned().unwrap_or_default(),
+            text: kind.has_text().then(|| node.text.clone()),
         })
     }
 
     fn children(&self, parent: Option<&str>) -> Vec<String> {
         match parent {
             None => vec![self.root.clone()],
-            Some(p) => self
-                .children
-                .get(p)
-                .map(|list| {
-                    list.iter()
-                        .map(|&i| self.layers[i].node.id.clone())
-                        .collect()
-                })
-                .unwrap_or_default(),
+            Some(p) => match self.children.get(p) {
+                Some(list) => list
+                    .iter()
+                    .map(|&i| self.layers[i].node.id.clone())
+                    .filter(|id| !is_virtual(id))
+                    .collect(),
+                None => self.library.children.get(p).cloned().unwrap_or_default(),
+            },
         }
+    }
+
+    fn style(&self, name: &str) -> Option<Value> {
+        self.styles.get(name).cloned()
     }
 
     fn mark_runs(&self, _node: &str, _key: &str) -> Vec<MarkRun> {
@@ -1056,6 +1380,27 @@ pub fn created_nodes_from_reply(reply: &SceneOpsReply) -> Vec<CreatedNode> {
             node_id: c.node_id.clone(),
         })
         .collect()
+}
+
+/// A group is placed by the point its children are measured from, whatever size it stores.
+fn group_placement(meta: &Value) -> Aabb {
+    let at = |key| meta_num(meta, key).unwrap_or(0.0);
+    Aabb::from_xywh(at("x"), at("y"), 0.0, 0.0)
+}
+
+/// Where `layer` stores itself in its parent, which is what moving it changes.
+fn placement(layer: &Layer) -> Option<Aabb> {
+    if layer.kind == Some(SceneNodeKind::Group) {
+        Some(group_placement(&layer.node.meta))
+    } else {
+        layer.local
+    }
+}
+
+fn meta_num(meta: &Value, key: &str) -> Option<f64> {
+    meta.get(key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
 }
 
 pub fn aabb_union(boxes: impl IntoIterator<Item = Aabb>) -> Option<Aabb> {
@@ -1207,12 +1552,16 @@ pub fn field_ops(layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
         }
         "radius" | "opacity" | "stroke_width" | "font_size" if raw.is_empty() => set(Value::Null),
         "radius" => set(json!(num().filter(|v| *v >= 0.0)?.clamp(0.0, MAX_RADIUS))),
+        GRID_SIZE if layer.kind != Some(SceneNodeKind::Frame) => None,
+        GRID_SIZE if raw.is_empty() => set(Value::Null),
+        GRID_SIZE => set(json!(num().filter(|v| *v > 0.0)?.clamp(1.0, MAX_GRID_SIZE))),
         "opacity" => {
             let pct = raw.strip_suffix('%').unwrap_or(raw).trim();
             let v = pct.parse::<f64>().ok().filter(|v| v.is_finite())?;
             set(json!((v / 100.0).clamp(0.0, 1.0)))
         }
         "stroke_width" => set(json!(num().filter(|v| *v >= 0.0)?.clamp(0.0, 64.0))),
+        "layout_gap" | "layout_padding" => set(json!(num()?.clamp(0.0, 10_000.0).round())),
         "font_size" => set(json!(num().filter(|v| *v > 0.0)?.clamp(6.0, 256.0))),
         _ => None,
     }
@@ -1291,7 +1640,21 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
             format!("{:.0}%", op * 100.0)
         }
         "stroke_width" => fmt_num(Some(f64::from(layer.style.stroke_width))),
+        "layout_gap" => fmt_num(Some(meta_num(&layer.node.meta, key).unwrap_or(0.0))),
+        // Four different sides do not fit one field.
+        "layout_padding" => match layer.node.meta.get(key) {
+            Some(Value::Array(_)) => String::new(),
+            _ => fmt_num(Some(meta_num(&layer.node.meta, key).unwrap_or(0.0))),
+        },
         "font_size" => fmt_num(Some(f64::from(layer.style.font_size))),
+        GRID_SIZE => fmt_num(Some(grid_size(&layer.node.meta))),
+        GRID_COLOR => layer
+            .node
+            .meta
+            .get(GRID_COLOR)
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_owned(),
         "text" => layer.node.text.clone(),
         _ => String::new(),
     }
@@ -1365,6 +1728,7 @@ mod tests {
                 id: "root".into(),
                 title: "Page 1".into(),
             }],
+            styles: Default::default(),
         };
 
         let scene = DesignScene::new(&resp, "root");
@@ -1479,6 +1843,7 @@ mod tests {
                 id: "page-1".into(),
                 title: "Page 1".into(),
             }],
+            styles: Default::default(),
         };
         let mut scene = DesignScene::new(&empty_resp, "page-1");
         assert!(scene.node("page-1").is_some());
@@ -1605,6 +1970,7 @@ mod tests {
             canvases: vec!["root".into()],
             designs: vec!["root".into()],
             design_pages: vec![],
+            styles: Default::default(),
         };
         let scene = DesignScene::new(&resp, "root");
         assert!(scene.has_children("f1"));
@@ -1726,6 +2092,7 @@ mod tests {
             canvases: vec!["root".into()],
             designs: vec!["root".into()],
             design_pages: vec![],
+            styles: Default::default(),
         };
         let scene = DesignScene::new(&resp, "root");
         let outer = scene.get("outer").unwrap();
@@ -1784,6 +2151,7 @@ mod tests {
             canvases: vec!["root".into()],
             designs: vec!["root".into()],
             design_pages: vec![],
+            styles: Default::default(),
         };
         let scene = DesignScene::new(&resp, "root");
         let untitled = scene.get("text-untitled").unwrap();

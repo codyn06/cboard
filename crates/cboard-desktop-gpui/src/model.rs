@@ -1,3 +1,4 @@
+use cboard_notes::export::ExportFormat;
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -439,16 +440,23 @@ pub enum CommandKind {
     Share,
     NewNotebook,
     NewDocument,
+    ExportDocument(ExportFormat),
+    ExportCanvas(cboard_export::Format),
+    ExportNotebook(cboard_export::Format),
     NewProject,
     NewPage,
     ToggleTheme,
     ToggleSidebars,
+    Present,
     ZoomFit,
     ZoomReset,
     ZoomIn,
     ZoomOut,
     Undo,
     Redo,
+    Group,
+    Ungroup,
+    WrapStack,
     RefreshProjects,
     Quit,
 }
@@ -569,6 +577,34 @@ pub fn build_commands(
             kind: CommandKind::Redo,
         });
         cmds.push(PaletteCommand {
+            id: "edit:group".into(),
+            group: "Canvas",
+            title: "Group Selection".into(),
+            hint: "Ctrl+G",
+            kind: CommandKind::Group,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:ungroup".into(),
+            group: "Canvas",
+            title: "Ungroup Selection".into(),
+            hint: "Ctrl+Shift+G",
+            kind: CommandKind::Ungroup,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:wrap-stack".into(),
+            group: "Canvas",
+            title: "Wrap Selection in a Stack".into(),
+            hint: "Shift+A",
+            kind: CommandKind::WrapStack,
+        });
+        cmds.push(PaletteCommand {
+            id: "view:present".into(),
+            group: "Canvas",
+            title: "Present Frames".into(),
+            hint: "Ctrl+Alt+Enter",
+            kind: CommandKind::Present,
+        });
+        cmds.push(PaletteCommand {
             id: "view:zoom-fit".into(),
             group: "Canvas",
             title: "Zoom to Fit Scene".into(),
@@ -596,6 +632,42 @@ pub fn build_commands(
             hint: "Ctrl+-",
             kind: CommandKind::ZoomOut,
         });
+        for (format, name) in [
+            (ExportFormat::Docx, "Word"),
+            (ExportFormat::Markdown, "Markdown"),
+        ] {
+            cmds.push(PaletteCommand {
+                id: format!("action:export-{}", format.extension()),
+                group: "Documents",
+                title: format!("Export Document as {name} (.{})…", format.extension()),
+                hint: "Export",
+                kind: CommandKind::ExportDocument(format),
+            });
+        }
+        use cboard_export::Format;
+        for format in [Format::Svg, Format::Png, Format::Pdf] {
+            let ext = format.extension();
+            cmds.push(PaletteCommand {
+                id: format!("action:export-canvas-{ext}"),
+                group: "Canvas",
+                title: format!("Export Canvas as {} (.{ext})…", ext.to_uppercase()),
+                hint: "Export",
+                kind: CommandKind::ExportCanvas(format),
+            });
+        }
+        for (format, what) in [
+            (Format::Pdf, "Notebook as PDF"),
+            (Format::Png, "Notebook Page as PNG"),
+        ] {
+            let ext = format.extension();
+            cmds.push(PaletteCommand {
+                id: format!("action:export-notebook-{ext}"),
+                group: "Notebooks",
+                title: format!("Export {what} (.{ext})…"),
+                hint: "Export",
+                kind: CommandKind::ExportNotebook(format),
+            });
+        }
     }
 
     for p in projects.iter().filter(|p| !p.archived) {

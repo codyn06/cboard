@@ -2,7 +2,8 @@
 //! (TAG_ASSET_NOTIFY). Little-endian; first byte is a format version (1). Decoding is strict
 //! (exact length, bounded strings/counts) and never panics.
 //!
-//! Ephemeral: `[version=1][kind][body]`; kind 1 cursor, 2 selection, 3 live stroke.
+//! Ephemeral: `[version=1][kind][body]`; kind 1 cursor, 2 selection, 3 live stroke, 4 view.
+//! An app that does not know a kind drops the frame; relays forward it without reading it.
 //! Strings: u16 length prefix + UTF-8 bytes. Ids (node ids): u8 length prefix, <= 128 bytes.
 
 use crate::ink::InkPoint;
@@ -57,11 +58,25 @@ pub struct LiveStrokeChunk {
     pub done: bool,
 }
 
+/// Where a peer is looking: the canvas page, the scene point at the middle of the view, and the
+/// zoom. `page_id` is empty when the peer is not on a canvas, and `following` is 0 when they
+/// follow nobody.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ViewState {
+    pub peer: u64,
+    pub page_id: String,
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+    pub following: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ephemeral {
     Cursor(CursorState),
     Selection(SelectionState),
     LiveStroke(LiveStrokeChunk),
+    View(ViewState),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -151,6 +166,7 @@ impl<'a> Reader<'a> {
 const KIND_CURSOR: u8 = 1;
 const KIND_SELECTION: u8 = 2;
 const KIND_LIVE_STROKE: u8 = 3;
+const KIND_VIEW: u8 = 4;
 const POINT_BYTES: usize = 20;
 
 impl Ephemeral {
@@ -180,6 +196,15 @@ impl Ephemeral {
                 for id in &s.node_ids {
                     w.id(id)?;
                 }
+            }
+            Self::View(v) => {
+                w.0.push(KIND_VIEW);
+                w.0.extend_from_slice(&v.peer.to_le_bytes());
+                for n in [v.x, v.y, v.zoom] {
+                    w.0.extend_from_slice(&n.to_le_bytes());
+                }
+                w.0.extend_from_slice(&v.following.to_le_bytes());
+                w.id(&v.page_id)?;
             }
             Self::LiveStroke(l) => {
                 if l.points.len() > MAX_LIVE_POINTS {
@@ -271,6 +296,22 @@ impl Ephemeral {
                     done,
                 })
             }
+            KIND_VIEW => {
+                let peer = r.u64()?;
+                let x = r.f32()?;
+                let y = r.f32()?;
+                let zoom = r.f32()?;
+                let following = r.u64()?;
+                let page_id = r.id()?;
+                Self::View(ViewState {
+                    peer,
+                    page_id,
+                    x,
+                    y,
+                    zoom,
+                    following,
+                })
+            }
             k => return Err(PresenceError::UnknownKind(k)),
         };
         r.finish()?;
@@ -342,6 +383,14 @@ mod tests {
                 peer: 7,
                 node_ids: vec!["a".into(), "bb".into(), "".into()],
             }),
+            Ephemeral::View(ViewState {
+                peer: 11,
+                page_id: "page-1".into(),
+                x: -3.5,
+                y: 8.0,
+                zoom: 0.5,
+                following: 12,
+            }),
             Ephemeral::LiveStroke(LiveStrokeChunk {
                 peer: 9,
                 stroke_id: [3; 16],
@@ -358,6 +407,29 @@ mod tests {
             let bytes = e.encode().unwrap();
             assert_eq!(Ephemeral::decode(&bytes).unwrap(), e);
         }
+    }
+
+    /// Apps in the field read these exact bytes. A new kind must not move any of them.
+    #[test]
+    fn cursor_and_selection_bytes_are_unchanged() {
+        let cursor = Ephemeral::Cursor(CursorState {
+            peer: 2,
+            x: 1.0,
+            y: 0.0,
+            node_id: None,
+        });
+        assert_eq!(
+            cursor.encode().unwrap(),
+            [1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80, 0x3f, 0, 0, 0, 0, 0]
+        );
+        let selection = Ephemeral::Selection(SelectionState {
+            peer: 2,
+            node_ids: vec!["a".into()],
+        });
+        assert_eq!(
+            selection.encode().unwrap(),
+            [1, 2, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, b'a']
+        );
     }
 
     #[test]
@@ -495,7 +567,7 @@ mod tests {
             let mut buf: Vec<u8> = (0..len).map(|_| next() as u8).collect();
             if len >= 2 && next() % 2 == 0 {
                 buf[0] = 1;
-                buf[1] = (next() % 4) as u8;
+                buf[1] = (next() % 5) as u8;
             }
             let _ = Ephemeral::decode(&buf);
             let _ = AssetNotify::decode(&buf);

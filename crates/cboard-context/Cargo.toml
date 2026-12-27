@@ -9,6 +9,7 @@ description = "Repository context client for cboard graphs: code, docs and issue
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 cboard-core.workspace = true
+cboard-release.workspace = true
 
 # --- api / cache / wake / config (wave 1, module owner B) ---
 reqwest.workspace = true
@@ -45,7 +46,6 @@ tree-sitter-bash = "0.25.0"
 tree-sitter-lua = "=0.4.1"
 tree-sitter-luau = "=1.2.0"
 regex = "1"
-semver = "1"
 url = "2"
 
 [dev-dependencies]

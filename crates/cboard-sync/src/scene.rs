@@ -5,6 +5,9 @@
 //! applying validated operations, deriving backlinks, building the SQLite projection rows,
 //! and importing legacy whiteboards and journal entries. Persistence lives in `scene_store`.
 
+mod components;
+
+use cboard_core::component::{is_override_key, MAX_OVERRIDE_KEY};
 use cboard_core::repo_path;
 use cboard_core::scene::{
     check_block_level, check_mark_value, check_notebook_meta, check_page_meta, parse_links,
@@ -18,6 +21,10 @@ use loro::{
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
+
+pub(crate) mod layout;
+mod styles;
+pub use styles::styles_of;
 
 pub const SCENE_TREE: &str = "scene";
 pub const TOKENS: &str = "tokens";
@@ -288,7 +295,12 @@ pub fn apply_ops_projected(
         _doc: doc,
     };
     let mut created = Vec::new();
+    let mut styles = styles::Writer::default();
+    // Nodes whose place or component this batch set, for the loop check.
+    let mut placed = Vec::new();
+    let mut touched = Vec::new();
     for op in ops {
+        layout::note_parent(&cx.tree, op, &mut touched);
         match op {
             SceneOp::Create {
                 kind,
@@ -317,7 +329,15 @@ pub fn apply_ops_projected(
                         return Err(SceneError::DuplicateClientId(c.clone()));
                     }
                 }
-                let id = create_node(&cx.tree, *kind, parent, *index, meta, text.as_deref())?;
+                let mut meta = meta.clone();
+                for (key, value) in &mut meta {
+                    *value = components::prepare(&cx, *kind, key, value)?;
+                }
+                let id = create_node(&cx.tree, *kind, parent, *index, &meta, text.as_deref())?;
+                placed.push(id);
+                for key in meta.keys() {
+                    styles.touch(doc, id, key);
+                }
                 if let Some(c) = client_id {
                     cx.refs.insert(c.clone(), id);
                 }
@@ -355,19 +375,27 @@ pub fn apply_ops_projected(
                     }
                     None => cx.tree.mov(id, parent_id).map_err(|_| invalid())?,
                 }
+                placed.push(id);
             }
             SceneOp::Delete { node } => {
                 let id = cx.resolve(node)?;
                 if kind_of(&cx.tree, id) == Some(SceneNodeKind::RepoDoc) {
                     return Err(SceneError::ServerManaged(node.clone()));
                 }
-                cx.tree.delete(id).map_err(storage)?;
+                if components::keep_mains(&cx, id)? {
+                    cx.tree.delete(id).map_err(storage)?;
+                }
             }
             SceneOp::SetMeta { node, key, value } => {
                 if PROTECTED_META.contains(&key.as_str()) {
                     return Err(SceneError::ProtectedKey(key.clone()));
                 }
-                if key.is_empty() || key.len() > 64 {
+                let max = if is_override_key(key) {
+                    MAX_OVERRIDE_KEY
+                } else {
+                    64
+                };
+                if key.is_empty() || key.len() > max {
                     return Err(SceneError::InvalidMeta {
                         key: key.clone(),
                         reason: "keys are 1 to 64 bytes".into(),
@@ -392,12 +420,17 @@ pub fn apply_ops_projected(
                 {
                     check_meta(kind, &probe)?;
                 }
+                let value = &components::prepare(&cx, kind, key, value)?;
+                if key == "component" {
+                    placed.push(id);
+                }
                 let meta = cx.tree.get_meta(id).map_err(storage)?;
                 if value.is_null() {
                     meta.delete(key).map_err(storage)?;
                 } else {
                     meta.insert(key, json_to_loro(value)).map_err(storage)?;
                 }
+                styles.touch(doc, id, key);
             }
             SceneOp::EditText {
                 node,
@@ -433,8 +466,32 @@ pub fn apply_ops_projected(
                 t.mark(*start..*end, key, json_to_loro(value))
                     .map_err(storage)?;
             }
+            SceneOp::SetStyle { name, value } => styles.set(doc, name, value)?,
+            SceneOp::RenameStyle { name, to } => styles.rename(doc, name, to)?,
+            SceneOp::DeleteStyle { name } => styles.delete(doc, name)?,
+            SceneOp::ApplyStyle { node, slot, name } => {
+                let id = cx.resolve(node)?;
+                styles.apply(doc, id, node, *slot, name)?;
+            }
         }
     }
+    touched.extend(styles.finish(doc)?);
+    components::refuse_loops(&cx, &placed)?;
+    let made = created.iter().map(|c| c.node_id.as_str());
+    let named = ops.iter().filter_map(|op| match op {
+        SceneOp::Create { .. } | SceneOp::Mark { .. } => None,
+        SceneOp::Move { node, .. }
+        | SceneOp::Delete { node }
+        | SceneOp::SetMeta { node, .. }
+        | SceneOp::EditText { node, .. }
+        | SceneOp::ApplyStyle { node, .. } => Some(node.as_str()),
+        // The layers these resize are in `touched` already.
+        SceneOp::SetStyle { .. } | SceneOp::RenameStyle { .. } | SceneOp::DeleteStyle { .. } => {
+            None
+        }
+    });
+    touched.extend(made.chain(named).filter_map(|r| cx.resolve(r).ok()));
+    layout::apply(doc, &touched)?;
     let projected = sync_backlinks(doc)?;
     doc.commit();
     Ok((created, projected))

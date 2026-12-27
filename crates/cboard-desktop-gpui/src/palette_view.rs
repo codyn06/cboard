@@ -127,6 +127,9 @@ pub fn render_palette(
                                         | CommandKind::NewPage
                                         | CommandKind::NewNotebook
                                         | CommandKind::NewDocument => IconName::Plus,
+                                        CommandKind::ExportDocument(_)
+                                        | CommandKind::ExportCanvas(_)
+                                        | CommandKind::ExportNotebook(_) => IconName::File,
                                         CommandKind::Share => IconName::Globe,
                                         CommandKind::ToggleTheme => IconName::Sun,
                                         CommandKind::ToggleSidebars => IconName::PanelLeft,
@@ -135,6 +138,10 @@ pub fn render_palette(
                                         | CommandKind::ZoomIn
                                         | CommandKind::ZoomOut => IconName::Maximize,
                                         CommandKind::Undo | CommandKind::Redo => IconName::Redo2,
+                                        CommandKind::Group
+                                        | CommandKind::Ungroup
+                                        | CommandKind::WrapStack
+                                        | CommandKind::Present => IconName::Frame,
                                         CommandKind::RefreshProjects => IconName::RefreshCw,
                                         CommandKind::Quit => IconName::Close,
                                     };

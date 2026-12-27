@@ -35,6 +35,11 @@ pub const MAX_WS_FRAME_BYTES: usize = 8 * 1024 * 1024;
 /// Ephemeral frames (cursors, live strokes) above this payload size are dropped, not relayed.
 pub const MAX_EPHEMERAL_BYTES: usize = 64 * 1024;
 
+/// A room's updates are merged once they outweigh the rest of its stored data, but not below this.
+const MIN_MERGE_BYTES: usize = 256 * 1024;
+/// What a row costs in storage and load time besides its update.
+const ROW_COST: usize = 128;
+
 /// Binary WS frame tags shared with `cboard-sync`.
 pub const TAG_VV: u8 = 0x01;
 pub const TAG_UPDATE: u8 = 0x02;
@@ -52,6 +57,11 @@ pub struct RelayConfig {
 struct RoomState {
     doc: LoroDoc,
     next_seq: i64,
+    /// Size of the largest stored update: after a merge, the merged one.
+    base_bytes: usize,
+    /// Size of the other stored updates.
+    tail_bytes: usize,
+    merging: bool,
     peers: HashMap<u64, mpsc::UnboundedSender<Message>>,
     revoked: bool,
     shutdown_tx: watch::Sender<bool>,
@@ -61,6 +71,107 @@ impl RoomState {
     fn subscribe_shutdown(&self) -> watch::Receiver<bool> {
         self.shutdown_tx.subscribe()
     }
+
+    fn needs_merge(&self) -> bool {
+        self.tail_bytes >= self.base_bytes.max(MIN_MERGE_BYTES)
+    }
+}
+
+/// Stored updates and the one that can take their place.
+struct Merge {
+    seqs: Vec<i64>,
+    update: Vec<u8>,
+}
+
+/// Puts a room's stored updates together into one that holds them all, with the full history, so a
+/// device that was away for long can still sync. Updates that wait for an earlier one are not in
+/// the merged one yet; they and unreadable rows are left out.
+///
+/// Works from the stored rows, which never change, so the room and the database stay free for
+/// others while the updates are put together.
+fn plan_merge(db: &Mutex<Connection>, room_id: &str) -> Result<Option<Merge>, String> {
+    let rows: Vec<(i64, Vec<u8>)> = db
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .prepare("SELECT seq, update_blob FROM room_updates WHERE room_id = ?1 ORDER BY seq")
+        .and_then(|mut stmt| {
+            stmt.query_map([room_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .map_err(|e| e.to_string())?;
+    let doc = LoroDoc::new();
+    for (_, blob) in &rows {
+        let _ = doc.import(blob);
+    }
+    let have = doc.oplog_vv();
+    let seqs: Vec<i64> = rows
+        .iter()
+        .filter(|(_, blob)| {
+            LoroDoc::decode_import_blob_meta(blob, true)
+                .is_ok_and(|m| have.includes_vv(&m.partial_end_vv))
+        })
+        .map(|(seq, _)| *seq)
+        .collect();
+    if seqs.len() < 2 {
+        return Ok(None);
+    }
+    drop(rows);
+    let update = doc
+        .export(ExportMode::Snapshot)
+        .map_err(|e| format!("{e:?}"))?;
+    Ok(Some(Merge { seqs, update }))
+}
+
+/// Stores a merge in place of its updates, or changes nothing: false when one of them is gone,
+/// because the room was deleted meanwhile.
+fn store_merge(db: &Mutex<Connection>, room_id: &str, merge: &Merge) -> rusqlite::Result<bool> {
+    let mut conn = db.lock().unwrap_or_else(|p| p.into_inner());
+    let tx = conn.transaction()?;
+    {
+        let mut delete = tx.prepare("DELETE FROM room_updates WHERE room_id = ?1 AND seq = ?2")?;
+        for seq in &merge.seqs {
+            if delete.execute(params![room_id, seq])? != 1 {
+                return Ok(false);
+            }
+        }
+    }
+    tx.execute(
+        "INSERT INTO room_updates (room_id, seq, peer_id, update_blob, created_at)
+         VALUES (?1, ?2, 0, ?3, ?4)",
+        params![room_id, merge.seqs.last(), merge.update, now_iso()],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Merges the room's updates if they are due, on a thread that may block.
+fn merge_if_due(st: &Arc<AppState>, room_id: &str, room: &Arc<Mutex<RoomState>>) {
+    {
+        let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+        if r.revoked || r.merging || !r.needs_merge() {
+            return;
+        }
+        r.merging = true;
+        // Also when it fails: the next try is due after as many updates again.
+        r.tail_bytes = 0;
+    }
+    let (st, room_id, room) = (Arc::clone(st), room_id.to_owned(), Arc::clone(room));
+    tokio::task::spawn_blocking(move || {
+        let done = plan_merge(&st.db, &room_id).and_then(|merge| {
+            let Some(merge) = merge else {
+                return Ok(None);
+            };
+            let stored = store_merge(&st.db, &room_id, &merge).map_err(|e| e.to_string())?;
+            Ok(stored.then_some(merge.update.len()))
+        });
+        let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
+        r.merging = false;
+        match done {
+            Ok(Some(bytes)) => r.base_bytes = bytes,
+            Ok(None) => {}
+            Err(e) => eprintln!("relay: cannot merge the updates of room {room_id}: {e}"),
+        }
+    });
 }
 
 struct AppState {
@@ -184,6 +295,7 @@ pub fn build_router_with_limits(
             "/rooms/{room_id}/blobs/{sha256}",
             put(put_blob)
                 .get(get_blob)
+                .head(head_blob)
                 .layer(DefaultBodyLimit::max(MAX_BLOB_BYTES)),
         )
         .with_state(state))
@@ -227,7 +339,7 @@ fn get_or_load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>
             return Ok(Arc::clone(r));
         }
     }
-    let (doc, max_seq) = {
+    let (doc, max_seq, base_bytes, tail_bytes) = {
         let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
         let doc = LoroDoc::new();
         let mut stmt = conn
@@ -239,12 +351,15 @@ fn get_or_load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>
             })
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let mut max_seq = 0i64;
+        let (mut largest, mut total) = (0usize, 0usize);
         for row in rows {
             let (seq, blob) = row.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
             let _ = doc.import(&blob);
             max_seq = max_seq.max(seq);
+            largest = largest.max(blob.len() + ROW_COST);
+            total += blob.len() + ROW_COST;
         }
-        (doc, max_seq)
+        (doc, max_seq, largest, total - largest)
     };
     let mut rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(r) = rooms.get(room_id) {
@@ -266,6 +381,9 @@ fn get_or_load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>
     let room = Arc::new(Mutex::new(RoomState {
         doc,
         next_seq: max_seq + 1,
+        base_bytes,
+        tail_bytes,
+        merging: false,
         peers: HashMap::new(),
         revoked: false,
         shutdown_tx,
@@ -372,6 +490,7 @@ async fn ws_room(
         Ok(r) => r,
         Err(code) => return code.into_response(),
     };
+    merge_if_due(&st, &room_id, &room);
     let conn_id = st.next_conn_id.fetch_add(1, Ordering::SeqCst);
     ws.max_message_size(st.max_ws_frame_bytes)
         .on_upgrade(move |socket| handle_socket(st, room_id, room, conn_id, socket))
@@ -579,7 +698,7 @@ async fn handle_socket(
                         if probe.import(payload).is_err() {
                             continue;
                         }
-                        let recipients = {
+                        let (recipients, due) = {
                             let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
                             if r.revoked {
                                 break;
@@ -598,18 +717,24 @@ async fn handle_socket(
                                 continue;
                             }
                             r.next_seq += 1;
+                            r.tail_bytes += payload.len() + ROW_COST;
                             if r.doc.import(payload).is_err() {
                                 continue;
                             }
-                            r.peers
+                            let recipients = r
+                                .peers
                                 .iter()
                                 .filter(|(&id, _)| id != conn_id)
                                 .map(|(_, s)| s.clone())
-                                .collect::<Vec<_>>()
+                                .collect::<Vec<_>>();
+                            (recipients, r.needs_merge())
                         };
                         let frame = Message::Binary(data);
                         for peer in recipients {
                             let _ = peer.send(frame.clone());
+                        }
+                        if due {
+                            merge_if_due(&st, &room_id, &room);
                         }
                     }
                     TAG_EPHEMERAL => {
@@ -775,6 +900,22 @@ async fn put_blob(
     )
 }
 
+/// Whether the room has a file, without reading it.
+async fn head_blob(
+    State(st): State<Arc<AppState>>,
+    Path((room_id, sha256)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> StatusCode {
+    if let Err(code) = verify_room_token(&st, &room_id, &headers) {
+        return code;
+    }
+    if blob_exists(&st, &room_id, &sha256.to_ascii_lowercase()) {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    }
+}
+
 async fn get_blob(
     State(st): State<Arc<AppState>>,
     Path((room_id, sha256)): Path<(String, String)>,
@@ -810,4 +951,56 @@ async fn get_blob(
         HeaderValue::from_static("private, max-age=31536000, immutable"),
     );
     res
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    #[test]
+    fn a_room_deleted_during_its_merge_stays_deleted() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE room_updates (room_id TEXT, seq INTEGER, peer_id INTEGER,
+             update_blob BLOB, created_at TEXT, PRIMARY KEY (room_id, seq))",
+        )
+        .unwrap();
+        let doc = LoroDoc::new();
+        for seq in 1..=3 {
+            let before = doc.oplog_vv();
+            doc.get_text("t").insert(0, "a").unwrap();
+            doc.commit();
+            let update = doc.export(ExportMode::updates(&before)).unwrap();
+            conn.execute(
+                "INSERT INTO room_updates VALUES ('r', ?1, 7, ?2, '')",
+                params![seq, update],
+            )
+            .unwrap();
+        }
+        let db = Mutex::new(conn);
+        let count = || -> i64 {
+            db.lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM room_updates", [], |r| r.get(0))
+                .unwrap()
+        };
+        let merge = plan_merge(&db, "r").unwrap().unwrap();
+        assert_eq!(merge.seqs, [1, 2, 3]);
+
+        // One update gone: the others stay.
+        db.lock()
+            .unwrap()
+            .execute("DELETE FROM room_updates WHERE seq = 3", [])
+            .unwrap();
+        assert!(!store_merge(&db, "r", &merge).unwrap());
+        assert_eq!(count(), 2);
+
+        let merge = plan_merge(&db, "r").unwrap().unwrap();
+        db.lock()
+            .unwrap()
+            .execute("DELETE FROM room_updates", [])
+            .unwrap();
+        assert!(!store_merge(&db, "r", &merge).unwrap());
+        assert_eq!(count(), 0);
+    }
 }

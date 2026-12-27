@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 default = []
-# PDF import and page rendering (#285). Off by default, and the desktop app does not enable it.
+# PDF import and page rendering (#285). Off by default; the desktop app turns it on.
 pdf = ["dep:hayro"]
 
 [dependencies]
@@ -25,6 +25,8 @@ getrandom.workspace = true
 rusqlite.workspace = true
 futures-util.workspace = true
 hayro = { version = "0.10", optional = true }
+# Checks and cleans uploaded pictures (#342). Already in the desktop app's tree through gpui.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [dev-dependencies]
 cboard-relay = { path = "../cboard-relay" }

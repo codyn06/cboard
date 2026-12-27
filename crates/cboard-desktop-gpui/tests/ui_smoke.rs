@@ -121,6 +121,7 @@ fn seed_canvas(
                 title: "Flows".into(),
             },
         ],
+        styles: Default::default(),
     };
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {
@@ -7324,8 +7325,11 @@ fn shell_narrow_window_keeps_canvas_inspector_unclipped_and_topbar_clean(cx: &mu
     cx.simulate_window_resize(window.into(), size(px(640.0), px(640.0)));
     step(cx, window, |window, cx| {
         window.render_frame(cx);
+        // A narrow window keeps the inspector over the page, opened by its button.
+        window.click("toggle-right-sidebar-btn", cx);
+        window.render_frame(cx);
         let vp_w = window.viewport_size().width;
-        let rail_right = window.find("resize-right-rail").bounds().right();
+        let rail_right = window.find("narrow-panel").bounds().right();
         let insp_right = window.find("inspector-w").bounds().right();
         assert!(
             rail_right <= vp_w && insp_right <= vp_w,
@@ -9238,4 +9242,625 @@ fn the_server_takes_a_duplicated_frame_whole_and_undo_removes_it(cx: &mut TestAp
     });
     assert_eq!(saved_layers(&live, &page), before);
     live.server.shutdown();
+}
+
+/// The window point at the middle of `id`, a little up and left so no handle is under it.
+fn point_on(
+    window: &gpui_kit::Window,
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+    id: &str,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let b = world_of(app, cx, id);
+    let middle = Point::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
+    let at = world_to_window_pt(window, app, cx, middle);
+    let origin = window.find("canvas-viewport").bounds().origin;
+    point(at.x - origin.x, at.y - origin.y)
+}
+
+#[gpui_kit::test]
+fn canvas_group_and_ungroup_by_keyboard_are_one_undo_step_each(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        let boxes: Vec<_> = before.iter().map(|id| world_of(&app, cx, id)).collect();
+        let places = |cx: &gpui_kit::App| -> Vec<_> {
+            before.iter().map(|id| world_of(&app, cx, id)).collect()
+        };
+
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        let group = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(group.len(), 1);
+        let scene = app.read(cx).scene().unwrap().clone();
+        assert_eq!(scene.get(&group[0]).unwrap().node.kind, "Group");
+        assert_eq!(scene.get(&group[0]).unwrap().parent(), "frame-hero");
+        assert_eq!(places(cx), boxes);
+
+        window.press("ctrl-shift-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert_eq!(
+            app.read(cx).selected_layer_ids(),
+            ["rect-card", "ellipse-badge"]
+        );
+        assert_eq!(places(cx), boxes);
+
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert!(!app.read(cx).can_undo());
+    });
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        window.press("cmd-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        window.press("cmd-shift-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_group_keys_stay_with_text_fields_and_the_palette_groups(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card"]);
+    step(cx, window, |window, cx| {
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        for key in ["ctrl-g", "ctrl-shift-g"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        window.press("escape", cx);
+    });
+    select(cx, window, &app, &["rect-card"]);
+    // Enter reaches the palette after the step it is pressed in.
+    for (typed, layers) in [("Group selection", 5), ("Ungroup", 4)] {
+        step(cx, window, |window, cx| {
+            window.press("ctrl-k", cx);
+            window.render_frame(cx);
+            window.input(typed, cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            assert_eq!(layer_ids(&app, cx).len(), layers, "{typed}");
+        });
+    }
+    step(cx, window, |_, cx| {
+        assert_eq!(app.read(cx).selected_layer_ids(), ["rect-card"]);
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_takes_the_group_and_a_double_click_goes_in(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    let group = step(cx, window, |window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        app.read(cx).selected_layer_ids()[0].clone()
+    });
+    select(cx, window, &app, &[]);
+
+    let click = |cx: &mut TestAppContext, id: &str, clicks: usize| {
+        let at = step(cx, window, |window, cx| point_on(window, &app, cx, id));
+        let vp = app.read_with(cx, |a, _| a.viewport().clone());
+        step(cx, window, |window, cx| {
+            let origin = window.find("canvas-viewport").bounds().origin;
+            let at = point(origin.x + at.x, origin.y + at.y);
+            vp.update(cx, |vp, cx| {
+                vp.on_mouse_down(
+                    MouseButton::Left,
+                    at,
+                    Modifiers::default(),
+                    clicks,
+                    window,
+                    cx,
+                );
+                vp.handle_mouse_up(MouseButton::Left, at, Modifiers::default(), cx);
+            });
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |a, _| a.selected_layer_ids().to_vec())
+    };
+    assert_eq!(click(cx, "rect-card", 1), std::slice::from_ref(&group));
+    assert_eq!(click(cx, "rect-card", 2), ["rect-card"]);
+    assert_eq!(click(cx, "ellipse-badge", 1), ["ellipse-badge"], "inside");
+
+    // The inspector moves a group with what is in it.
+    select(cx, window, &app, &[group.as_str()]);
+    let card = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let card = world_of(&app, cx, "rect-card");
+        window.click("inspector-x", cx);
+        window.press("ctrl-a", cx);
+        window.input("100", cx);
+        window.press("enter", cx);
+        card
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let moved = world_of(&app, cx, "rect-card");
+        // The group started at 24 in the frame.
+        assert_eq!(moved.min.x, card.min.x + 76.0);
+        assert_eq!(moved.min.y, card.min.y);
+    });
+
+    // Deleting what a group holds takes the group too, in one step.
+    step(cx, window, |window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+    });
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), ["frame-hero", "text-title"]);
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), 5);
+    });
+}
+
+#[gpui_kit::test]
+fn the_server_takes_a_group_and_an_ungroup_and_each_undoes_in_one_step(cx: &mut TestAppContext) {
+    let page = std::cell::RefCell::new(String::new());
+    let mut live = mount_live(cx, |api, rt, project| {
+        rt.block_on(async {
+            let ops = cboard_desktop_gpui::scene::create_page_ops("Page");
+            let reply = api.write_scene_ops(project, ops).await.unwrap();
+            let id = cboard_desktop_gpui::scene::created_page_id(&reply).unwrap();
+            let ops = json!([
+                {"op": "create", "kind": "Frame", "parent": id, "client_id": "f",
+                 "meta": {"title": "Hero", "x": 40.0, "y": 40.0, "w": 400.0, "h": 280.0}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f",
+                 "meta": {"title": "Card", "shape": "rect", "x": 20.0, "y": 20.0, "w": 120.0, "h": 80.0}},
+                {"op": "create", "kind": "VectorPath", "parent": id,
+                 "meta": {"title": "Loose", "shape": "rect", "x": 500.0, "y": 60.0, "w": 50.0, "h": 50.0}},
+            ]);
+            api.write_scene_ops(project, ops).await.unwrap();
+            *page.borrow_mut() = id;
+        });
+    });
+    let page = page.into_inner();
+    let (window, app) = (live.window, live.app.clone());
+    let layers = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| a.scene().map_or(0, |s| s.layers().len()))
+    };
+    run_until(cx, "the page opens", |cx| {
+        step(cx, window, |window, cx| window.render_frame(cx));
+        layers(cx) == 3
+    });
+    // The page lists layers by parent and place, so this also compares the order.
+    let before = saved_layers(&live, &page);
+    let idle = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| !a.status_pill_label().contains("queued"))
+    };
+    let settle = |cx: &mut TestAppContext, what: &str, live: &Live, count: usize| {
+        run_until(cx, what, |cx| {
+            idle(cx) && layers(cx) == count && saved_layers(live, &page).len() == count
+        });
+    };
+
+    step(cx, window, |window, cx| {
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-g", cx);
+    });
+    settle(cx, "the group is saved", &live, 4);
+    let grouped = saved_layers(&live, &page);
+    let group = grouped.iter().find(|l| l.1 == "Group").unwrap();
+    for (key, value) in [("x", 40.0), ("y", 40.0), ("w", 510.0), ("h", 280.0)] {
+        assert_eq!(group.4[key], json!(value), "{key}");
+    }
+
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, "the group is undone", &live, 3);
+    assert_eq!(saved_layers(&live, &page), before);
+    step(cx, window, |window, cx| window.press("ctrl-y", cx));
+    settle(cx, "the group is redone", &live, 4);
+    assert_eq!(saved_layers(&live, &page), grouped);
+
+    step(cx, window, |window, cx| {
+        let scene = app.read(cx).scene().unwrap().clone();
+        let group = scene.layers().iter().find(|l| l.node.kind == "Group");
+        let group = group.unwrap().node.id.clone();
+        app.update(cx, |a, cx| a.select_layers(vec![group], false, cx));
+        window.render_frame(cx);
+        window.press("ctrl-shift-g", cx);
+    });
+    settle(cx, "the ungroup is saved", &live, 3);
+    assert_eq!(saved_layers(&live, &page), before);
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, "the ungroup is undone", &live, 4);
+    assert_eq!(saved_layers(&live, &page), grouped);
+    live.server.shutdown();
+}
+
+// ---- Export ------------------------------------------------------------------------------
+
+/// Answers the open save dialog with `choice` and lets the file be written.
+fn answer_save_dialog(cx: &mut TestAppContext, choice: Option<std::path::PathBuf>) {
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "no save dialog was opened");
+    cx.simulate_new_path_selection(|_| choice);
+    cx.run_until_parked();
+}
+
+fn choose_export(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("doc-export", cx);
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_is_exported_with_the_text_still_being_typed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.md");
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input(" today", cx);
+    });
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(path.clone()));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Goals\n\nShip it today\n"
+    );
+    cx.update(|cx| assert_eq!(view.read(cx).last_error(), None));
+}
+
+#[gpui_kit::test]
+fn the_suggested_name_is_the_title_as_typed(cx: &mut TestAppContext) {
+    use cboard_notes::export::ExportFormat;
+    let (window, _app, view) = open_spec_document(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).export_file_name(ExportFormat::Markdown, cx),
+            "Spec.md"
+        )
+    });
+    step(cx, window, |window, cx| {
+        window.click("nb-header-title", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Q3: plan?", cx);
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).export_file_name(ExportFormat::Docx, cx),
+            "Q3 plan.docx"
+        )
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_exports_the_document_from_another_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.docx");
+    let (window, app, _view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export word", cx);
+        window.press("enter", cx);
+    });
+    // The key's effect runs once the step above ends; the view is created by the next frame.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+    });
+    answer_save_dialog(cx, Some(path.clone()));
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"PK"), "not a zip file");
+}
+
+#[gpui_kit::test]
+fn export_works_in_a_read_only_project_and_a_cancelled_dialog_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.md");
+    let (window, _app, view) = open_spec_document(cx);
+    cx.update(|cx| view.update(cx, |v, cx| v.set_editable(false, cx)));
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, None);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    cx.update(|cx| assert_eq!(view.read(cx).last_error(), None));
+
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(path.clone()));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Goals\n\nShip it\n"
+    );
+}
+
+#[gpui_kit::test]
+fn a_failed_export_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("taken.md");
+    std::fs::create_dir(&taken).unwrap();
+    let (window, _app, view) = open_spec_document(cx);
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(taken));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-notice").is_some());
+    });
+    cx.update(|cx| {
+        let error = view.read(cx).last_error().expect("a reason");
+        assert!(error.starts_with("Could not export taken.md: "), "{error}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_that_did_not_load_in_full_is_not_exported_in_part(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    let mut scene = documents_scene();
+    scene.truncated = true;
+    cx.update(|cx| app.update(cx, |app, cx| app.seed_notebooks_for_test(scene, cx)));
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-mine", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    choose_export(cx, window, "doc-export-md");
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    cx.update(|cx| {
+        let view = app.read(cx).user_docs_view().unwrap().read(cx);
+        assert_eq!(
+            view.last_error().as_deref(),
+            Some("Could not export: the document is too large to load in full")
+        );
+    });
+}
+
+fn click_export(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    button: &'static str,
+    choice: &'static str,
+) {
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(button, cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(choice, cx);
+    });
+}
+
+fn files_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn mount_canvas(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    (window, app)
+}
+
+#[gpui_kit::test]
+fn the_canvas_page_and_one_selected_frame_are_exported(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, _app) = mount_canvas(cx);
+    // The name typed has no extension: it gets the one of the format.
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("page")));
+    let svg = std::fs::read_to_string(dir.path().join("page.svg")).unwrap();
+    assert!(
+        svg.contains(">Native GPU</text>") && svg.contains(">Hero Frame</text>"),
+        "{svg}"
+    );
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-row-frame-hero", cx);
+    });
+    step(cx, window, |_, cx| {
+        assert_eq!(_app.read(cx).selected_layer_id(), Some("frame-hero"));
+    });
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("frame.svg")));
+    let svg = std::fs::read_to_string(dir.path().join("frame.svg")).unwrap();
+    assert!(
+        svg.contains(r#"width="420" height="280" viewBox="40 40 420 280""#),
+        "{svg}"
+    );
+    assert!(!svg.contains("Hero Frame"), "its own title is outside it");
+    assert_eq!(files_in(dir.path()), ["frame.svg", "page.svg"]);
+}
+
+#[gpui_kit::test]
+fn a_file_the_dialog_did_not_ask_about_is_left_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("page.png"), "mine").unwrap();
+    let (window, _app) = mount_canvas(cx);
+    click_export(cx, window, "canvas-export", "canvas-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("page")));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("page.png")).unwrap(),
+        "mine"
+    );
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-notice").is_some());
+    });
+
+    // Chosen by its full name, the dialog asked: it is replaced.
+    click_export(cx, window, "canvas-export", "canvas-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("page.png")));
+    let png = std::fs::read(dir.path().join("page.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-notice").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn a_read_only_canvas_exports_the_text_still_in_the_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_canvas(cx);
+    let vp = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let vp = app.read(cx).viewport().clone();
+        vp.update(cx, |v, cx| {
+            v.request_inline_text_edit("text-title".into(), cx)
+        });
+        vp
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Still typing", cx);
+    });
+    cx.update(|cx| vp.update(cx, |v, cx| v.set_editable(false, cx)));
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("a.svg")));
+    let svg = std::fs::read_to_string(dir.path().join("a.svg")).unwrap();
+    assert!(svg.contains(">Still typing</text>"), "{svg}");
+}
+
+#[gpui_kit::test]
+fn the_palette_exports_the_canvas_from_another_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_canvas(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export canvas pdf", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
+    });
+    answer_save_dialog(cx, Some(dir.path().join("c.pdf")));
+    let pdf = std::fs::read(dir.path().join("c.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+}
+
+#[gpui_kit::test]
+fn a_notebook_is_exported_as_pdf_and_its_open_page_as_png(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.click("nb-row-2@1", cx);
+    });
+    step(cx, window, |window, cx| window.render_frame(cx));
+    click_export(cx, window, "doc-export", "nb-export-pdf");
+    answer_save_dialog(cx, Some(dir.path().join("beta")));
+    let pdf = std::fs::read(dir.path().join("beta.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let pages = String::from_utf8_lossy(&pdf);
+    assert!(pages.contains("/Count 2"), "both pages, in one file");
+
+    click_export(cx, window, "doc-export", "nb-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("p.png")));
+    let png = std::fs::read(dir.path().join("p.png")).unwrap();
+    // The IHDR width and height: the page at 2x.
+    assert_eq!(&png[16..24], [0, 0, 6, 0x60, 0, 0, 8, 0x40]);
+    cx.update(|cx| {
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert_eq!(view.last_error(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn a_notebook_export_has_the_box_still_being_typed_and_works_from_the_palette(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.click("nb-row-2@1", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("unsaved words", cx);
+    });
+    let sheets = cx.update(|cx| {
+        let view = app.read(cx).notebooks_view().unwrap().clone();
+        view.read(cx).export_pages(cx)
+    });
+    assert_eq!(sheets.len(), 2);
+    assert!(sheets[0]
+        .blocks
+        .iter()
+        .any(|b| b.spans[0].text == "unsaved words"));
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export notebook pdf", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+    });
+    answer_save_dialog(cx, Some(dir.path().join("n.pdf")));
+    assert!(std::fs::read(dir.path().join("n.pdf"))
+        .unwrap()
+        .starts_with(b"%PDF"));
 }

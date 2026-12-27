@@ -2,6 +2,8 @@
 //! projection and writes through `SceneStore::write_ops`. The scene is the human layer, so reads
 //! need membership and writes a writer role on the human surface (the journal rules).
 
+mod components;
+
 use super::uuid_segment;
 use crate::{
     app::{blocking, Call, Reply},
@@ -13,7 +15,10 @@ use cboard_core::{
     scene::{valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL, MAX_READ_ROWS},
 };
 use cboard_storage::access::{self, Principal};
-use cboard_sync::{scene::richtext_of, scene_store::Origin};
+use cboard_sync::{
+    scene::{richtext_of, styles_of},
+    scene_store::Origin,
+};
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
 
@@ -81,7 +86,8 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
 /// `canvases` lists root canvases that were not imported from legacy whiteboards; `designs`
 /// lists those with meta `surface: "design"` (#286), and `design_pages` the same canvases with
-/// their titles for the Pages list (#315).
+/// their titles for the Pages list (#315). `styles` holds the project's named styles (#410).
+/// `component_nodes` and `components` are the mains (#411), see [`components::add`].
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let q = parse_query(call.query.as_deref())?;
@@ -171,10 +177,10 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
                 .iter()
                 .map(|(id, title)| json!({"id": id, "title": title}))
                 .collect();
-            Ok(
-                json!({"nodes": nodes, "truncated": truncated, "canvases": canvases,
-                "designs": designs, "design_pages": design_pages}),
-            )
+            let mut body = json!({"nodes": nodes, "truncated": truncated, "canvases": canvases,
+                "designs": designs, "design_pages": design_pages});
+            components::add(conn, &id, &mut body)?;
+            Ok(body)
         })
     })
     .await?;
@@ -190,19 +196,20 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
         })
         .filter_map(|n| n["id"].as_str().map(str::to_owned))
         .collect();
-    if !text_ids.is_empty() {
-        let mut rich = call
-            .st
-            .scene
-            .read(&project_id, |doc| richtext_of(doc, &text_ids))
-            .await
-            .map_err(scene_error)?;
-        for n in body["nodes"].as_array_mut().into_iter().flatten() {
-            if let Some(r) = n["id"].as_str().and_then(|id| rich.remove(id)) {
-                n["richtext"] = r;
-            }
+    let (mut rich, styles) = call
+        .st
+        .scene
+        .read(&project_id, |doc| {
+            (richtext_of(doc, &text_ids), styles_of(doc))
+        })
+        .await
+        .map_err(scene_error)?;
+    for n in body["nodes"].as_array_mut().into_iter().flatten() {
+        if let Some(r) = n["id"].as_str().and_then(|id| rich.remove(id)) {
+            n["richtext"] = r;
         }
     }
+    body["styles"] = json!(styles);
     Ok(Reply::ok(body))
 }
 

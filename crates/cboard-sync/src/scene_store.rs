@@ -7,7 +7,7 @@
 //! drops the fork, so memory and SQLite never diverge.
 
 use crate::scene::{
-    add_legacy, apply_ops_projected, ensure_repo_doc, only_scene_roots, prepare_doc,
+    add_legacy, apply_ops_projected, ensure_repo_doc, layout, only_scene_roots, prepare_doc,
     project as project_rows, sync_backlinks, Created, LegacyBoard, LegacyElement,
     LegacyJournalEntry, LinkRow, Projected, SceneRow,
 };
@@ -290,6 +290,10 @@ fn write_rows(
 }
 
 impl SceneStore {
+    pub(crate) fn db(&self) -> &Arc<Db> {
+        &self.db
+    }
+
     pub fn new(db: Arc<Db>) -> Self {
         Self {
             db,
@@ -379,10 +383,12 @@ impl SceneStore {
     ) -> Result<WriteOutcome, SceneError> {
         let out = self
             .mutate(project, Origin::Remote, |doc| {
+                let before = doc.state_frontiers();
                 doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
                 if !only_scene_roots(doc) {
                     return Err(storage("remote update is not a scene document"));
                 }
+                layout::settle(doc, &before)?;
                 let projected = sync_backlinks(doc)?;
                 doc.commit();
                 Ok((Vec::new(), Some(projected)))
