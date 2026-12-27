@@ -401,15 +401,16 @@ fn copy_program(from: &Path, to: &Path) -> io::Result<()> {
     file.sync_all()
 }
 
-/// Tries for a second: a virus scanner may have the file open.
+/// Tries for a second on Windows: a virus scanner may have the file open.
 fn move_file(from: &Path, to: &Path) -> io::Result<()> {
-    for _ in 0..if cfg!(windows) { 10 } else { 0 } {
-        if fs::rename(from, to).is_ok() {
-            return Ok(());
+    let mut tries = if cfg!(windows) { 10 } else { 0 };
+    loop {
+        match fs::rename(from, to) {
+            Err(_) if tries > 0 => tries -= 1,
+            result => return result,
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    fs::rename(from, to)
 }
 
 /// The version `program` prints, when it is the `cboard` command.
