@@ -118,6 +118,7 @@ actions!(
         CanvasDuplicate,
         CanvasGroup,
         CanvasUngroup,
+        CanvasWrapStack,
         CanvasToggleHidden,
         CanvasToggleLocked,
         PresentFrames,
@@ -126,6 +127,7 @@ actions!(
 );
 
 mod canvas_features;
+mod layout_glue;
 mod present;
 pub use present::Presented;
 
@@ -275,6 +277,7 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-v", CanvasPaste, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-d", CanvasDuplicate, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-d", CanvasDuplicate, Some("CanvasWorkspace")),
+        KeyBinding::new("shift-a", CanvasWrapStack, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-g", CanvasGroup, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-g", CanvasGroup, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
@@ -849,6 +852,13 @@ impl CboardApp {
             }
             InspectorEvent::SetLink { node_id, target } => {
                 this.set_layer_link(node_id, target.as_deref(), cx);
+            }
+            InspectorEvent::SetLayout {
+                node_id,
+                key,
+                value,
+            } => {
+                this.set_layer_layout(node_id, key, value.clone(), cx);
             }
             InspectorEvent::ShowFrame { id } => {
                 this.zoom_to_layer_from_rail(id, cx);
@@ -3280,8 +3290,12 @@ impl CboardApp {
         }
         let (parent, origin) = scene.parent_at(world_box.min);
         let local = to_local(world_box, origin);
+        let at = scene.insert_index(&parent, world_box.min);
         let cid = self.next_client_id();
-        if let Some(ops) = create_node_ops(tool, &parent, &local, &cid) {
+        if let Some(mut ops) = create_node_ops(tool, &parent, &local, &cid) {
+            if let Some(SceneOp::Create { index, .. }) = ops.first_mut() {
+                *index = at;
+            }
             let enter_inline = tool == CanvasTool::Text;
             self.submit_scene_ops(ops, false, true, enter_inline, cx);
         }
@@ -3706,7 +3720,13 @@ impl CboardApp {
         else {
             return;
         };
-        let ops = scene.move_selection_ops(&scene.pickable(&self.selected_layers), dx, dy);
+        let picked = scene.pickable(&self.selected_layers);
+        // In a stack an arrow moves a place, not a pixel.
+        if let Some(ops) = scene.stack_step_ops(&picked, dx, dy) {
+            self.submit_scene_ops(ops, false, false, false, cx);
+            return;
+        }
+        let ops = scene.move_selection_ops(&picked, dx, dy);
         if ops.is_empty() {
             return;
         }
@@ -3750,7 +3770,7 @@ impl CboardApp {
         if self.is_regroup_pending() && ops.iter().any(places_layers) {
             return;
         }
-        let ops = scene.tidy_groups(ops);
+        let ops = scene.with_layout(scene.tidy_groups(ops));
         if ops.len() > MAX_OPS_PER_CALL {
             self.toast(
                 ToastKind::Warn,
@@ -4879,6 +4899,7 @@ impl CboardApp {
                 .update(cx, |vp, cx| vp.zoom_by_step(false, cx)),
             CommandKind::Undo => self.trigger_undo(cx),
             CommandKind::Group => self.canvas_group(cx),
+            CommandKind::WrapStack => self.canvas_wrap_stack(cx),
             CommandKind::Ungroup => self.canvas_ungroup(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
@@ -4998,6 +5019,10 @@ impl CboardApp {
             }
             CanvasViewportEvent::CommitMove { ids, dx, dy } => {
                 self.commit_canvas_move(&ids, dx, dy, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::CommitStackDrop(ops) => {
+                self.submit_scene_ops(ops, false, false, false, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
             CanvasViewportEvent::CommitResize { id, new_world } => {
@@ -5801,6 +5826,7 @@ impl Render for CboardApp {
                     cx.propagate();
                 }
             }))
+            .on_action(cx.listener(Self::on_canvas_wrap_stack))
             .on_action(cx.listener(|this, _: &CanvasGroup, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.canvas_group(cx);

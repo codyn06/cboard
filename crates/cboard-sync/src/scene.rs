@@ -19,6 +19,8 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
 
+pub(crate) mod layout;
+
 pub const SCENE_TREE: &str = "scene";
 pub const TOKENS: &str = "tokens";
 pub const BACKLINKS: &str = "backlinks";
@@ -288,7 +290,9 @@ pub fn apply_ops_projected(
         _doc: doc,
     };
     let mut created = Vec::new();
+    let mut touched = Vec::new();
     for op in ops {
+        layout::note_parent(&cx.tree, op, &mut touched);
         match op {
             SceneOp::Create {
                 kind,
@@ -435,6 +439,16 @@ pub fn apply_ops_projected(
             }
         }
     }
+    let made = created.iter().map(|c| c.node_id.as_str());
+    let named = ops.iter().filter_map(|op| match op {
+        SceneOp::Create { .. } | SceneOp::Mark { .. } => None,
+        SceneOp::Move { node, .. }
+        | SceneOp::Delete { node }
+        | SceneOp::SetMeta { node, .. }
+        | SceneOp::EditText { node, .. } => Some(node.as_str()),
+    });
+    touched.extend(made.chain(named).filter_map(|r| cx.resolve(r).ok()));
+    layout::apply(&cx.tree, &touched)?;
     let projected = sync_backlinks(doc)?;
     doc.commit();
     Ok((created, projected))

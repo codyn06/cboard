@@ -1,0 +1,196 @@
+use crate::scene::{apply_ops, project};
+use crate::scene_store::{Origin, SceneStore};
+use cboard_core::scene::SceneOp;
+use cboard_storage::Db;
+use loro::LoroDoc;
+use serde_json::{json, Value};
+use std::sync::Arc;
+
+fn ops(v: Value) -> Vec<SceneOp> {
+    serde_json::from_value(v).unwrap()
+}
+
+/// `[x, y, w, h]` of every node, by id.
+fn boxes(doc: &LoroDoc) -> Vec<(String, [Option<f64>; 4])> {
+    let mut out: Vec<_> = project(doc)
+        .0
+        .into_iter()
+        .map(|r| {
+            let at = ["x", "y", "w", "h"].map(|k| r.meta.get(k).and_then(Value::as_f64));
+            (r.node_id, at)
+        })
+        .collect();
+    out.sort_by(|p, q| p.0.cmp(&q.0));
+    out
+}
+
+fn box_of(doc: &LoroDoc, id: &str) -> [Option<f64>; 4] {
+    boxes(doc).into_iter().find(|b| b.0 == id).unwrap().1
+}
+
+fn b(x: f64, y: f64, w: f64, h: f64) -> [Option<f64>; 4] {
+    [x, y, w, h].map(Some)
+}
+
+/// A page with a row (gap 10) of two 20×20 rectangles; returns their ids after `[page, row]`.
+fn row() -> Value {
+    json!([
+        {"op":"create","kind":"SpatialCanvas","client_id":"p"},
+        {"op":"create","kind":"Frame","parent":"$p","client_id":"f",
+         "meta":{"x":0,"y":0,"w":200,"h":100,"layout":"row","layout_gap":10}},
+        {"op":"create","kind":"VectorPath","parent":"$f","client_id":"a",
+         "meta":{"x":50,"y":50,"w":20,"h":20}},
+        {"op":"create","kind":"VectorPath","parent":"$f","client_id":"b",
+         "meta":{"x":90,"y":90,"w":20,"h":20}},
+    ])
+}
+
+#[test]
+fn a_write_lays_its_stacks_out_in_the_same_change() {
+    let doc = LoroDoc::new();
+    crate::scene::prepare_doc(&doc);
+    let made: Vec<String> = apply_ops(&doc, &ops(row()))
+        .unwrap()
+        .into_iter()
+        .map(|c| c.node_id)
+        .collect();
+    let [_, f, a, bb] = made.try_into().unwrap();
+    assert_eq!(box_of(&doc, &a), b(0.0, 0.0, 20.0, 20.0));
+    assert_eq!(box_of(&doc, &bb), b(30.0, 0.0, 20.0, 20.0));
+
+    // A move, a setting, a flag and a delete, each on its own.
+    let run = |v: Value| apply_ops(&doc, &ops(v)).unwrap();
+    run(json!([{"op":"move","node":a,"parent":f,"index":1}]));
+    assert_eq!(box_of(&doc, &a), b(30.0, 0.0, 20.0, 20.0));
+    run(json!([{"op":"set_meta","node":f,"key":"layout_gap","value":0}]));
+    assert_eq!(box_of(&doc, &a), b(20.0, 0.0, 20.0, 20.0));
+    run(json!([{"op":"set_meta","node":bb,"key":"hidden","value":true}]));
+    assert_eq!(box_of(&doc, &a), b(0.0, 0.0, 20.0, 20.0));
+    run(json!([{"op":"set_meta","node":bb,"key":"hidden","value":null}]));
+    run(json!([{"op":"delete","node":bb}]));
+    assert_eq!(box_of(&doc, &a), b(0.0, 0.0, 20.0, 20.0));
+    // Leaving the stack: the one left behind closes up, the one that left keeps its place.
+    let c = run(
+        json!([{"op":"create","kind":"VectorPath","parent":f,"index":0,"client_id":"c",
+        "meta":{"w":5,"h":5}}]),
+    );
+    assert_eq!(box_of(&doc, &a), b(5.0, 0.0, 20.0, 20.0));
+    let page = project(&doc).0[0].node_id.clone();
+    run(json!([{"op":"move","node":c[0].node_id,"parent":page}]));
+    assert_eq!(box_of(&doc, &a), b(0.0, 0.0, 20.0, 20.0));
+    assert_eq!(box_of(&doc, &c[0].node_id), b(0.0, 0.0, 5.0, 5.0));
+}
+
+#[tokio::test]
+async fn conflicting_edits_end_in_one_layout_with_nothing_left_to_write() {
+    for flipped in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut sides = Vec::new();
+        for name in ["a.db", "b.db"] {
+            let db = Db::open(tmp.path().join(name)).unwrap();
+            crate::scene_store::migrate_all(&db).unwrap();
+            let user = "00000000-0000-7000-8000-000000000001";
+            let now = cboard_core::seams::Clock::now(&cboard_core::seams::SystemClock);
+            db.write(|c| cboard_storage::users::create(c, now, user, None, Some("You")))
+                .unwrap();
+            let project = cboard_storage::projects::create(
+                &db,
+                &cboard_core::seams::SystemIdGen,
+                now,
+                user,
+                "P",
+                "private",
+            )
+            .unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            sides.push((SceneStore::new(Arc::new(db)), project));
+        }
+        let (a, b_) = (&sides[0], &sides[1]);
+        let made =
+            a.0.write_ops(&a.1, &ops(row()), Origin::Local)
+                .await
+                .unwrap();
+        b_.0.import_remote(&b_.1, &made.update).await.unwrap();
+        let ids: Vec<&str> = made.created.iter().map(|c| c.node_id.as_str()).collect();
+        let (f, first) = (ids[1], ids[2]);
+
+        let from_a =
+            a.0.write_ops(
+                &a.1,
+                &ops(json!([
+                    {"op":"set_meta","node":f,"key":"layout_gap","value":30},
+                    {"op":"create","kind":"VectorPath","parent":f,"meta":{"w":8,"h":8}},
+                ])),
+                Origin::Local,
+            )
+            .await
+            .unwrap();
+        let from_b =
+            b_.0.write_ops(
+                &b_.1,
+                &ops(json!([{"op":"set_meta","node":first,"key":"w","value":70}])),
+                Origin::Local,
+            )
+            .await
+            .unwrap();
+
+        async fn vv(side: &(SceneStore, String)) -> loro::VersionVector {
+            side.0.read(&side.1, |d| d.oplog_vv()).await.unwrap()
+        }
+        async fn since(side: &(SceneStore, String), v: loro::VersionVector) -> Vec<u8> {
+            side.0
+                .read(&side.1, |d| {
+                    d.export(loro::ExportMode::updates(&v)).unwrap()
+                })
+                .await
+                .unwrap()
+        }
+        if flipped {
+            a.0.import_remote(&a.1, &from_b.update).await.unwrap();
+            b_.0.import_remote(&b_.1, &from_a.update).await.unwrap();
+        } else {
+            b_.0.import_remote(&b_.1, &from_a.update).await.unwrap();
+            a.0.import_remote(&a.1, &from_b.update).await.unwrap();
+        }
+        // What each laid out after the merge goes across once more.
+        let for_b = since(a, vv(b_).await).await;
+        let for_a = since(b_, vv(a).await).await;
+        b_.0.import_remote(&b_.1, &for_b).await.unwrap();
+        a.0.import_remote(&a.1, &for_a).await.unwrap();
+
+        assert_eq!(
+            vv(a).await,
+            vv(b_).await,
+            "nobody answered the last exchange"
+        );
+        let left = a.0.read(&a.1, boxes).await.unwrap();
+        assert_eq!(left, b_.0.read(&b_.1, boxes).await.unwrap());
+        let mut xs: Vec<_> = left
+            .iter()
+            .filter(|(id, _)| id != ids[0] && id != f)
+            .map(|(_, at)| (at[0].unwrap(), at[2].unwrap()))
+            .collect();
+        xs.sort_by(|p, q| p.0.total_cmp(&q.0));
+        // 70 wide, gap 30, 20 wide, gap 30, 8 wide, in whatever order the merge put the new one.
+        assert_eq!(xs.len(), 3);
+        for pair in xs.windows(2) {
+            assert_eq!(pair[1].0, pair[0].0 + pair[0].1 + 30.0, "{xs:?}");
+        }
+    }
+}
+
+#[test]
+fn an_update_of_derived_values_alone_is_not_answered() {
+    // Another version of the app might compute different numbers: that must not start a loop.
+    let doc = LoroDoc::new();
+    crate::scene::prepare_doc(&doc);
+    let made = apply_ops(&doc, &ops(row())).unwrap();
+    let tree = doc.get_tree(crate::scene::SCENE_TREE);
+    let before = super::plan(&tree);
+    let id = loro::TreeID::try_from(made[2].node_id.as_str()).unwrap();
+    tree.get_meta(id).unwrap().insert("x", 3).unwrap();
+    super::settle(&tree, &before).unwrap();
+    assert_eq!(box_of(&doc, &made[2].node_id)[0], Some(3.0));
+}

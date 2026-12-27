@@ -140,6 +140,7 @@ pub fn render_palette(
                                         CommandKind::Undo | CommandKind::Redo => IconName::Redo2,
                                         CommandKind::Group
                                         | CommandKind::Ungroup
+                                        | CommandKind::WrapStack
                                         | CommandKind::Present => IconName::Frame,
                                         CommandKind::RefreshProjects => IconName::RefreshCw,
                                         CommandKind::Quit => IconName::Close,

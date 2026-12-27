@@ -136,6 +136,15 @@ marks show the equal gaps. Hold `Alt` to place it freely.
 colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
 the cells are too small to read, it is neither drawn nor snapped to.
 
+**Auto layout.** Select a frame and, under **Layout** in the inspector, choose **Row** or **Column**.
+Its layers line up in the order they stood in. Set the gap, the padding, where they align and how they
+are spaced, and **Fit width** or **Fit height** to size the frame to them. `Shift+A` puts the selection
+in a new row or column that fits it. A layer in a row or column can be **Fixed**, **Fit** (text and
+nested rows and columns) or **Fill** the space. Drag it to another place (a line shows where), drag it
+out to free it, or drag a layer in. The arrow keys move it one place. Resizing it by hand makes that
+side **Fixed**. Hidden layers take no room. The positions are saved, so exports and older versions of
+cboard show the same page. Text set to **Fit** gets a box a little wider than its letters.
+
 **Prototypes.** Select a layer and, under **Prototype** in the inspector, choose the frame it opens.
 The frames on offer are those of the page that are shown and not inside another frame. While a linked
 layer, or the frame or group around it, is selected, an arrow points to its frame; a red mark means

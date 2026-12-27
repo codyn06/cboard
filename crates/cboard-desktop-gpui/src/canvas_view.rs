@@ -29,6 +29,7 @@ use cboard_canvas::snap::{
     SnapKind, DEFAULT_SCREEN_THRESHOLD,
 };
 use cboard_canvas::{Aabb, Camera, Point};
+use cboard_core::scene::SceneOp;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     anchored,
@@ -910,6 +911,8 @@ pub enum CanvasViewportEvent {
         dx: f64,
         dy: f64,
     },
+    /// A drag into, out of or along a stack, already worked out.
+    CommitStackDrop(Vec<SceneOp>),
     CommitResize {
         id: String,
         new_world: Aabb,
@@ -1016,6 +1019,7 @@ pub struct CanvasViewportView {
     space_held: bool,
     drag: CanvasDrag,
     active_guides: Vec<SnapGuide>,
+    stack_line: Option<Aabb>,
     active_gaps: Vec<GapGuide>,
     preview_boxes: HashMap<String, Aabb>,
     preview_color: Option<(String, ColorTarget, PaintColor)>,
@@ -1091,6 +1095,7 @@ impl CanvasViewportView {
             space_held: false,
             drag: CanvasDrag::None,
             active_guides: Vec::new(),
+            stack_line: None,
             active_gaps: Vec::new(),
             preview_boxes: HashMap::new(),
             preview_color: None,
@@ -1244,6 +1249,11 @@ impl CanvasViewportView {
         &self.active_gaps
     }
 
+    /// The insertion line of a drag over a stack.
+    pub fn stack_line(&self) -> Option<Aabb> {
+        self.stack_line
+    }
+
     pub fn preview_box(&self, id: &str) -> Option<Aabb> {
         self.preview_boxes.get(id).copied()
     }
@@ -1391,6 +1401,7 @@ impl CanvasViewportView {
         if root_changed || self.scene.is_none() {
             self.active_guides.clear();
             self.active_gaps.clear();
+            self.stack_line = None;
             self.preview_boxes.clear();
             self.preview_color = None;
             self.drag = CanvasDrag::None;
@@ -1468,6 +1479,7 @@ impl CanvasViewportView {
         self.drag = CanvasDrag::None;
         self.active_guides.clear();
         self.active_gaps.clear();
+        self.stack_line = None;
         self.preview_boxes.clear();
         self.preview_color = None;
         self.eyedropper = false;
@@ -1972,7 +1984,28 @@ impl CanvasViewportView {
                 };
                 let neighbours =
                     spacing::neighbours(&targets, spacing::container(scene, parent.as_deref()));
-                let res = snap_move_spaced(moving, &targets, &neighbours, &cfg);
+                let ids: Vec<String> = roots.iter().map(|(id, _)| id.clone()).collect();
+                // Over a stack the order is what counts, so nothing snaps.
+                self.stack_line = scene
+                    .stack_drop(&ids, world, raw_dx, raw_dy)
+                    .and_then(|drop| drop.line);
+                let res = match self.stack_line {
+                    Some(line) => SnapResult {
+                        dx: 0.0,
+                        dy: 0.0,
+                        guides: vec![line_guide(line)],
+                        gaps: Vec::new(),
+                    },
+                    None => {
+                        let res = snap_move_spaced(moving, &targets, &neighbours, &cfg);
+                        SnapResult {
+                            dx: res.dx,
+                            dy: res.dy,
+                            guides: res.guides,
+                            gaps: res.gaps,
+                        }
+                    }
+                };
                 let final_dx = raw_dx + res.dx;
                 let final_dy = raw_dy + res.dy;
                 *cur_dx = final_dx;
@@ -2049,6 +2082,7 @@ impl CanvasViewportView {
         self.drag = CanvasDrag::None;
         self.active_guides.clear();
         self.active_gaps.clear();
+        self.stack_line = None;
         self.preview_boxes.clear();
         cx.notify();
         true
@@ -2089,6 +2123,7 @@ impl CanvasViewportView {
         let prev = std::mem::replace(&mut self.drag, CanvasDrag::None);
         self.active_guides.clear();
         self.active_gaps.clear();
+        self.stack_line = None;
         self.preview_boxes.clear();
 
         let zoom = self.camera.get().zoom();
@@ -2110,17 +2145,27 @@ impl CanvasViewportView {
             }
             CanvasDrag::Move {
                 roots,
+                last_world,
                 cur_dx,
                 cur_dy,
                 ..
             } => {
                 if cur_dx.abs() > 0.25 || cur_dy.abs() > 0.25 {
                     let ids: Vec<String> = roots.into_iter().map(|(id, _)| id).collect();
-                    events.push(CanvasViewportEvent::CommitMove {
-                        ids,
-                        dx: cur_dx,
-                        dy: cur_dy,
-                    });
+                    let stacked = self
+                        .scene
+                        .as_ref()
+                        .and_then(|s| s.stack_drop(&ids, last_world, cur_dx, cur_dy));
+                    match stacked {
+                        // Dropped where it was: the preview goes and nothing is written.
+                        Some(drop) if drop.ops.is_empty() => {}
+                        Some(drop) => events.push(CanvasViewportEvent::CommitStackDrop(drop.ops)),
+                        None => events.push(CanvasViewportEvent::CommitMove {
+                            ids,
+                            dx: cur_dx,
+                            dy: cur_dy,
+                        }),
+                    }
                 }
             }
             CanvasDrag::Resize { id, orig, cur, .. } => {
@@ -2211,6 +2256,7 @@ impl CanvasViewportView {
             matches!(
                 e,
                 CanvasViewportEvent::CommitMove { .. }
+                    | CanvasViewportEvent::CommitStackDrop(_)
                     | CanvasViewportEvent::CommitResize { .. }
                     | CanvasViewportEvent::CommitCreate { .. }
             )
@@ -3505,6 +3551,25 @@ fn paint_scene_canvas(
             paint_snap_guides(guides, origin_x, origin_y, camera, palette, window);
         }
     });
+}
+
+struct SnapResult {
+    dx: f64,
+    dy: f64,
+    guides: Vec<SnapGuide>,
+    gaps: Vec<GapGuide>,
+}
+
+/// The insertion line of a stack, drawn as a guide.
+fn line_guide(line: Aabb) -> SnapGuide {
+    let upright = line.width() <= line.height();
+    SnapGuide {
+        axis: if upright { Axis::X } else { Axis::Y },
+        at: if upright { line.min.x } else { line.min.y },
+        start: if upright { line.min.y } else { line.min.x },
+        end: if upright { line.max.y } else { line.max.x },
+        kind: SnapKind::Edge,
+    }
 }
 
 fn default_shape_paint(shape: Shape, is_dark: bool) -> (Hsla, Option<Hsla>) {
