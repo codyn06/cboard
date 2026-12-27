@@ -28,9 +28,15 @@ fn seeded(path: &Path, n: usize) -> (Db, Vec<String>) {
             (PROJECT, ACTOR),
         )
         .unwrap();
+    // Each new head makes SQLite look for nodes merged into it, and no index covers that foreign key:
+    // without this one, seeding is quadratic. Dropped again, so the timed calls see the real schema.
+    db.writer()
+        .execute_batch("CREATE INDEX seed_merged ON graph_nodes(project_id, merged_into)")
+        .unwrap();
     let info = db
         .write(|conn| seed(conn, PROJECT, ACTOR, n, 0x5eed))
         .unwrap();
+    db.writer().execute_batch("DROP INDEX seed_merged").unwrap();
     (db, info.ids)
 }
 
@@ -109,12 +115,12 @@ fn contribution_timing() {
     let dir = tempfile::tempdir().unwrap();
     println!("| case | N | items | total ms | ms/item |");
     println!("|---|---|---|---|---|");
-    for n in [400usize, 10_000] {
+    for n in [400usize, 10_000, 50_000] {
         let start = Instant::now();
         let (db, ids) = seeded(&dir.path().join(format!("seed-{n}.db")), n);
         eprintln!("seeded N={n} in {:.1}s", start.elapsed().as_secs_f64());
         let mut case = 0;
-        for k in [50usize, 200] {
+        for k in [1usize, 50, 200] {
             for (name, body) in [
                 ("new nodes", new_nodes(k, 0xabc + k as u64)),
                 ("supersedes", supersedes(&ids[..k])),

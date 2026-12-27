@@ -19,7 +19,7 @@ use cboard_core::{
         },
     },
     seams::IdGen,
-    text::{norm_title, similarity, similarity_sets, trigrams},
+    text::{each_trigram, jaccard, norm_title, norm_title_into, trigrams, Trigram, TRIGRAMS},
     time::Timestamp,
 };
 use serde_json::{json, Map};
@@ -203,30 +203,54 @@ fn js_string(v: Option<&Value>) -> String {
     }
 }
 
-/// Same-type pairs (i < j) whose normalized titles are probable duplicates.
-fn similar_pairs(items: &[(String, String)]) -> HashSet<(usize, usize)> {
-    let mut out = HashSet::new();
-    for i in 0..items.len() {
-        for j in i + 1..items.len() {
-            if items[i].0 == items[j].0
-                && similarity(&items[i].1, &items[j].1) >= PROBABLE_DUPLICATE
-            {
-                out.insert((i, j));
-            }
-        }
-    }
-    out
+/// A node's type, normalized names and title trigrams, computed once for all its comparisons.
+struct Names<'a> {
+    ty: &'a str,
+    /// Normalized title, then normalized aliases.
+    names: Vec<String>,
+    trigrams: Vec<Trigram>,
+    /// The same trigrams as a bit map.
+    has: Vec<u64>,
 }
 
-fn overlap(a: &(&str, &[String]), b: &(&str, &[String])) -> bool {
-    let names = |x: &(&str, &[String])| -> Vec<String> {
-        std::iter::once(x.0)
-            .chain(x.1.iter().map(String::as_str))
-            .map(norm_title)
-            .collect()
-    };
-    let na = names(a);
-    names(b).iter().any(|s| na.contains(s))
+impl<'a> Names<'a> {
+    fn new(ty: &'a str, title: &str, aliases: &[String]) -> Self {
+        let title = norm_title(title);
+        let trigrams = trigrams(&title);
+        let mut has = vec![0; TRIGRAMS.div_ceil(64)];
+        for t in &trigrams {
+            has[usize::from(*t) / 64] |= 1 << (t % 64);
+        }
+        let names = std::iter::once(title)
+            .chain(aliases.iter().map(|a| norm_title(a)))
+            .collect();
+        Self {
+            ty,
+            names,
+            trigrams,
+            has,
+        }
+    }
+
+    /// Probable duplicates: same type, and a shared name or similar titles.
+    fn duplicates(&self, other: &Self) -> bool {
+        self.ty == other.ty
+            && (self.names.iter().any(|n| other.names.contains(n)) || self.similar(&other.trigrams))
+    }
+
+    /// Whether a title with these trigrams (no repeats) reaches `PROBABLE_DUPLICATE`.
+    fn similar(&self, title: &[Trigram]) -> bool {
+        let (a, b) = (self.trigrams.len(), title.len());
+        // Jaccard ≤ min/max of the set sizes, so titles of very different lengths need no count.
+        if 100 * a.min(b) < 88 * a.max(b) {
+            return false;
+        }
+        let shared: u64 = title
+            .iter()
+            .map(|t| self.has[usize::from(*t) / 64] >> (t % 64) & 1)
+            .sum();
+        jaccard(shared as usize, a, b) >= PROBABLE_DUPLICATE
+    }
 }
 
 struct Run<'a> {
@@ -889,12 +913,10 @@ fn apply(
     }
     let duplicated = duplicate_probes(conn, pid, &probes)?;
 
-    let new_pairs = similar_pairs(
-        &new_nodes
-            .iter()
-            .map(|(n, _)| (n.node_type.clone(), norm_title(&n.title)))
-            .collect::<Vec<_>>(),
-    );
+    let new_names: Vec<Names> = new_nodes
+        .iter()
+        .map(|(n, _)| Names::new(&n.node_type, &n.title, &n.aliases))
+        .collect();
     for (i, (node, id)) in new_nodes.iter().enumerate() {
         run.validate_node(
             &node.node_type,
@@ -920,12 +942,7 @@ fn apply(
             let same_key = node.client_key.is_some()
                 && node.namespace == other.namespace
                 && node.client_key == other.client_key;
-            let ov = node.node_type == other.node_type
-                && overlap(
-                    &(other.title.as_str(), &other.aliases),
-                    &(node.title.as_str(), &node.aliases),
-                );
-            if other_id != id && (same_key || ov || new_pairs.contains(&(j, i))) {
+            if other_id != id && (same_key || new_names[j].duplicates(&new_names[i])) {
                 run.push(
                     "DUPLICATE_ENTITY",
                     "Contribution contains duplicate entities.",
@@ -953,23 +970,13 @@ fn apply(
         .chain(revisions.iter().map(|(_, r)| r.node_id.clone()))
         .filter_map(|id| run.projected.get(&id).cloned())
         .collect();
-    let changed_pairs = similar_pairs(
-        &changed
-            .iter()
-            .map(|n| (n.ty.clone(), norm_title(&n.title)))
-            .collect::<Vec<_>>(),
-    );
-    for i in 0..changed.len() {
-        for (j, other) in changed[..i].iter().enumerate() {
-            let cur = &changed[i];
-            if cur.ty != other.ty {
-                continue;
-            }
-            if overlap(
-                &(cur.title.as_str(), &cur.aliases),
-                &(other.title.as_str(), &other.aliases),
-            ) || changed_pairs.contains(&(j, i))
-            {
+    let changed_names: Vec<Names> = changed
+        .iter()
+        .map(|n| Names::new(&n.ty, &n.title, &n.aliases))
+        .collect();
+    for (i, node) in changed_names.iter().enumerate() {
+        for other in &changed_names[..i] {
+            if other.duplicates(node) {
                 run.push(
                     "DUPLICATE_ENTITY",
                     "Final contribution state contains duplicate identities.",
@@ -1255,30 +1262,74 @@ fn apply(
     Ok(receipt)
 }
 
-/// One existing head considered by the duplicate probe, normalized once per contribution.
-struct ProbeRow {
-    id: String,
-    trigrams: HashSet<[u8; 3]>,
+/// The title trigram sets of one type's existing heads, back to back in one list.
+struct Titles {
+    trigrams: Vec<Trigram>,
+    /// Where each head's set ends in `trigrams`.
+    ends: Vec<usize>,
+    /// By trigram: how many heads have it.
+    count: Vec<u32>,
+    /// By trigram: the last head that has it, counted from 1.
+    last: Vec<usize>,
+}
+
+impl Titles {
+    fn new() -> Self {
+        Self {
+            trigrams: Vec::new(),
+            ends: Vec::new(),
+            count: vec![0; TRIGRAMS],
+            last: vec![0; TRIGRAMS],
+        }
+    }
+
+    fn push(&mut self, title: &str) {
+        let head = self.ends.len() + 1;
+        each_trigram(title, |t| {
+            let at = usize::from(t);
+            if self.last[at] != head {
+                self.last[at] = head;
+                self.count[at] += 1;
+                self.trigrams.push(t);
+            }
+        });
+        self.ends.push(self.trigrams.len());
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &[Trigram]> {
+        let mut start = 0;
+        self.ends.iter().map(move |end| {
+            let set = &self.trigrams[start..*end];
+            start = *end;
+            set
+        })
+    }
+
+    /// Trigrams of `probe` of which every similar title has at least one: such a title shares at
+    /// least ⌈0.88·b⌉ of the probe's b trigrams, so it misses at most b − ⌈0.88·b⌉ of them, and has
+    /// one among any one more than that. The rarest ones give the fewest candidates.
+    fn rarest(&self, probe: &Names) -> Vec<Trigram> {
+        let mut rarest = probe.trigrams.clone();
+        rarest.sort_unstable_by_key(|t| self.count[usize::from(*t)]);
+        rarest.truncate(rarest.len() - (88 * rarest.len()).div_ceil(100) + 1);
+        rarest
+    }
 }
 
 /// The probe keys that have a probable duplicate among existing heads of the same type: another head
 /// (any lifecycle) whose normalized title or alias equals one of the probe's normalized names, or
 /// whose normalized title is at least `PROBABLE_DUPLICATE` similar to the probe's. Same result as
-/// the former per-probe SQL scan (kept as `duplicate_probes_sql` for the equivalence test), but each
-/// type's heads are read and normalized once per contribution instead of once per probe, and
-/// similarity is computed only inside the exact size window: Jaccard ≤ min/max of the two trigram-set
-/// sizes, so a pair with `100·min < 88·max` can never reach the 0.88 threshold.
+/// one SQL scan per probe (kept as `duplicate_probes_sql` for the equivalence tests), but the heads of
+/// a type are read once and looked up in an index of the probes, not each probe in all heads.
 fn duplicate_probes(conn: &Connection, pid: &str, probes: &[Probe]) -> GResult<HashSet<String>> {
-    Ok(duplicate_probes_counted(conn, pid, probes, true)?.0)
+    Ok(duplicate_probes_counted(conn, pid, probes)?.0)
 }
 
-/// `duplicate_probes` and the number of similarity comparisons it made. `window: false` compares
-/// every row: the full scan the window is measured against in tests.
+/// `duplicate_probes` and the number of title comparisons it made.
 fn duplicate_probes_counted(
     conn: &Connection,
     pid: &str,
     probes: &[Probe],
-    window: bool,
 ) -> GResult<(HashSet<String>, usize)> {
     let mut duplicated = HashSet::new();
     let mut compared = 0usize;
@@ -1286,68 +1337,76 @@ fn duplicate_probes_counted(
     types.sort_unstable();
     types.dedup();
     for ty in types {
-        let loaded = query_all(
+        let probes: Vec<(&Probe, Names)> = probes
+            .iter()
+            .filter(|p| p.ty == ty)
+            .map(|p| (p, Names::new(&p.ty, &p.title, &p.aliases)))
+            .collect();
+        let mut by_id: HashMap<&str, Vec<usize>> = HashMap::new();
+        let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+        for (i, (p, names)) in probes.iter().enumerate() {
+            by_id.entry(&p.id).or_default().push(i);
+            for name in &names.names {
+                by_name.entry(name).or_default().push(i);
+            }
+        }
+        // Per probe: whether it has a duplicate, and which head is the probe's own node.
+        let mut hit = vec![false; probes.len()];
+        let mut own = vec![None; probes.len()];
+        let mut titles = Titles::new();
+        let mut name = String::new();
+        query_all(
             conn,
             "SELECT n.id, n.title, n.aliases FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
              WHERE n.project_id=:pid AND n.type=:ty",
             &vec![(":pid", text(pid)), (":ty", text(ty))],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            |r| {
+                let column = |i| -> rusqlite::Result<&str> { Ok(r.get_ref(i)?.as_str()?) };
+                let (id, title, aliases) = (column(0)?, column(1)?, column(2)?);
+                for i in by_id.get(id).into_iter().flatten() {
+                    own[*i] = Some(titles.ends.len());
+                }
+                let mut named = |name: &str| {
+                    for i in by_name.get(name).into_iter().flatten() {
+                        hit[*i] |= probes[*i].0.id != id;
+                    }
+                };
+                if aliases != "[]" {
+                    let aliases: Vec<Value> = serde_json::from_str(aliases).unwrap_or_default();
+                    for alias in aliases.iter().filter_map(Value::as_str) {
+                        norm_title_into(alias, &mut name);
+                        named(&name);
+                    }
+                }
+                norm_title_into(title, &mut name);
+                named(&name);
+                titles.push(&name);
+                Ok(())
+            },
         )?;
-        let mut rows: Vec<(ProbeRow, Vec<String>)> = loaded
-            .into_iter()
-            .map(|(id, title, aliases)| {
-                let norm = norm_title(&title);
-                let aliases: Vec<Value> = serde_json::from_str(&aliases).unwrap_or_default();
-                let mut row_names: Vec<String> = aliases
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(norm_title)
-                    .collect();
-                let set = trigrams(&norm);
-                row_names.push(norm);
-                (ProbeRow { id, trigrams: set }, row_names)
-            })
-            .collect();
-        rows.sort_by_key(|(r, _)| r.trigrams.len());
-        // Normalized title or alias → ids of the heads that carry it.
-        let mut names: HashMap<String, Vec<&str>> = HashMap::new();
-        for (row, row_names) in &rows {
-            for name in row_names {
-                names.entry(name.clone()).or_default().push(&row.id);
+
+        // Trigram → probes that a head with it may be similar to.
+        let mut wanted: Vec<Vec<usize>> = vec![Vec::new(); TRIGRAMS];
+        for (i, (_, names)) in probes.iter().enumerate().filter(|(i, _)| !hit[*i]) {
+            for t in titles.rarest(names) {
+                wanted[usize::from(t)].push(i);
             }
         }
-        let sizes: Vec<usize> = rows.iter().map(|(r, _)| r.trigrams.len()).collect();
-        for p in probes.iter().filter(|p| p.ty == ty) {
-            let other = |id: &&str| *id != p.id;
-            let named = std::iter::once(&p.title).chain(p.aliases.iter()).any(|s| {
-                names
-                    .get(&norm_title(s))
-                    .is_some_and(|ids| ids.iter().any(other))
-            });
-            let similar = !named && {
-                let probe = trigrams(&norm_title(&p.title));
-                let b = probe.len();
-                let (lo, hi) = if !window {
-                    (0, rows.len())
-                } else if b == 0 {
-                    // An empty set has similarity 0 with everything.
-                    (0, 0)
-                } else {
-                    // a ≥ ⌈0.88·b⌉ and a ≤ ⌊b/0.88⌋, in integers: 100·min(a, b) ≥ 88·max(a, b).
-                    (
-                        sizes.partition_point(|&a| 100 * a < 88 * b),
-                        sizes.partition_point(|&a| 88 * a <= 100 * b),
-                    )
-                };
-                rows[lo..hi]
-                    .iter()
-                    .filter(|(r, _)| r.id != p.id)
-                    .any(|(r, _)| {
+        // Per probe: the last head compared with it.
+        let mut checked = vec![None; probes.len()];
+        for (head, title) in titles.iter().enumerate() {
+            for t in title {
+                for &i in &wanted[usize::from(*t)] {
+                    if !hit[i] && own[i] != Some(head) && checked[i] != Some(head) {
+                        checked[i] = Some(head);
                         compared += 1;
-                        similarity_sets(&r.trigrams, &probe) >= PROBABLE_DUPLICATE
-                    })
-            };
-            if named || similar {
+                        hit[i] = probes[i].1.similar(title);
+                    }
+                }
+            }
+        }
+        for ((p, _), hit) in probes.iter().zip(hit) {
+            if hit {
                 duplicated.insert(p.key.clone());
             }
         }
@@ -1857,6 +1916,7 @@ mod probe_tests {
     use super::*;
     use crate::graph::test_seed::{code_title, seed, seed_id, seed_rows, Rng, SeedRow};
     use crate::migrate::migrate;
+    use cboard_core::text::similarity;
 
     const PID: &str = "019a4000-0000-7000-8000-0000000000aa";
     const ACTOR: &str = "019a4000-0000-7000-8000-0000000000bb";
@@ -1916,9 +1976,10 @@ mod probe_tests {
             ("abcdefghijklmnopqrst", 21.0 / 24.0, false),
         ];
         for (word, ratio, hit) in pairs {
-            let (a, b) = (trigrams(word), trigrams(&format!("{word} zq")));
-            let s = similarity_sets(&a, &b);
-            assert_eq!(s, similarity(word, &format!("{word} zq")));
+            let longer = format!("{word} zq");
+            let s = similarity(word, &longer);
+            let names = Names::new("claim", word, &[]);
+            assert_eq!(names.similar(&trigrams(&longer)), hit, "{word}");
             assert!((s - ratio).abs() < 1e-6, "{word}: {s}");
             assert_eq!(s >= PROBABLE_DUPLICATE, hit, "{word}: {s}");
         }
@@ -2081,74 +2142,167 @@ mod probe_tests {
     }
 
     #[test]
-    fn the_window_compares_fewer_rows_than_a_full_scan() {
+    fn random_word_titles_and_aliases_match_the_sql_scan() {
+        // Short titles from a small vocabulary, so that many share most of their trigrams and land on
+        // both sides of the threshold; some have no trigrams at all.
+        const VOCABULARY: &[&str] = &[
+            "Graph",
+            "graphs",
+            "sync",
+            "Synced",
+            "a",
+            "I",
+            "PR",
+            "#275",
+            "node",
+            "nodes",
+            "relay",
+            "storage",
+            "Überblick",
+            "日本語",
+            "—",
+            "ﬁle",
+            "2026-12-26",
+            "merge",
+        ];
+        fn title(rng: &mut Rng) -> String {
+            let words = 1 + rng.next() % 9;
+            let words: Vec<&str> = (0..words).map(|_| rng.pick(VOCABULARY)).collect();
+            words.join(" ")
+        }
+        const TYPES: &[&str] = &["claim", "task"];
+        const LIFECYCLES: &[&str] = &["active", "superseded", "withdrawn"];
         let db = db();
-        let rows = 2_000;
-        db.write(|c| seed(c, PID, ACTOR, rows, 11)).unwrap();
-        let mut rng = Rng::new(99);
-        let probes: Vec<Probe> = (0..100)
+        let mut rng = Rng::new(275);
+        let rows: Vec<SeedRow> = (0..600)
             .map(|i| {
-                probe(
-                    &format!("p{i}"),
-                    &format!("019a4000-0000-7000-8000-{i:012x}"),
-                    "symbol",
-                    &code_title(&mut rng),
-                    &[],
-                )
+                let alias = title(&mut rng);
+                let aliases = [alias.as_str()];
+                let aliases = if i % 4 == 0 { &aliases[..] } else { &[] };
+                let ty = rng.pick(TYPES);
+                let lifecycle = rng.pick(LIFECYCLES);
+                row(&seed_id(1, i), ty, &title(&mut rng), aliases, lifecycle)
             })
             .collect();
-        let conn = db.writer();
-        let (windowed, compared) = duplicate_probes_counted(&conn, PID, &probes, true).unwrap();
-        let (full, all) = duplicate_probes_counted(&conn, PID, &probes, false).unwrap();
-        assert_eq!(windowed, full);
-        assert!(windowed.is_empty(), "fresh titles are not duplicates");
-        // Without the window every probe compares every row; the window must cut that down.
-        assert_eq!(all, probes.len() * rows);
-        // Code-sync titles have similar lengths, so the exact window prunes modestly (about 87% of
-        // pairs remain); most of the speedup is normalizing each head once per contribution.
-        assert!(
-            compared * 100 < all * 95,
-            "window compared {compared} of {all}"
-        );
-        eprintln!(
-            "duplicate probe window: {compared} of {all} comparisons ({:.1}%)",
-            100.0 * compared as f64 / all as f64
-        );
-        drop(conn);
+        db.write(|c| seed_rows(c, PID, ACTOR, &rows)).unwrap();
+        let probes: Vec<Probe> = (0..600)
+            .map(|i| {
+                let stored = &rows[(rng.next() % rows.len() as u64) as usize];
+                let edited = format!("{} {}", stored.title, rng.pick(VOCABULARY));
+                let (id, title) = match i % 3 {
+                    0 => (seed_id(2, i), title(&mut rng)),
+                    1 => (seed_id(2, i), edited),
+                    _ => (stored.id.clone(), edited),
+                };
+                let alias = [VOCABULARY[i % VOCABULARY.len()]];
+                let aliases = if i % 7 == 0 { &alias[..] } else { &[] };
+                probe(&format!("p{i}"), &id, rng.pick(TYPES), &title, aliases)
+            })
+            .collect();
+        let hits = both(&db, &probes);
+        assert!(hits.len() >= 100 && hits.len() <= 500, "{}", hits.len());
+        let by_similarity = probes.iter().filter(|p| {
+            let name = norm_title(&p.title);
+            hits.contains(&p.key)
+                && p.aliases.is_empty()
+                && !rows.iter().any(|r| {
+                    norm_title(&r.title) == name || r.aliases.iter().any(|a| norm_title(a) == name)
+                })
+        });
+        let by_similarity = by_similarity.count();
+        assert!(by_similarity >= 20, "{by_similarity}");
+    }
 
-        // Strict prefixes of stored titles: the stored head is the longer one, so these hits come
-        // from the upper side of the window. Both scans, and the SQL reference, must find all.
-        let stored: Vec<String> = {
-            let conn = db.writer();
-            let mut s = conn
-                .prepare("SELECT title FROM graph_nodes ORDER BY row_id LIMIT 20")
-                .unwrap();
-            s.query_map([], |r| r.get(0))
-                .unwrap()
-                .map(Result::unwrap)
-                .collect()
-        };
-        let prefixes: Vec<Probe> = stored
+    #[test]
+    fn the_index_compares_few_titles_and_misses_none() {
+        let db = db();
+        let rows = 2_000;
+        let info = db.write(|c| seed(c, PID, ACTOR, rows, 11)).unwrap();
+        let mut rng = Rng::new(99);
+        let id = |i: usize| format!("019a4000-0000-7000-8000-{i:012x}");
+        let fresh: Vec<Probe> = (0..100)
+            .map(|i| {
+                let title = code_title(&mut rng);
+                probe(&format!("p{i}"), &id(i), "symbol", &title, &[])
+            })
+            .collect();
+        let (hits, compared) = duplicate_probes_counted(&db.writer(), PID, &fresh).unwrap();
+        assert!(hits.is_empty(), "fresh titles are not duplicates");
+        // Every title shares its path trigrams with most others; a scan compares all 200,000 pairs.
+        let all = fresh.len() * rows;
+        assert!(compared * 20 < all, "compared {compared} of {all}");
+
+        // Prefixes of stored titles: all are probable duplicates, with the stored title the longer.
+        let prefixes: Vec<Probe> = info.titles[..20]
             .iter()
             .enumerate()
             .map(|(i, t)| {
-                let id = format!("019a4000-0000-7000-8000-{:012x}", 900 + i);
-                probe(&format!("q{i}"), &id, "symbol", &t[..t.len() - 3], &[])
+                let title = &t[..t.len() - 3];
+                probe(&format!("q{i}"), &id(900 + i), "symbol", title, &[])
             })
             .collect();
-        let conn = db.writer();
-        let (windowed, _) = duplicate_probes_counted(&conn, PID, &prefixes, true).unwrap();
-        let (full, _) = duplicate_probes_counted(&conn, PID, &prefixes, false).unwrap();
-        assert_eq!(windowed, full);
-        assert_eq!(
-            windowed.len(),
-            prefixes.len(),
-            "every prefix is a probable duplicate"
-        );
-        assert_eq!(
-            windowed,
-            duplicate_probes_sql(&conn, PID, &prefixes).unwrap()
-        );
+        assert_eq!(both(&db, &prefixes).len(), prefixes.len());
+    }
+
+    #[test]
+    fn the_index_follows_retitled_superseded_merged_and_withdrawn_nodes() {
+        let db = db();
+        let ids: Vec<String> = (0..5).map(|i| seed_id(3, i)).collect();
+        let titles = [
+            "Retitled node about relays",
+            "Superseded node about storage",
+            "Merged node about documents",
+            "Withdrawn node about notebooks",
+            "Merge target for everything else",
+        ];
+        let rows: Vec<SeedRow> = (ids.iter().zip(titles))
+            .map(|(id, t)| row(id, "claim", t, &[], "active"))
+            .collect();
+        db.write(|c| seed_rows(c, PID, ACTOR, &rows)).unwrap();
+        let new_title = "Completely different heading";
+        let hits = || {
+            let fresh = seed_id(4, 0);
+            let mut probes: Vec<Probe> = (titles.iter().enumerate())
+                .map(|(i, t)| probe(&format!("t{i}"), &fresh, "claim", &format!("{t}s"), &[]))
+                .collect();
+            probes.push(probe("new", &fresh, "claim", new_title, &[]));
+            let mut hits: Vec<String> = both(&db, &probes).into_iter().collect();
+            hits.sort();
+            hits
+        };
+        assert_eq!(hits(), ["t0", "t1", "t2", "t3", "t4"]);
+
+        let revise = |i: usize, change: Value| {
+            let mut rev = json!({"nodeId": ids[i], "expectedRevision": 1, "reason": "test",
+                                 "provenance": [{"kind": "url", "ref": "https://example.org/x"}]});
+            for (k, v) in change.as_object().unwrap() {
+                rev[k] = v.clone();
+            }
+            let scopes = vec!["graph:contribute".to_owned()];
+            let who = Contributor {
+                project_id: PID,
+                actor_id: ACTOR,
+                scopes: &scopes,
+                can_publish: true,
+            };
+            let r = submit_contribution(
+                &db,
+                Timestamp::from_unix_ms(1_800_000_000_000),
+                &cboard_core::seams::SystemIdGen,
+                &who,
+                &json!({"contributionId": format!("revise-{i}"), "revisions": [rev]}),
+            )
+            .unwrap();
+            assert_eq!(r["status"], "applied", "{r}");
+        };
+        // Only the current title counts: the old one is free again.
+        revise(0, json!({"title": new_title}));
+        assert_eq!(hits(), ["new", "t1", "t2", "t3", "t4"]);
+        // Inactive nodes keep their names.
+        revise(1, json!({"lifecycle": "superseded"}));
+        revise(2, json!({"lifecycle": "merged_into", "mergedInto": ids[4]}));
+        revise(3, json!({"lifecycle": "withdrawn"}));
+        assert_eq!(hits(), ["new", "t1", "t2", "t3", "t4"]);
     }
 
     #[test]
@@ -2180,7 +2334,7 @@ mod probe_tests {
         .unwrap();
         assert_eq!(r["status"], "applied", "{r}");
         // A coarse guard only (debug builds, four CI platforms): the deterministic check is the
-        // window test above.
+        // comparison count above.
         assert!(
             start.elapsed() < std::time::Duration::from_secs(30),
             "{:?}",
