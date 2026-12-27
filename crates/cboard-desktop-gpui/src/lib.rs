@@ -13,6 +13,7 @@ mod graph_view;
 pub mod home_view;
 pub mod image_cache;
 pub mod inspector_view;
+pub mod install;
 pub mod instance;
 pub mod lifecycle;
 mod markdown;

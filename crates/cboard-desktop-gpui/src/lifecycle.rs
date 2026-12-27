@@ -8,6 +8,7 @@ use crate::{
     shell_view::{CboardApp, LaunchConfig},
     startup_error,
     tray::TrayAction,
+    update,
 };
 use gpui_kit::{
     component::TitleBar, px, size, AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem,
@@ -262,10 +263,13 @@ pub fn quit_cancelled(cx: &mut App) {
     if cx.has_global::<Lifecycle>() {
         cx.global_mut::<Lifecycle>().quitting = false;
     }
+    update::restart_cancelled(cx);
 }
 
 fn end(cx: &mut App) {
     cx.global_mut::<Lifecycle>().ended = true;
+    // Only here: the system ending the app is not the user asking to restart.
+    update::restart_confirmed(cx);
     cx.quit();
 }
 

@@ -10,6 +10,7 @@ use cboard_desktop_gpui::{
     shell_view::{register_keybindings, LaunchConfig},
     startup_error,
     tray::Tray,
+    update::{self, SelfUpdate},
 };
 use cboard_release::RELEASE_URL;
 use gpui_kit::QuitMode;
@@ -168,6 +169,9 @@ fn main() {
         bench_zoom_steps: cli.bench_zoom_steps,
         bench_out: cli.bench_out,
         update_url: (!bench).then(|| RELEASE_URL.to_owned()),
+        self_update: (!bench && embedded_server)
+            .then(|| SelfUpdate::detect(&data_dir))
+            .flatten(),
     };
 
     let stop = Arc::clone(&running);
@@ -184,6 +188,8 @@ fn main() {
         cx.on_app_quit(move |cx| {
             lifecycle::before_exit(cx);
             drop(stop.lock().ok().and_then(|mut running| running.take()));
+            // Last, so the database and the port are free for the new version.
+            update::install_on_exit(cx);
             async {}
         })
         .detach();

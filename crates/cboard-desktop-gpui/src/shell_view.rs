@@ -46,7 +46,7 @@ use crate::{
         RelayAction, ShareState,
     },
     theme::{apply_theme, hex, palette, AppThemeMode},
-    update::{CheckStatus, Updater},
+    update::{CheckStatus, SelfUpdate, Updater},
 };
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
@@ -296,6 +296,8 @@ pub struct LaunchConfig {
     pub bench_out: Option<PathBuf>,
     /// Where to ask for the latest release; None never asks.
     pub update_url: Option<String>,
+    /// Set when this copy can replace itself; else the Update button opens the download page.
+    pub self_update: Option<SelfUpdate>,
 }
 
 impl Default for LaunchConfig {
@@ -313,6 +315,7 @@ impl Default for LaunchConfig {
             bench_zoom_steps: None,
             bench_out: None,
             update_url: None,
+            self_update: None,
         }
     }
 }
@@ -713,7 +716,12 @@ impl CboardApp {
             }
         });
 
-        let updater = Updater::shared(config.update_url.clone(), prefs.check_for_updates, cx);
+        let updater = Updater::shared(
+            config.update_url.clone(),
+            config.self_update.clone(),
+            prefs.check_for_updates,
+            cx,
+        );
         let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
@@ -6681,6 +6689,86 @@ mod tests {
             cx.run_until_parked();
         }
         (closes, cx.has_pending_prompt())
+    }
+
+    #[gpui_kit::test]
+    fn an_update_restart_asks_about_unsaved_edits_and_keep_open_cancels_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_keybindings(cx);
+        });
+        let (_requests, rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = LaunchConfig {
+            embedded_server: true,
+            server_url: "http://127.0.0.1:1".into(),
+            ..LaunchConfig::default()
+        };
+        cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+        cx.run_until_parked();
+        let window = cx.windows()[0].downcast::<Root>().unwrap();
+        let app = window
+            .update(cx, |root, _, _| {
+                root.view().clone().downcast::<CboardApp>().unwrap()
+            })
+            .unwrap();
+        app.update(cx, |a, cx| {
+            let text = crate::scene::SceneNode {
+                id: "t1".into(),
+                kind: "TextNode".into(),
+                parent: Some("page-1".into()),
+                position: 0,
+                title: String::new(),
+                text: "Old".into(),
+                meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+            };
+            let resp = SceneResponse {
+                nodes: vec![text],
+                truncated: false,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                design_pages: vec![DesignPage {
+                    id: "page-1".into(),
+                    title: "P1".into(),
+                }],
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+            a.viewport
+                .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx))
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        })
+        .unwrap();
+        app.update(cx, |a, cx| {
+            a.handle_event(
+                AppEvent::Ws(a.ws_generation, WsEvent::Conn(ConnState::ReadOnly)),
+                cx,
+            )
+        });
+        cx.update(crate::update::restart_for_test);
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        assert!(cx.has_pending_prompt(), "quitting asks first");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        // Quitting later, for any other reason, installs nothing.
+        cx.update(lifecycle::quit);
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        cx.simulate_prompt_answer("Close anyway");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert!(cx.update(crate::update::take_confirmed).is_none());
     }
 
     #[gpui_kit::test]
