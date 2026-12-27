@@ -845,7 +845,7 @@ impl Tool {
 pub const INK_COLORS: [&str; 5] = ["#1e293b", "#2563eb", "#dc2626", "#16a34a", "#ca8a04"];
 pub const HIGHLIGHT_ALPHA: f32 = 0.35;
 /// A mouse has no pressure; 0.5 matches the strokes the web client recorded up to v0.3.0.
-pub const POINTER_PRESSURE: f32 = 0.5;
+pub use cboard_canvas::pointer::POINTER_PRESSURE;
 /// Pages a template switcher offers for a handwritten page.
 pub const TEMPLATES: [PageTemplate; 4] = [
     PageTemplate::Blank,

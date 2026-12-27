@@ -1436,13 +1436,21 @@ impl Render for DocsView {
                 .text_color(p.text_2)
                 .child("Select a document or run to read it here.");
         }
+        let (inline, over_page) = crate::narrow::left_panel(
+            self.sidebar_open,
+            self.sidebar_width,
+            f32::from(window.viewport_size().width),
+            p,
+            sidebar.into_any_element(),
+        );
         div()
             .size_full()
             .flex()
             .overflow_hidden()
             .text_sm()
             .text_color(p.text)
-            .when(self.sidebar_open, |this| {
+            .relative()
+            .when_some(inline, |this, sidebar| {
                 this.child(sidebar).child(
                     div()
                         .id("resize-left-rail")
@@ -1462,6 +1470,7 @@ impl Render for DocsView {
                 )
             })
             .child(reader)
+            .children(over_page)
     }
 }
 

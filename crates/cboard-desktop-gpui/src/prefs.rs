@@ -128,6 +128,9 @@ pub struct AppPrefs {
         deserialize_with = "deserialize_on_unless_false"
     )]
     pub check_for_updates: bool,
+    /// On a touch screen, one finger draws instead of moving the page: for people without a pen.
+    #[serde(default)]
+    pub draw_with_finger: bool,
 }
 
 fn default_true() -> bool {
@@ -185,6 +188,7 @@ impl Default for AppPrefs {
             annotate_ink_presets: InkPresets::default(),
             graph_display: GraphDisplay::default(),
             check_for_updates: true,
+            draw_with_finger: false,
         }
     }
 }
@@ -316,6 +320,7 @@ mod tests {
             annotate_ink_presets: InkPresets::default(),
             graph_display: GraphDisplay::default(),
             check_for_updates: true,
+            draw_with_finger: false,
         };
         save_prefs(&path, &prefs).unwrap();
         let loaded = load_prefs(&path);

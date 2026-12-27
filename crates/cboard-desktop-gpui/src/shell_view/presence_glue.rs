@@ -7,9 +7,10 @@ use cboard_core::presence::{Ephemeral, ViewState};
 use gpui_kit::Task;
 use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 
-/// People shown in the top bar before the rest become a count.
+/// People shown in the top bar before the rest become a count, by the window's width.
 const MAX_CHIPS: usize = 8;
 const MAX_CHIPS_NARROW: usize = 3;
+const MAX_CHIPS_TIGHT: usize = 1;
 
 struct Following {
     peer: u64,
@@ -30,6 +31,10 @@ pub(super) struct PresenceState {
 }
 
 impl PresenceState {
+    pub(super) fn is_alone(&self) -> bool {
+        self.roster.peers().is_empty()
+    }
+
     pub(super) fn new(
         viewport: &Entity<CanvasViewportView>,
         theme_mode: AppThemeMode,
@@ -319,7 +324,7 @@ impl CboardApp {
     pub(super) fn render_presence_bar(
         &self,
         p: crate::theme::Palette,
-        narrow: bool,
+        viewport_w: f32,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if self.presence.roster.peers().is_empty() {
@@ -327,7 +332,11 @@ impl CboardApp {
         }
         let identities = self.presence.roster.identities();
         let followed = self.presence.following.as_ref().map(|f| f.peer);
-        let max = if narrow { MAX_CHIPS_NARROW } else { MAX_CHIPS };
+        let max = match viewport_w {
+            w if w >= 1280.0 || w <= 0.0 => MAX_CHIPS,
+            w if w >= crate::narrow::VERY_NARROW_WIDTH => MAX_CHIPS_NARROW,
+            _ => MAX_CHIPS_TIGHT,
+        };
         let rest = self.presence.roster.peers().len().saturating_sub(max);
         let mode = self.theme_mode;
         Some(
@@ -354,6 +363,7 @@ impl CboardApp {
                                     followed == Some(peer),
                                 )
                                 .test_support()
+                                .map(|d| crate::touch_input::target(d, cx))
                                 .on_click(cx.listener(
                                     move |this, _, window, cx| {
                                         this.toggle_following(peer, window, cx)

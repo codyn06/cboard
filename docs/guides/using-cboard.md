@@ -101,6 +101,22 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
+## Narrow windows
+
+The window can be made as small as 640 by 480. Below 960 wide, the side panels (layers and
+inspector, notebook list, page thumbnails, graph panels) stay closed and open over the page. Open one
+with its button in the top bar (the thumbnails with their own arrow, or `Ctrl+\` for the panel), and
+close it with `Escape`, a click beside it or the same button. A wider window brings your own layout
+back; a narrow one changes no saved setting.
+
+## Touch and pen
+
+This has not been tried on a touch screen or with a pen.
+
+Windows, macOS and Linux pass a touch or a pen to cboard as a mouse, so both draw and click like one.
+There is no pen pressure, no palm rejection and no two-finger gesture on a touch screen. Touchpad pinch
+and scroll work as before.
+
 ## Export a document
 
 In **Documents**, open a document and choose **Export** beside its title, or run **Export Document as

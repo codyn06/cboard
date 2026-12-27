@@ -2,6 +2,7 @@
 //! the process, not to the window: closing the window keeps the app in the tray, so agents still
 //! reach cboard over MCP, until the user quits it.
 
+use crate::narrow::MIN_WINDOW;
 use crate::{
     model::Surface,
     prefs::AppPrefs,
@@ -200,6 +201,7 @@ fn window_options(config: &LaunchConfig, cx: &App) -> WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         // Linux finds the window's icon by this: the installer's desktop file is cboard.desktop.
         app_id: Some("cboard".to_owned()),
+        window_min_size: Some(size(px(MIN_WINDOW.0), px(MIN_WINDOW.1))),
         ..TitleBar::window_options()
     };
     // Benchmark without taking focus or measuring the inactive-window 30 Hz cap.
@@ -321,6 +323,13 @@ mod tests {
         });
         cx.run_until_parked();
         Running { requests, tray }
+    }
+
+    #[gpui_kit::test]
+    fn the_window_has_a_smallest_size(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let options = cx.update(|cx| window_options(&LaunchConfig::default(), cx));
+        assert_eq!(options.window_min_size, Some(size(px(640.0), px(480.0))));
     }
 
     fn embedded() -> LaunchConfig {
