@@ -11,6 +11,7 @@ mod graph_api;
 mod graph_view;
 pub mod home_view;
 pub mod inspector_view;
+pub mod install;
 pub mod instance;
 pub mod lifecycle;
 mod markdown;

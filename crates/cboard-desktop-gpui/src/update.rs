@@ -1,16 +1,34 @@
-//! Whether a newer cboard has been released: asked at start and once a day, or on demand.
-//! One [`Updater`] serves the app, so it keeps its answer while the window is closed to the tray.
+//! Whether a newer cboard has been released, asked at start and once a day or on demand, and
+//! getting it: a click downloads it, another restarts to install it. One [`Updater`] serves the
+//! app, so it keeps its answer and its download while the window is closed to the tray.
+//!
+//! INV: nothing is downloaded or installed without a click, and it is installed only when the app
+//! ends because the user chose to restart.
 
-use cboard_release::{fetch_latest, is_older};
+use crate::{
+    install::{self, Restart, Target, Tools},
+    lifecycle,
+};
+use cboard_release::{
+    fetch_latest, is_older,
+    update::{self, Downloaded, Error, Source, DOWNLOAD_BASE, PUBLIC_KEY},
+};
 use gpui_kit::{
     assets::IconName as AssetIcon,
     component::{
         button::{Button, ButtonVariants as _},
         Icon, Sizable as _,
     },
-    AnyElement, App, AppContext as _, Context, Entity, Global, IntoElement as _,
+    div, px, AnyElement, App, AppContext as _, Context, Entity, Global, IntoElement as _,
+    ParentElement as _, Styled as _,
 };
-use std::time::Duration;
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Duration,
+};
+use tokio::sync::{mpsc, oneshot};
 
 pub const DOWNLOAD_URL: &str = "https://codyn06.github.io/cboard/";
 pub const RELEASE_NOTES_URL: &str = "https://github.com/codyn06/cboard/releases";
@@ -41,6 +59,174 @@ pub enum CheckStatus {
     Failed,
 }
 
+/// What a copy that can replace itself needs.
+#[derive(Debug, Clone)]
+pub struct SelfUpdate {
+    pub source: Source,
+    /// Holds downloads and nothing else: it is emptied.
+    pub staging: PathBuf,
+    /// Where a failed install says why, for the next start.
+    pub note: PathBuf,
+    pub target: Target,
+}
+
+impl SelfUpdate {
+    /// None when only the download page can update this copy.
+    pub fn detect(data_dir: &Path) -> Option<Self> {
+        let target = install::detect()?;
+        // The Windows helper runs in another folder.
+        let data_dir = std::path::absolute(data_dir).ok()?;
+        Some(Self {
+            source: Source {
+                base: DOWNLOAD_BASE.to_owned(),
+                public_key: PUBLIC_KEY.to_owned(),
+                platform: format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                installed: INSTALLED.to_owned(),
+            },
+            staging: data_dir.join("updates"),
+            note: data_dir.join("update-failed"),
+            target,
+        })
+    }
+}
+
+/// How far the offered release has got.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Install {
+    #[default]
+    NotStarted,
+    Downloading {
+        percent: u64,
+    },
+    Ready(Downloaded),
+    Failed(String),
+    /// The release has no signed file for this copy.
+    PageOnly,
+}
+
+/// What the download thread has to say.
+enum News {
+    Percent(u64),
+    Done(Result<Downloaded, Error>),
+}
+
+/// A restart the user asked for.
+#[derive(Debug)]
+pub struct PendingRestart {
+    pub target: Target,
+    pub file: Downloaded,
+    pub version: String,
+    pub note: PathBuf,
+}
+
+impl PendingRestart {
+    /// Installs and starts what opens the app again. The server and the instance lock are gone.
+    fn run(self) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        let args = restart_args(std::env::args_os().skip(1));
+        let restart = Restart {
+            file: &self.file,
+            version: &self.version,
+            note: &self.note,
+            pid: std::process::id(),
+            exe: &exe,
+            args: &args,
+        };
+        let failed = |why: &str| install::write_note(&self.note, &self.version, why);
+        let run = match &self.target {
+            Target::Msi => install::windows_helper(&Tools::system(), &restart),
+            target => {
+                let swapped = match target {
+                    Target::AppImage(at) => install::swap_app_image(&self.file, at),
+                    Target::MacApp(bundle) => {
+                        let rename = |from: &Path, to: &Path| std::fs::rename(from, to);
+                        install::swap_bundle(&self.file, bundle, install::unpack, rename)
+                    }
+                    Target::Msi => Ok(()),
+                };
+                if let Err(why) = swapped {
+                    failed(&why);
+                }
+                install::relaunch(&restart, target)
+            }
+        };
+        if let Err(e) = run.start() {
+            failed(&format!("The installer could not be started: {e}."));
+            let _ = Command::new(&exe).args(&args).spawn();
+        }
+    }
+}
+
+/// The arguments to open the app with again: a relative data folder is resolved from here, because
+/// the new process may start in another folder.
+fn restart_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+    let mut folder = false;
+    args.map(|arg| {
+        let resolved = folder.then(|| std::path::absolute(&arg).ok()).flatten();
+        folder = arg == "--data-dir";
+        resolved.map_or(arg, PathBuf::into_os_string)
+    })
+    .collect()
+}
+
+struct Pending {
+    restart: PendingRestart,
+    /// The app is ending because of it.
+    confirmed: bool,
+}
+
+impl Global for Pending {}
+
+/// The user kept the app open.
+pub(crate) fn restart_cancelled(cx: &mut App) {
+    if cx.has_global::<Pending>() {
+        cx.remove_global::<Pending>();
+    }
+}
+
+/// The app is ending as the user asked.
+pub(crate) fn restart_confirmed(cx: &mut App) {
+    if cx.has_global::<Pending>() {
+        cx.global_mut::<Pending>().confirmed = true;
+    }
+}
+
+/// The restart to carry out as the app ends, once.
+pub fn take_confirmed(cx: &mut App) -> Option<PendingRestart> {
+    if !cx.try_global::<Pending>()?.confirmed {
+        return None;
+    }
+    Some(cx.remove_global::<Pending>().restart)
+}
+
+/// The last thing the app does.
+pub fn install_on_exit(cx: &mut App) {
+    if let Some(restart) = take_confirmed(cx) {
+        restart.run();
+    }
+}
+
+/// A restart to update, as the button asks for it.
+#[cfg(test)]
+pub(crate) fn restart_for_test(cx: &mut App) {
+    cx.set_global(Pending {
+        restart: PendingRestart {
+            target: Target::Msi,
+            file: Downloaded {
+                path: PathBuf::new(),
+                size: 0,
+                sha256: String::new(),
+            },
+            version: String::new(),
+            note: PathBuf::new(),
+        },
+        confirmed: false,
+    });
+    lifecycle::quit(cx);
+}
+
 pub struct Updater {
     url: Option<String>,
     auto: bool,
@@ -49,6 +235,12 @@ pub struct Updater {
     in_flight: bool,
     /// "Check now" is waiting for the answer.
     asked: bool,
+    self_update: Option<SelfUpdate>,
+    install: Install,
+    /// Dropped to stop the download.
+    cancel: Option<oneshot::Sender<()>>,
+    /// Which download `install` is about.
+    download: u64,
 }
 
 struct Shared(Entity<Updater>);
@@ -57,7 +249,12 @@ impl Global for Shared {}
 
 impl Updater {
     /// The app's updater, made by the first window. `url` None never asks.
-    pub(crate) fn shared(url: Option<String>, auto: bool, cx: &mut App) -> Entity<Self> {
+    pub(crate) fn shared(
+        url: Option<String>,
+        self_update: Option<SelfUpdate>,
+        auto: bool,
+        cx: &mut App,
+    ) -> Entity<Self> {
         if let Some(Shared(updater)) = cx.try_global::<Shared>() {
             let updater = updater.clone();
             updater.update(cx, |this, cx| this.set_auto(auto, cx));
@@ -71,7 +268,12 @@ impl Updater {
                 status: CheckStatus::default(),
                 in_flight: false,
                 asked: false,
+                self_update,
+                install: Install::default(),
+                cancel: None,
+                download: 0,
             };
+            this.start_from_last_time();
             this.check_if_auto(cx);
             cx.spawn(async move |this, cx| loop {
                 cx.background_executor().timer(CHECK_EVERY).await;
@@ -99,7 +301,33 @@ impl Updater {
         self.in_flight
     }
 
+    /// Removes old downloads, and takes up what a failed install left to say.
+    fn start_from_last_time(&mut self) {
+        let Some(own) = &self.self_update else {
+            return;
+        };
+        update::clean(&own.staging);
+        if let Some((version, why)) = install::read_note(&own.note) {
+            if is_older(INSTALLED, &version) {
+                self.state = UpdateState::Available { version };
+                self.install = Install::Failed(why);
+            }
+        }
+    }
+
     pub(crate) fn status_line(&self) -> String {
+        match (&self.install, &self.state) {
+            (Install::Downloading { percent }, UpdateState::Available { version }) => {
+                return format!("Version {INSTALLED} · Downloading {version} ({percent}%)")
+            }
+            (Install::Ready(_), UpdateState::Available { version }) => {
+                return format!("Version {INSTALLED} · {version} is ready to install")
+            }
+            (Install::Failed(why), _) => {
+                return format!("Version {INSTALLED} · Update failed: {why}")
+            }
+            _ => {}
+        }
         let result = match (self.status, &self.state) {
             (CheckStatus::NotYet, _) => return format!("Version {INSTALLED}"),
             (CheckStatus::Checking, _) => "Checking…".to_owned(),
@@ -165,6 +393,7 @@ impl Updater {
     fn finish(&mut self, latest: Option<String>, cx: &mut Context<Self>) {
         self.in_flight = false;
         let asked = std::mem::take(&mut self.asked);
+        let before = self.state.clone();
         match latest {
             Some(version) if is_older(INSTALLED, &version) => {
                 self.state = UpdateState::Available { version };
@@ -177,7 +406,123 @@ impl Updater {
             None if asked => self.status = CheckStatus::Failed,
             None => {}
         }
+        if before != self.state && before != UpdateState::Idle {
+            // What was downloaded, or failed, is no longer what is offered.
+            self.stop();
+        } else if asked && self.install == Install::PageOnly {
+            self.install = Install::NotStarted;
+        }
         cx.notify();
+    }
+
+    fn stop(&mut self) {
+        self.cancel = None;
+        self.download += 1;
+        self.install = Install::NotStarted;
+    }
+
+    fn cancel_download(&mut self, cx: &mut Context<Self>) {
+        self.stop();
+        cx.notify();
+    }
+
+    fn start_download(&mut self, cx: &mut Context<Self>) {
+        let (Some(own), UpdateState::Available { version }) = (&self.self_update, &self.state)
+        else {
+            return;
+        };
+        if matches!(
+            self.install,
+            Install::Downloading { .. } | Install::Ready(_)
+        ) {
+            return;
+        }
+        let (source, staging, version) = (own.source.clone(), own.staging.clone(), version.clone());
+        let (cancel, cancelled) = oneshot::channel();
+        let (tell, mut news) = mpsc::unbounded_channel();
+        // Like the check, on a thread of its own.
+        std::thread::spawn(move || {
+            let Ok(runtime) = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+            else {
+                return;
+            };
+            runtime.block_on(async {
+                let mut last = 0;
+                let download = update::download(&source, &version, &staging, |done, total| {
+                    let percent = done * 100 / total;
+                    if percent != last {
+                        last = percent;
+                        let _ = tell.send(News::Percent(percent));
+                    }
+                });
+                tokio::select! {
+                    _ = cancelled => {}
+                    done = download => {
+                        let _ = tell.send(News::Done(done));
+                    }
+                }
+            });
+        });
+        self.stop();
+        self.cancel = Some(cancel);
+        self.install = Install::Downloading { percent: 0 };
+        let download = self.download;
+        cx.spawn(async move |this, cx| loop {
+            let next = news.recv().await;
+            let last = !matches!(next, Some(News::Percent(_)));
+            let taken = this.update(cx, |this, cx| {
+                if this.download == download {
+                    this.take(next, cx);
+                }
+            });
+            if last || taken.is_err() {
+                break;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn take(&mut self, news: Option<News>, cx: &mut Context<Self>) {
+        self.install = match news {
+            Some(News::Percent(percent)) => Install::Downloading { percent },
+            Some(News::Done(Ok(file))) => Install::Ready(file),
+            Some(News::Done(Err(Error::NoUpdateFile))) => {
+                cx.open_url(DOWNLOAD_URL);
+                Install::PageOnly
+            }
+            Some(News::Done(Err(Error::Failed(why)))) => Install::Failed(why),
+            None => Install::Failed("The download stopped.".to_owned()),
+        };
+        cx.notify();
+    }
+
+    /// Quits the way the menu does, so unsaved changes are asked about, and installs on the way out.
+    fn restart(&mut self, cx: &mut Context<Self>) {
+        let (Some(own), Install::Ready(file), UpdateState::Available { version }) =
+            (&self.self_update, &self.install, &self.state)
+        else {
+            return;
+        };
+        if let Err(why) = file.check() {
+            update::clean(&own.staging);
+            self.install = Install::Failed(why);
+            cx.notify();
+            return;
+        }
+        cx.set_global(Pending {
+            restart: PendingRestart {
+                target: own.target.clone(),
+                file: file.clone(),
+                version: version.clone(),
+                note: own.note.clone(),
+            },
+            confirmed: false,
+        });
+        // Not from inside the window's own click, where it cannot be asked to close.
+        cx.defer(lifecycle::quit);
     }
 
     /// The top bar's button, when there is a newer release.
@@ -185,23 +530,77 @@ impl Updater {
         let UpdateState::Available { version } = &self.state else {
             return None;
         };
-        let label = if narrow {
-            version.clone()
-        } else {
-            format!("Update {version}")
-        };
-        Some(
-            Button::new("update-btn")
+        let label = |wide: String, short: &str| if narrow { short.to_owned() } else { wide };
+        let base = Button::new("update-btn")
+            .small()
+            .icon(Icon::new(AssetIcon::Download));
+        let offer = label(format!("Update {version}"), version);
+        if self.self_update.is_none() || self.install == Install::PageOnly {
+            return Some(
+                base.primary()
+                    .label(offer)
+                    .accessibility_label(format!("Update to {version}"))
+                    .tooltip("Open the download page")
+                    .on_click(|_, _, cx| cx.open_url(DOWNLOAD_URL))
+                    .into_any_element(),
+            );
+        }
+        let button = match &self.install {
+            Install::NotStarted | Install::PageOnly => base
                 .primary()
-                .small()
-                .icon(Icon::new(AssetIcon::Download))
-                .label(label)
+                .label(offer)
                 .accessibility_label(format!("Update to {version}"))
-                .tooltip("Open the download page")
-                .on_click(|_, _, cx| cx.open_url(DOWNLOAD_URL))
-                .into_any_element(),
-        )
+                .tooltip("Download it")
+                .on_click(|_, _, cx| act(cx, Self::start_download)),
+            Install::Downloading { percent } => base
+                .label(label(
+                    format!("Downloading {percent}%"),
+                    &format!("{percent}%"),
+                ))
+                .accessibility_label(format!("Downloading {version}, {percent}%. Cancel"))
+                .tooltip("Cancel the download")
+                .on_click(|_, _, cx| act(cx, Self::cancel_download)),
+            Install::Ready(_) => base
+                .primary()
+                .label(label("Restart to update".to_owned(), "Restart"))
+                .accessibility_label(format!("Restart to update to {version}"))
+                .tooltip(format!(
+                    "Closes cboard, installs {version} and opens it again"
+                ))
+                .on_click(|_, _, cx| act(cx, Self::restart)),
+            Install::Failed(why) => {
+                let retry = base
+                    .label(label("Retry update".to_owned(), "Retry"))
+                    .accessibility_label(format!("Retry the update. {why}"))
+                    .tooltip(why.clone())
+                    .on_click(|_, _, cx| act(cx, Self::start_download));
+                let page = Button::new("update-page-btn")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(AssetIcon::ExternalLink))
+                    .accessibility_label("Open the download page")
+                    .tooltip("Open the download page")
+                    .on_click(|_, _, cx| cx.open_url(DOWNLOAD_URL));
+                return Some(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(4.0))
+                        .child(retry)
+                        .child(page)
+                        .into_any_element(),
+                );
+            }
+        };
+        Some(button.into_any_element())
     }
+}
+
+/// A click on the top bar's button.
+fn act(cx: &mut App, action: fn(&mut Updater, &mut Context<Updater>)) {
+    let updater = cx.global::<Shared>().0.clone();
+    updater.update(cx, action);
 }
 
 #[cfg(test)]
@@ -213,9 +612,13 @@ mod tests {
         prefs::{load_prefs, save_prefs, AppPrefs, GPUI_PREFS_FILE},
         shell_view::{register_keybindings, CboardApp, LaunchConfig},
     };
+    use base64::{engine::general_purpose::STANDARD, Engine as _};
+    use gpui_kit::AnyWindowHandle;
     use gpui_kit::{base::Root, px, size, test::TestWindowExt, TestAppContext, WindowHandle};
+    use sha2::{Digest as _, Sha256};
     use std::{
-        io::{Read, Write},
+        collections::HashMap,
+        io::{Cursor, Read, Write},
         net::TcpListener,
         sync::{Arc, Mutex},
         time::{Duration, Instant},
@@ -310,6 +713,10 @@ mod tests {
             update_url: Some(url.to_owned()),
             ..LaunchConfig::default()
         }
+    }
+
+    fn updater_of(cx: &mut TestAppContext) -> Entity<Updater> {
+        cx.update(|cx| cx.global::<Shared>().0.clone())
     }
 
     fn updater(cx: &TestAppContext, app: &Entity<CboardApp>) -> Entity<Updater> {
@@ -615,5 +1022,382 @@ mod tests {
             .unwrap()
         });
         assert_eq!(releases.hits(), 1);
+    }
+
+    const BODY: &[u8] = b"the next cboard";
+    const FILE: &str = "cboard-linux-x86_64.AppImage";
+
+    /// Path to status, body and the length it claims; a short body keeps the connection open.
+    type Replies = Arc<Mutex<HashMap<String, (u16, Vec<u8>, usize)>>>;
+
+    /// A stand-in for the release downloads, serving 999.0.0.
+    struct Downloads {
+        base: String,
+        replies: Replies,
+        hits: Arc<Mutex<usize>>,
+    }
+
+    impl Downloads {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let replies: Replies = Arc::default();
+            let hits: Arc<Mutex<usize>> = Arc::default();
+            let (all, count) = (Arc::clone(&replies), Arc::clone(&hits));
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { break };
+                    let (all, count) = (Arc::clone(&all), Arc::clone(&count));
+                    std::thread::spawn(move || {
+                        let mut request = Vec::new();
+                        let mut buf = [0; 1024];
+                        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                            match stream.read(&mut buf) {
+                                Ok(0) | Err(_) => return,
+                                Ok(n) => request.extend_from_slice(&buf[..n]),
+                            }
+                        }
+                        *count.lock().unwrap() += 1;
+                        let request = String::from_utf8_lossy(&request).into_owned();
+                        let path = request.split_whitespace().nth(1).unwrap_or("");
+                        let reply = all.lock().unwrap().get(path).cloned();
+                        let (status, body, length) = reply.unwrap_or((404, Vec::new(), 0));
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 {status} X\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(&body);
+                        if body.len() < length {
+                            let _ = stream.flush();
+                            std::thread::sleep(Duration::from_secs(60));
+                        }
+                    });
+                }
+            });
+            Self {
+                base,
+                replies,
+                hits,
+            }
+        }
+
+        fn put(&self, name: &str, body: &[u8], claim: usize) {
+            let path = format!("/v999.0.0/{name}");
+            self.replies
+                .lock()
+                .unwrap()
+                .insert(path, (200, body.to_vec(), claim));
+        }
+
+        fn hits(&self) -> usize {
+            *self.hits.lock().unwrap()
+        }
+    }
+
+    /// An installed app with 999.0.0 out: GitHub's answer, the signed release and a data folder.
+    struct Setup {
+        releases: Releases,
+        downloads: Downloads,
+        data: tempfile::TempDir,
+        own: SelfUpdate,
+    }
+
+    impl Setup {
+        fn new() -> Self {
+            let releases = Releases::serving("v999.0.0");
+            let downloads = Downloads::start();
+            let data = tempfile::tempdir().unwrap();
+            let keys = minisign::KeyPair::generate_unencrypted_keypair().unwrap();
+            let sha256: String = Sha256::digest(BODY)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            let manifest = format!(
+                r#"{{"format":1,"version":"999.0.0","platforms":{{"linux-x86_64":{{"file":"{FILE}","size":{},"sha256":"{sha256}"}}}}}}"#,
+                BODY.len()
+            );
+            let signature =
+                minisign::sign(None, &keys.sk, Cursor::new(manifest.as_bytes()), None, None)
+                    .unwrap();
+            let signature = STANDARD.encode(signature.into_string());
+            downloads.put("update.json", manifest.as_bytes(), manifest.len());
+            downloads.put("update.json.sig", signature.as_bytes(), signature.len());
+            downloads.put(FILE, BODY, BODY.len());
+            let installed = data.path().join("cboard.AppImage");
+            std::fs::write(&installed, "old").unwrap();
+            let own = SelfUpdate {
+                source: Source {
+                    base: downloads.base.clone(),
+                    public_key: STANDARD.encode(keys.pk.to_box().unwrap().into_string()),
+                    platform: "linux-x86_64".into(),
+                    installed: env!("CARGO_PKG_VERSION").into(),
+                },
+                staging: data.path().join("updates"),
+                note: data.path().join("update-failed"),
+                target: Target::AppImage(installed),
+            };
+            Self {
+                releases,
+                downloads,
+                data,
+                own,
+            }
+        }
+
+        fn config(&self) -> LaunchConfig {
+            LaunchConfig {
+                self_update: Some(self.own.clone()),
+                ..asking(&self.releases.url)
+            }
+        }
+
+        /// The app as it runs, so that quitting goes through the lifecycle.
+        fn run(&self, cx: &mut TestAppContext) -> AnyWindowHandle {
+            init(cx);
+            let (requests, rx) = tokio::sync::mpsc::unbounded_channel();
+            let config = LaunchConfig {
+                embedded_server: true,
+                ..self.config()
+            };
+            cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+            std::mem::forget(requests);
+            cx.run_until_parked();
+            cx.windows()[0]
+        }
+
+        /// Files left in the download folder.
+        fn downloaded(&self) -> Vec<PathBuf> {
+            let Ok(entries) = std::fs::read_dir(&self.own.staging) else {
+                return Vec::new();
+            };
+            entries
+                .flatten()
+                .flat_map(|e| std::fs::read_dir(e.path()).into_iter().flatten())
+                .flatten()
+                .map(|e| e.path())
+                .collect()
+        }
+    }
+
+    fn label(cx: &mut App, window: AnyWindowHandle, id: &'static str) -> Option<String> {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window
+                .try_find(id)
+                .and_then(|found| found.label().map(str::to_owned))
+        })
+        .ok()
+        .flatten()
+    }
+
+    fn shows(cx: &mut TestAppContext, window: AnyWindowHandle, expected: &str) {
+        let mut last = None;
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while last.as_deref() != Some(expected) {
+            assert!(
+                Instant::now() < deadline,
+                "the button says {last:?}, not {expected:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+            last = cx.update(|cx| label(cx, window, "update-btn"));
+        }
+    }
+
+    fn press(cx: &mut TestAppContext, window: AnyWindowHandle, id: &'static str) {
+        cx.update_window(window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    const OFFERED: &str = "Update to 999.0.0";
+    const READY: &str = "Restart to update to 999.0.0";
+
+    #[gpui_kit::test]
+    fn update_downloads_on_a_click_and_then_offers_a_restart(cx: &mut TestAppContext) {
+        let setup = Setup::new();
+        let window = setup.run(cx);
+        shows(cx, window, OFFERED);
+        assert_eq!(setup.downloads.hits(), 0, "nothing is fetched unasked");
+        press(cx, window, "update-btn");
+        shows(cx, window, READY);
+        let files = setup.downloaded();
+        assert_eq!(files.len(), 1);
+        assert_eq!(std::fs::read(&files[0]).unwrap(), BODY);
+        assert!(cx.opened_url().is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_download_shows_its_progress_and_can_be_cancelled_and_started_again(
+        cx: &mut TestAppContext,
+    ) {
+        let setup = Setup::new();
+        setup.downloads.put(FILE, &BODY[..6], BODY.len());
+        let window = setup.run(cx);
+        shows(cx, window, OFFERED);
+        press(cx, window, "update-btn");
+        shows(cx, window, "Downloading 999.0.0, 40%. Cancel");
+        press(cx, window, "update-btn");
+        shows(cx, window, OFFERED);
+        wait_until(cx, "the partial file to go", |_| {
+            setup.downloaded().is_empty()
+        });
+        setup.downloads.put(FILE, BODY, BODY.len());
+        press(cx, window, "update-btn");
+        shows(cx, window, READY);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_download_says_why_links_to_the_page_and_can_be_tried_again(
+        cx: &mut TestAppContext,
+    ) {
+        let setup = Setup::new();
+        setup.downloads.put(FILE, b"the last cboard", BODY.len());
+        let window = setup.run(cx);
+        let up = updater_of(cx);
+        shows(cx, window, OFFERED);
+        press(cx, window, "update-btn");
+        let why = "The downloaded file does not match the signed update file.";
+        shows(cx, window, &format!("Retry the update. {why}"));
+        assert_eq!(
+            up.read_with(cx, |up, _| up.status_line()),
+            format!(
+                "Version {} · Update failed: {why}",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(setup.downloaded().is_empty());
+        press(cx, window, "update-page-btn");
+        assert_eq!(cx.opened_url().as_deref(), Some(DOWNLOAD_URL));
+        setup.downloads.put(FILE, BODY, BODY.len());
+        press(cx, window, "update-btn");
+        shows(cx, window, READY);
+    }
+
+    #[gpui_kit::test]
+    fn a_release_without_a_signed_file_opens_the_download_page(cx: &mut TestAppContext) {
+        let setup = Setup::new();
+        setup.downloads.replies.lock().unwrap().clear();
+        let window = setup.run(cx);
+        shows(cx, window, OFFERED);
+        press(cx, window, "update-btn");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while cx.opened_url().is_none() {
+            assert!(Instant::now() < deadline, "the page never opened");
+            std::thread::sleep(Duration::from_millis(10));
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.opened_url().as_deref(), Some(DOWNLOAD_URL));
+        shows(cx, window, OFFERED);
+        let asked = setup.downloads.hits();
+        press(cx, window, "update-btn");
+        assert_eq!(setup.downloads.hits(), asked, "the page, not another try");
+    }
+
+    #[gpui_kit::test]
+    fn a_copy_that_cannot_replace_itself_only_opens_the_page(cx: &mut TestAppContext) {
+        let releases = Releases::serving("v999.0.0");
+        let (window, app) = mount(cx, &releases.url);
+        let up = updater(cx, &app);
+        answered(cx, &up, &releases, 1);
+        press(cx, window.into(), "update-btn");
+        assert_eq!(cx.opened_url().as_deref(), Some(DOWNLOAD_URL));
+    }
+
+    #[gpui_kit::test]
+    fn restart_quits_and_leaves_the_install_for_the_exit(cx: &mut TestAppContext) {
+        let setup = Setup::new();
+        let window = setup.run(cx);
+        shows(cx, window, OFFERED);
+        press(cx, window, "update-btn");
+        shows(cx, window, READY);
+        assert!(
+            cx.update(take_confirmed).is_none(),
+            "nothing before a click"
+        );
+        press(cx, window, "update-btn");
+        assert!(cx.windows().is_empty(), "the app quit");
+        let restart = cx.update(take_confirmed).expect("a restart");
+        assert_eq!(restart.version, "999.0.0");
+        assert_eq!(restart.target, setup.own.target);
+        assert_eq!(restart.note, setup.own.note);
+        assert_eq!(restart.file.check(), Ok(()));
+        assert!(cx.update(take_confirmed).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_download_changed_before_the_restart_is_not_installed(cx: &mut TestAppContext) {
+        let setup = Setup::new();
+        let window = setup.run(cx);
+        shows(cx, window, OFFERED);
+        press(cx, window, "update-btn");
+        shows(cx, window, READY);
+        std::fs::write(&setup.downloaded()[0], "swapped").unwrap();
+        press(cx, window, "update-btn");
+        shows(
+            cx,
+            window,
+            "Retry the update. The downloaded file changed after it was checked.",
+        );
+        assert_eq!(cx.windows().len(), 1, "the app stays");
+        assert!(cx.update(take_confirmed).is_none());
+        assert!(setup.downloaded().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn an_install_that_failed_is_reported_at_the_next_start(cx: &mut TestAppContext) {
+        let setup = Setup::new();
+        std::fs::create_dir_all(setup.own.staging.join("old")).unwrap();
+        std::fs::write(setup.own.staging.join("old/x.msi"), "old").unwrap();
+        std::fs::write(&setup.own.note, "999.0.0\nThe installation was cancelled.").unwrap();
+        // Also without a check, as when offline or with the automatic check off.
+        let config = LaunchConfig {
+            update_url: None,
+            ..setup.config()
+        };
+        let (window, app) = mount_at(cx, 1280.0, config);
+        shows(
+            cx,
+            window.into(),
+            "Retry the update. The installation was cancelled.",
+        );
+        assert!(setup.downloaded().is_empty(), "old downloads are removed");
+        assert!(!setup.own.note.exists());
+        press(cx, window.into(), "update-btn");
+        shows(cx, window.into(), READY);
+        drop(app);
+    }
+
+    #[gpui_kit::test]
+    fn a_note_about_the_installed_version_says_nothing(cx: &mut TestAppContext) {
+        let setup = Setup::new();
+        let note = format!("{}\nLeft over.", env!("CARGO_PKG_VERSION"));
+        std::fs::write(&setup.own.note, note).unwrap();
+        let config = LaunchConfig {
+            update_url: None,
+            ..setup.config()
+        };
+        let (window, _app) = mount_at(cx, 1280.0, config);
+        assert_eq!(cx.update(|cx| label(cx, window.into(), "update-btn")), None);
+        assert!(setup.data.path().join("cboard.AppImage").exists());
+    }
+
+    #[test]
+    fn a_data_folder_given_relatively_still_means_the_same_after_a_restart() {
+        let args = |args: &[&str]| restart_args(args.iter().map(Into::into));
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(
+            args(&["--port", "0", "--data-dir", "some folder"]),
+            [
+                "--port".into(),
+                "0".into(),
+                "--data-dir".into(),
+                here.join("some folder").into_os_string()
+            ]
+        );
+        assert_eq!(args(&["--data-dir"]), ["--data-dir"]);
     }
 }

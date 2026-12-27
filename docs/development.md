@@ -88,5 +88,14 @@ to the printed address, then follow [the user guide](guides/using-cboard.md).
 | `crates/cboard-cli` | The `cboard` binary |
 | `crates/cboard-canvas`, `crates/cboard-graph-layout` | Geometry, ink and graph layout, without UI code |
 | `crates/cboard-notes` | Notebook, page and block rules, and the scene rows the app reads |
-| `crates/cboard-release` | The latest published release, for the app's update check and `cboard brief` |
+| `crates/cboard-release` | The latest published release, and downloading a signed one, for the app and `cboard brief` |
 | `crates/cboard-desktop-gpui` | The desktop app |
+
+## Update files
+
+The app updates itself from two files `.github/workflows/release.yml` adds to a release: `update.json`
+(the version, and each platform's file with its size and SHA-256) and `update.json.sig`, its signature.
+The format and the checks are in `crates/cboard-release/src/update.rs`; installing is in
+`crates/cboard-desktop-gpui/src/install.rs`. A release tag has to match the version in `Cargo.toml`,
+or the job fails. Running the workflow by hand signs with a throwaway key, which tries the signing
+without the real one. Debug builds never update themselves.

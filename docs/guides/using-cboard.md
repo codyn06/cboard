@@ -132,9 +132,24 @@ show no tray icons; there, closing the window always quits.
 ### Updates
 
 cboard asks GitHub for the latest release when it starts and once a day while it runs. When there is a
-newer one, an **Update** button with its version appears in the top bar. It opens the
-[download page](https://codyn06.github.io/cboard/); download the installer and run it. Pre-releases
-are not offered. If GitHub cannot be reached, nothing is shown.
+newer one, an **Update** button with its version appears in the top bar. Pre-releases are not offered.
+If GitHub cannot be reached, nothing is shown.
+
+Press **Update** to download the new version; press the button again to cancel. When it has finished,
+**Restart to update** closes cboard (asking about unsaved changes, as always), installs the new version
+and opens it. Nothing is downloaded or installed without a click. cboard only installs a download that
+carries the signature of the release key.
+
+| Your copy | What Update does |
+|---|---|
+| Windows `.msi` | Downloads and installs. Windows asks for administrator approval. |
+| macOS app | Replaces the app, if its folder can be written to. Move it out of the disk image first, to Applications. |
+| Linux `.AppImage` | Replaces the `.AppImage` file, if its folder can be written to. |
+| Anything else (`.deb`, a build of your own) | Opens the [download page](https://codyn06.github.io/cboard/). |
+
+The button also opens the download page for a release that has no signed update file. If an update
+fails, the version you have keeps working: the button says **Retry update**, its tooltip and
+**Settings > General** say why, and the button beside it opens the download page.
 
 **Settings > General** shows the installed version and links to the release notes. **Check now** asks
 right away. Turn off **Check for updates automatically** to stop the automatic requests; **Check now**

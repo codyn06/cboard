@@ -1,5 +1,7 @@
 //! The latest published cboard release, and whether a version is older than it. `cboard brief`
-//! and the desktop app's update check both read it from here.
+//! and the desktop app's update check both read it from here. [`update`] downloads it.
+
+pub mod update;
 
 use std::time::Duration;
 
