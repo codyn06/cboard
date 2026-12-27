@@ -6,6 +6,7 @@
 
 mod doc_edit;
 mod export;
+pub use export::NotesExport;
 
 use crate::context_menu::{self, PendingPress};
 use crate::{
@@ -529,8 +530,8 @@ pub struct NotebooksView {
     /// The project takes edits again: the next render saves the fields that kept their text and
     /// have lost the focus. No blur will come for those.
     save_left_fields: bool,
-    /// An export asked for from outside the view, waiting for the document to load.
-    pending_export: Option<cboard_notes::export::ExportFormat>,
+    /// An export that has been asked for, waiting for what it reads to load.
+    pending_export: Option<NotesExport>,
     /// The editor of a document: selection, undo and the save queue.
     ed: doc_edit::DocEd,
     emitted: NotebookSelection,
@@ -5628,9 +5629,7 @@ impl NotebooksView {
                     .when(!self.editable, |this| {
                         this.child(div().text_color(p.warn).child("Read only"))
                     })
-                    .when(self.documents && page_count > 0, |this| {
-                        this.child(self.export_button(p, cx))
-                    }),
+                    .when(page_count > 0, |this| this.child(self.export_button(p, cx))),
             )
             .when(show_ribbon && !self.documents, |this| {
                 this.child(self.render_ribbon(p, cx))

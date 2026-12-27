@@ -1,3 +1,5 @@
+pub(crate) mod export;
+
 use crate::context_menu::PendingPress;
 use crate::{
     color_picker::{rgba_to_hex, ColorPickerView},
@@ -898,6 +900,8 @@ pub enum CanvasViewportEvent {
     RequestRedo,
     /// Eyedropper click: the visible colour under the pointer as `#rrggbb`.
     EyedropperPick(String),
+    /// A format chosen under the Export button: the app saves what is typed, then exports.
+    RequestExport(cboard_export::Format),
 }
 
 impl EventEmitter<CanvasViewportEvent> for CanvasViewportView {}
@@ -985,6 +989,8 @@ pub struct CanvasViewportView {
     pending_inline_node: Option<String>,
     syncing_inline_text: bool,
     zoom_anim_gen: u64,
+    export_menu: bool,
+    export_notice: Option<String>,
     viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     text_cache: Rc<RefCell<TextShapeCache>>,
     bench: Option<Rc<RefCell<ZoomBenchState>>>,
@@ -1051,6 +1057,8 @@ impl CanvasViewportView {
             pending_inline_node: None,
             syncing_inline_text: false,
             zoom_anim_gen: 0,
+            export_menu: false,
+            export_notice: None,
             viewport_bounds: Rc::new(Cell::new(None)),
             text_cache: Rc::new(RefCell::new(TextShapeCache::default())),
             bench,
@@ -1064,6 +1072,10 @@ impl CanvasViewportView {
             self.theme_mode = mode;
             cx.notify();
         }
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.scene_loading
     }
 
     pub fn set_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
@@ -1366,6 +1378,8 @@ impl CanvasViewportView {
         self.eyedropper_hover = None;
         self.editing_text = None;
         self.pending_inline_node = None;
+        self.export_menu = false;
+        self.export_notice = None;
         self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         cx.notify();
     }
@@ -2499,10 +2513,13 @@ impl Render for CanvasViewportView {
                                         .on_click(cx.listener(|_, _, _, cx| {
                                             cx.emit(CanvasViewportEvent::RequestRedo);
                                         })),
-                                ),
+                                )
+                                .child(div().w(px(1.0)).h(px(18.0)).mx(px(3.0)).bg(p.border))
+                                .child(self.export_button(p, cx)),
                         ),
                 )
             })
+            .children(self.export_banner(p, cx))
             // Inline TextNode editor overlay
             .when_some(inline_rect, |this, (ix, iy, iw, ih)| {
                 this.child(

@@ -1,16 +1,45 @@
-//! Exporting the open document.
+//! Exporting the open document or notebook.
 
-use super::{DocMenu, NotebooksView};
-use crate::{export_file::replace_file, notebooks_model::LoadState, theme::Palette};
-use cboard_notes::export::{export_document, file_name, ExportFormat};
-use gpui_kit::{
-    div, px, AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement as _,
-    MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
-    TestSupportExt as _,
+use super::{
+    block_text_px, build_paint, color as view_color, paper, text_line_px, DocMenu, NotebooksView,
+    PaintStroke, BOX_W, DRAFT_ID,
 };
-use std::io::Write;
+use crate::{
+    canvas_view::export::color,
+    export_file::{no_files, save_export, Exported, Progress, FAILED},
+    notebooks_model::{
+        clamp_box, dot_diameter_dev, template_lines_dev, LoadState, HIGHLIGHT_ALPHA,
+    },
+    theme::{hex, AppThemeMode, Palette},
+};
+use cboard_core::{
+    notes::Span,
+    scene::{PageTemplate, RichBlockKind},
+};
+use cboard_export::{Format, Item, Options, Rect, Sheet, Text};
+use cboard_notes::{
+    export::{export_document, file_name, ExportFormat},
+    notes::{text_of, Block, BlockLook, ListStyle, Page},
+};
+use gpui_kit::{
+    component::theme::Theme, div, px, AnyElement, Context, Hsla, InteractiveElement as _,
+    IntoElement as _, MouseButton, ParentElement as _, StatefulInteractiveElement as _,
+    Styled as _, TestSupportExt as _,
+};
+use std::collections::{HashMap, HashSet};
 
-const FAILED: &str = "Could not export";
+/// The default ink of a text box, and the border and padding around its text.
+const BOX_INK: u32 = 0x1f2328;
+const BOX_EDGE: f64 = 1.0;
+const BOX_PAD: f64 = 4.0;
+
+/// What an export button or palette command asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotesExport {
+    Document(ExportFormat),
+    /// The open notebook: all pages as a PDF, the open one as a PNG.
+    Notebook(Format),
+}
 
 impl NotebooksView {
     /// The name the save dialog suggests: the title, as typed so far.
@@ -22,13 +51,13 @@ impl NotebooksView {
         file_name(title.unwrap_or_default(), format.extension())
     }
 
-    /// Exports the open document, once it has loaded.
-    pub fn request_export(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
-        self.pending_export = Some(format);
+    /// Exports the open document or notebook, once it has loaded.
+    pub fn request_export(&mut self, what: NotesExport, cx: &mut Context<Self>) {
+        self.pending_export = Some(what);
         cx.notify();
     }
 
-    /// Starts an export asked for before there was a document to read.
+    /// Starts an export asked for before there was anything to read.
     pub(super) fn run_pending_export(&mut self, cx: &mut Context<Self>) {
         if self.pending_export.is_none()
             || self.state.load == LoadState::Loading
@@ -36,9 +65,117 @@ impl NotebooksView {
         {
             return;
         }
-        if let Some(format) = self.pending_export.take() {
-            self.export(format, cx);
+        match self.pending_export.take() {
+            Some(NotesExport::Document(format)) => self.export(format, cx),
+            Some(NotesExport::Notebook(format)) => self.export_notebook(format, cx),
+            None => {}
         }
+    }
+
+    /// The text in the open box, when it is filled in and so is what the user has written.
+    fn typed_box(&self, cx: &gpui_kit::App) -> Option<(&str, String)> {
+        let id = self.editing.as_deref()?;
+        self.pending_edit_text
+            .is_none()
+            .then(|| (id, self.edit_value(cx)))
+    }
+
+    /// The notebook's pages with the text still being typed, saved or not.
+    pub fn export_pages(&self, cx: &gpui_kit::App) -> Vec<Page> {
+        let mut pages = self.state.pages.clone();
+        let Some((id, text)) = self.typed_box(cx) else {
+            return pages;
+        };
+        if id != DRAFT_ID {
+            let block = pages
+                .iter_mut()
+                .flat_map(|p| &mut p.blocks)
+                .find(|b| b.id == id);
+            if let Some(block) = block {
+                block.spans = vec![Span::plain(&text)];
+            }
+            return pages;
+        }
+        let draft = self.draft.as_ref().filter(|_| !text.trim().is_empty());
+        if let Some((draft, page)) =
+            draft.and_then(|d| Some((d, pages.iter_mut().find(|p| p.id == d.page)?)))
+        {
+            let (x, y) = clamp_box(page, draft.at.0, draft.at.1);
+            page.blocks.push(Block {
+                id: DRAFT_ID.to_owned(),
+                kind: RichBlockKind::Paragraph,
+                spans: vec![Span::plain(&text)],
+                pos: page.blocks.len(),
+                level: 1,
+                list: ListStyle::default(),
+                checked: false,
+                x: Some(x),
+                y: Some(y),
+                w: Some(BOX_W),
+                look: BlockLook {
+                    size: self.text_pt,
+                    ..BlockLook::default()
+                },
+            });
+        }
+        pages
+    }
+
+    /// Asks where to save the notebook as a PDF, or its open page as a PNG.
+    fn export_notebook(&mut self, format: Format, cx: &mut Context<Self>) {
+        self.doc_menu = None;
+        cx.notify();
+        let sheets = self.notebook_sheets(format, cx);
+        let sheets = match sheets {
+            Ok(sheets) => sheets,
+            Err(e) => {
+                self.error = Some(format!("{FAILED}: {e}"));
+                return;
+            }
+        };
+        let title = self.state.selected_notebook().map(|n| n.title.as_str());
+        let name = file_name(title.unwrap_or_default(), format.extension());
+        let family = Theme::global(cx).font_family.to_string();
+        let make = move || {
+            let options = Options {
+                font_family: &family,
+                files: &no_files,
+            };
+            match (format, &sheets[..]) {
+                (Format::Png, [page]) => cboard_export::to_png(page, &options),
+                _ => cboard_export::to_pdf(&sheets, &options),
+            }
+            .map(Exported::from)
+        };
+        save_export(&name, format.extension(), make, Self::export_progress, cx);
+    }
+
+    fn notebook_sheets(&self, format: Format, cx: &gpui_kit::App) -> Result<Vec<Sheet>, String> {
+        if self.state.pages.is_empty() {
+            return Err("there is no open notebook".to_owned());
+        }
+        if self.state.pages_truncated {
+            return Err("the notebook is too large to load in full".to_owned());
+        }
+        let mut pages = self.export_pages(cx);
+        if format == Format::Png {
+            let open = self.state.selected_page_index().unwrap_or(0);
+            pages = pages.into_iter().skip(open).take(1).collect();
+        }
+        let mut colors = self.state.block_colors.clone();
+        // A new box takes the ink it is shown in; the default ink is not a colour of its own.
+        if self.ink_custom.is_some() || self.color_ix != 0 {
+            colors.insert(DRAFT_ID.to_owned(), self.ink_color());
+        }
+        let sheets = pages
+            .iter()
+            .map(|page| notebook_sheet(page, &colors, &self.eraser.erased))
+            .collect::<Result<Vec<_>, _>>()?;
+        if format == Format::Png {
+            let view = sheets[0].view;
+            cboard_export::png_size(view.w, view.h)?;
+        }
+        Ok(sheets)
     }
 
     /// Asks where to save, then writes the document as it is now, typed text included. Reading is
@@ -61,35 +198,22 @@ impl NotebooksView {
             }
         };
         let name = self.export_file_name(format, cx);
-        let start = std::env::home_dir().unwrap_or_default();
-        let chosen = cx.prompt_for_new_path(&start, Some(&name));
-        cx.spawn(async move |this, cx| {
-            let result = match chosen.await {
-                Ok(Ok(Some(path))) => {
-                    let shown = path.file_name().unwrap_or(path.as_os_str());
-                    let shown = shown.to_string_lossy().into_owned();
-                    cx.background_spawn(async move {
-                        replace_file(&path, |file| file.write_all(&bytes))
-                    })
-                    .await
-                    .map_err(|e| format!("{FAILED} {shown}: {e}"))
+        let make = move || Ok(Exported { bytes, note: None });
+        save_export(&name, format.extension(), make, Self::export_progress, cx);
+    }
+
+    fn export_progress(&mut self, progress: Progress, cx: &mut Context<Self>) {
+        match progress {
+            Progress::Writing => return,
+            Progress::Failed(e) => self.error = Some(e),
+            Progress::Done(note) => {
+                let failed = self.error.as_ref().is_some_and(|e| e.starts_with(FAILED));
+                if note.is_some() || failed {
+                    self.error = note;
                 }
-                Ok(Err(e)) => Err(format!("{FAILED}: the save dialog did not open: {e}")),
-                // Cancelled.
-                Ok(Ok(None)) | Err(_) => return,
-            };
-            let _ = this.update(cx, |view, cx| {
-                match result {
-                    Err(e) => view.error = Some(e),
-                    Ok(()) if view.error.as_ref().is_some_and(|e| e.starts_with(FAILED)) => {
-                        view.error = None;
-                    }
-                    Ok(()) => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+            }
+        }
+        cx.notify();
     }
 
     /// The Export button of a document's header.
@@ -116,11 +240,31 @@ impl NotebooksView {
 
     /// The choice of format under the Export button.
     pub(super) fn export_choices(&self, p: Palette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        ExportFormat::ALL
+        let choices: Vec<(String, String, NotesExport)> = if self.documents {
+            ExportFormat::ALL
+                .into_iter()
+                .map(|format| {
+                    let id = format!("doc-export-{}", format.extension());
+                    (id, format.label().to_owned(), NotesExport::Document(format))
+                })
+                .collect()
+        } else {
+            [
+                (Format::Pdf, "Notebook as PDF"),
+                (Format::Png, "This page as PNG"),
+            ]
             .into_iter()
-            .map(|format| {
+            .map(|(format, label)| {
+                let id = format!("nb-export-{}", format.extension());
+                (id, label.to_owned(), NotesExport::Notebook(format))
+            })
+            .collect()
+        };
+        choices
+            .into_iter()
+            .map(|(id, label, what)| {
                 div()
-                    .id(format!("doc-export-{}", format.extension()))
+                    .id(id)
                     .test_support()
                     .w(px(160.0))
                     .h(px(28.0))
@@ -132,10 +276,200 @@ impl NotebooksView {
                     .text_size(px(12.5))
                     .text_color(p.text)
                     .hover(|st| st.bg(p.surface_2))
-                    .on_click(cx.listener(move |view, _, _, cx| view.export(format, cx)))
-                    .child(format.label())
+                    .on_click(cx.listener(move |view, _, _, cx| view.request_export(what, cx)))
+                    .child(label)
                     .into_any_element()
             })
             .collect()
+    }
+}
+
+/// The largest page side that is drawn; the ruling of a larger one would take forever.
+const MAX_PAGE_SIDE: f64 = 16_384.0;
+
+/// What lies under the ink and text of a page: its paper's ruling. The picture of a PDF page
+/// (`page.pdf`) goes here once the app can draw one.
+fn page_background(page: &Page) -> Vec<Item> {
+    let look = paper(AppThemeMode::Light);
+    let (w, h) = (page.w, page.h);
+    let lines = template_lines_dev(page.template, w, h, 1.0, 1.0);
+    let quad = |x: f64, y: f64, w: f64, h: f64, c: Hsla, radius: f64| Item::Rect {
+        rect: Rect::new(x, y, w, h),
+        radius,
+        fill: Some(color(c)),
+        border: None,
+    };
+    let rows = lines.rows.iter().map(|&y| f64::from(y));
+    let cols = lines.cols.iter().map(|&x| f64::from(x));
+    if page.template == PageTemplate::Dotted {
+        let d = f64::from(dot_diameter_dev(1.0, 1.0));
+        return rows
+            .flat_map(|y| {
+                let dot = move |x: f64| quad(x - d / 2.0, y - d / 2.0, d, d, look.dot, d / 2.0);
+                cols.clone().map(dot)
+            })
+            .collect();
+    }
+    rows.map(|y| quad(0.0, y, w, 1.0, look.rule, 0.0))
+        .chain(cols.map(|x| quad(x, 0.0, 1.0, h, look.rule, 0.0)))
+        .collect()
+}
+
+fn ink(stroke: &PaintStroke) -> Item {
+    let c = color(stroke.color);
+    Item::Line {
+        points: stroke
+            .pts
+            .iter()
+            .map(|&(x, y)| (f64::from(x), f64::from(y)))
+            .collect(),
+        width: f64::from(stroke.width.max(1.0)),
+        color: if stroke.highlighter {
+            c.faded(HIGHLIGHT_ALPHA)
+        } else {
+            c
+        },
+    }
+}
+
+/// A notebook page as the screen paints it in the light theme: paper, highlighter, text boxes,
+/// then pen ink.
+pub(crate) fn notebook_sheet(
+    page: &Page,
+    colors: &HashMap<String, String>,
+    hidden: &HashSet<String>,
+) -> Result<Sheet, String> {
+    let sane = |v: f64| v > 0.0 && v <= MAX_PAGE_SIDE;
+    if !sane(page.w) || !sane(page.h) {
+        return Err("a page is too large to export".to_owned());
+    }
+    let paint = build_paint(page, hidden);
+    let mut items = page_background(page);
+    items.extend(paint.highlights.iter().map(ink));
+    for (i, block) in page.blocks.iter().enumerate() {
+        let size = block_text_px(block);
+        // The box's border and padding, as `text_box` lays it out.
+        items.push(Item::Text(Text {
+            x: block.x.unwrap_or(48.0) + BOX_EDGE + BOX_PAD,
+            y: block.y.unwrap_or(48.0 + 40.0 * i as f64) + BOX_EDGE,
+            text: text_of(&block.spans),
+            size: f64::from(size),
+            line_height: f64::from(text_line_px(size)),
+            color: color(
+                colors
+                    .get(&block.id)
+                    .map_or(hex(BOX_INK), |c| view_color(c)),
+            ),
+            bold: block.kind == RichBlockKind::Heading,
+            wrap: Some(block.w.unwrap_or(BOX_W) - 2.0 * (BOX_EDGE + BOX_PAD)),
+            clip: None,
+        }));
+    }
+    items.extend(paint.pens.iter().map(ink));
+    Ok(Sheet {
+        view: Rect::new(0.0, 0.0, page.w, page.h),
+        background: Some(color(paper(AppThemeMode::Light).sheet)),
+        items,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cboard_canvas::ink::Sample;
+    use cboard_export::Color;
+    use cboard_notes::notes::Stroke;
+
+    fn stroke(id: &str, color: &str, highlighter: bool, y: f64) -> Stroke {
+        Stroke {
+            id: id.into(),
+            anchor: None,
+            x: 0.0,
+            y,
+            w: 100.0,
+            h: 0.0,
+            stroke_width: if highlighter { 14.0 } else { 4.0 },
+            color: color.into(),
+            highlighter,
+            samples: vec![Sample::new(10.0, 0.0, 1.0), Sample::new(110.0, 0.0, 1.0)],
+        }
+    }
+
+    fn page(template: PageTemplate) -> Page {
+        Page {
+            id: "p".into(),
+            template,
+            w: 200.0,
+            h: 120.0,
+            blocks: vec![Block {
+                id: "b".into(),
+                kind: RichBlockKind::Heading,
+                spans: vec![Span::plain("Title")],
+                pos: 0,
+                level: 1,
+                list: ListStyle::default(),
+                checked: false,
+                x: Some(20.0),
+                y: Some(30.0),
+                w: Some(150.0),
+                look: BlockLook::default(),
+            }],
+            layers: Vec::new(),
+            strokes: vec![
+                stroke("pen", "#dc2626", false, 50.0),
+                stroke("mark", "#ca8a04", true, 60.0),
+                stroke("gone", "#000000", false, 70.0),
+            ],
+            pdf: None,
+        }
+    }
+
+    #[test]
+    fn a_page_is_paper_then_highlighter_then_text_then_pen() {
+        let colors = HashMap::from([("b".to_owned(), "#2563eb".to_owned())]);
+        let hidden = HashSet::from(["gone".to_owned()]);
+        let sheet = notebook_sheet(&page(PageTemplate::Ruled), &colors, &hidden).unwrap();
+        assert_eq!(sheet.view, Rect::new(0.0, 0.0, 200.0, 120.0));
+        assert_eq!(sheet.background, Some(Color::rgb(0xffffff)));
+        let [rule, mark, text, pen] = &sheet.items[..] else {
+            panic!("{:#?}", sheet.items);
+        };
+        assert_eq!(
+            *rule,
+            Item::Rect {
+                rect: Rect::new(0.0, 96.0, 200.0, 1.0),
+                radius: 0.0,
+                fill: Some(Color::rgb(0xd3dbe8)),
+                border: None,
+            }
+        );
+        assert!(matches!(mark, Item::Line { width, color, points }
+            if *width == 14.0 && *color == Color::rgb(0xca8a04).faded(0.35)
+                && points[..] == [(10.0, 60.0), (110.0, 60.0)]));
+        let Item::Text(text) = text else {
+            panic!("{text:?}");
+        };
+        assert_eq!((text.x, text.y, text.wrap), (25.0, 31.0, Some(140.0)));
+        assert_eq!((text.size, text.line_height, text.bold), (24.0, 32.0, true));
+        assert_eq!(text.color, Color::rgb(0x2563eb));
+        assert!(matches!(pen, Item::Line { color, .. } if *color == Color::rgb(0xdc2626)));
+    }
+
+    #[test]
+    fn grid_and_dotted_paper_are_drawn_and_a_huge_page_is_refused() {
+        let none = (HashMap::new(), HashSet::new());
+        let count = |t| {
+            let mut p = page(t);
+            p.blocks.clear();
+            p.strokes.clear();
+            notebook_sheet(&p, &none.0, &none.1).unwrap().items.len()
+        };
+        assert_eq!(count(PageTemplate::Blank), 0);
+        // 24 px cells on 200 x 120: rows at 24, 48, 72, 96 and columns at 24..192.
+        assert_eq!(count(PageTemplate::Grid), 4 + 8);
+        assert_eq!(count(PageTemplate::Dotted), 4 * 8);
+        let mut huge = page(PageTemplate::Ruled);
+        huge.h = 1e12;
+        assert!(notebook_sheet(&huge, &none.0, &none.1).is_err());
     }
 }
