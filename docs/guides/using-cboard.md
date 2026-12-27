@@ -135,6 +135,19 @@ marks show the equal gaps. Hold `Alt` to place it freely.
 colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
 the cells are too small to read, it is neither drawn nor snapped to.
 
+**Prototypes.** Select a layer and, under **Prototype** in the inspector, choose the frame it opens.
+The frames on offer are those of the page that are shown and not inside another frame. While a linked
+layer, or the frame or group around it, is selected, an arrow points to its frame; a red mark means
+the link is broken because that frame is gone, hidden or elsewhere. **Go to frame** takes you there,
+and **Remove link** takes the link off. A copy of a linked layer, or of a whole frame, still opens the
+same frame.
+
+**Present.** Use **Present** in the canvas toolbar, the command palette or `Ctrl+Alt+Enter` to show
+one frame at a time, starting at the selected frame. Click a linked layer to open its frame; clicking
+elsewhere outlines the linked layers for a moment. `Left` or `Backspace` goes back, `Right` forward,
+`Home` to the first frame you saw, and `Esc` leaves. Presenting changes nothing, so it also works in a
+read-only project.
+
 ## Export
 
 Export works in a read-only project and includes text you are still typing. If you type a file name

@@ -29,6 +29,19 @@ impl CboardApp {
         self.submit_scene_ops(ops, false, false, false, cx);
     }
 
+    pub(super) fn set_layer_link(
+        &mut self,
+        id: &str,
+        target: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        self.flush_pending_canvas_edits(cx);
+        self.submit_scene_ops(scene.link_ops(id, target), false, false, false, cx);
+    }
+
     pub(super) fn toggle_layer_flag(&mut self, ids: &[String], flag: Flag, cx: &mut Context<Self>) {
         let Some(scene) = self.scene.clone() else {
             return;

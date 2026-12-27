@@ -447,6 +447,7 @@ pub enum CommandKind {
     NewPage,
     ToggleTheme,
     ToggleSidebars,
+    Present,
     ZoomFit,
     ZoomReset,
     ZoomIn,
@@ -587,6 +588,13 @@ pub fn build_commands(
             title: "Ungroup Selection".into(),
             hint: "Ctrl+Shift+G",
             kind: CommandKind::Ungroup,
+        });
+        cmds.push(PaletteCommand {
+            id: "view:present".into(),
+            group: "Canvas",
+            title: "Present Frames".into(),
+            hint: "Ctrl+Alt+Enter",
+            kind: CommandKind::Present,
         });
         cmds.push(PaletteCommand {
             id: "view:zoom-fit".into(),

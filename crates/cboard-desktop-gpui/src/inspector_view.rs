@@ -1,6 +1,7 @@
 //! Cached right-hand `PROPERTIES` inspector for the GPUI Canvas workspace.
 
 mod frame;
+mod links;
 
 use crate::{
     canvas_view::shape_icon,
@@ -105,6 +106,14 @@ pub enum InspectorEvent {
         w: f64,
         h: f64,
     },
+    /// Links the layer to the frame `target`, or removes its link.
+    SetLink {
+        node_id: String,
+        target: Option<String>,
+    },
+    ShowFrame {
+        id: String,
+    },
 }
 
 pub struct InspectorView {
@@ -114,6 +123,7 @@ pub struct InspectorView {
     selected_layers: Vec<String>,
     active_color_target: Option<ColorTarget>,
     presets_open: bool,
+    links_open: bool,
 
     x_input: Entity<InputState>,
     y_input: Entity<InputState>,
@@ -193,6 +203,7 @@ impl InspectorView {
             selected_layers: Vec::new(),
             active_color_target: None,
             presets_open: false,
+            links_open: false,
             x_input,
             y_input,
             w_input,
@@ -332,6 +343,7 @@ impl InspectorView {
         self.selected_layers = selected_layers;
         let next_primary = self.primary_selected_id().map(str::to_owned);
         if next_primary != self.last_synced_node {
+            self.links_open = false;
             self.dirty_fields.clear();
             self.force_sync_field = None;
         }
@@ -528,6 +540,7 @@ impl InspectorView {
                 this.children(self.frame_sections(p, layer, placeable, cx))
                     .child(self.grid_section(p, layer, cx))
             })
+            .children(self.link_section(p, layer, cx))
             .when(!is_group, |this| {
                 this.child(prop_section(
                     p,
