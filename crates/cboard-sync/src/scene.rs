@@ -5,6 +5,9 @@
 //! applying validated operations, deriving backlinks, building the SQLite projection rows,
 //! and importing legacy whiteboards and journal entries. Persistence lives in `scene_store`.
 
+mod components;
+
+use cboard_core::component::{is_override_key, MAX_OVERRIDE_KEY};
 use cboard_core::repo_path;
 use cboard_core::scene::{
     check_block_level, check_mark_value, check_notebook_meta, check_page_meta, parse_links,
@@ -288,6 +291,8 @@ pub fn apply_ops_projected(
         _doc: doc,
     };
     let mut created = Vec::new();
+    // Nodes whose place or component this batch set, for the loop check.
+    let mut placed = Vec::new();
     for op in ops {
         match op {
             SceneOp::Create {
@@ -317,7 +322,12 @@ pub fn apply_ops_projected(
                         return Err(SceneError::DuplicateClientId(c.clone()));
                     }
                 }
-                let id = create_node(&cx.tree, *kind, parent, *index, meta, text.as_deref())?;
+                let mut meta = meta.clone();
+                for (key, value) in &mut meta {
+                    *value = components::prepare(&cx, *kind, key, value)?;
+                }
+                let id = create_node(&cx.tree, *kind, parent, *index, &meta, text.as_deref())?;
+                placed.push(id);
                 if let Some(c) = client_id {
                     cx.refs.insert(c.clone(), id);
                 }
@@ -355,19 +365,27 @@ pub fn apply_ops_projected(
                     }
                     None => cx.tree.mov(id, parent_id).map_err(|_| invalid())?,
                 }
+                placed.push(id);
             }
             SceneOp::Delete { node } => {
                 let id = cx.resolve(node)?;
                 if kind_of(&cx.tree, id) == Some(SceneNodeKind::RepoDoc) {
                     return Err(SceneError::ServerManaged(node.clone()));
                 }
-                cx.tree.delete(id).map_err(storage)?;
+                if components::keep_mains(&cx, id)? {
+                    cx.tree.delete(id).map_err(storage)?;
+                }
             }
             SceneOp::SetMeta { node, key, value } => {
                 if PROTECTED_META.contains(&key.as_str()) {
                     return Err(SceneError::ProtectedKey(key.clone()));
                 }
-                if key.is_empty() || key.len() > 64 {
+                let max = if is_override_key(key) {
+                    MAX_OVERRIDE_KEY
+                } else {
+                    64
+                };
+                if key.is_empty() || key.len() > max {
                     return Err(SceneError::InvalidMeta {
                         key: key.clone(),
                         reason: "keys are 1 to 64 bytes".into(),
@@ -391,6 +409,10 @@ pub fn apply_ops_projected(
                     || (kind == SceneNodeKind::NotebookDoc && key == "format" && !value.is_null())
                 {
                     check_meta(kind, &probe)?;
+                }
+                let value = &components::prepare(&cx, kind, key, value)?;
+                if key == "component" {
+                    placed.push(id);
                 }
                 let meta = cx.tree.get_meta(id).map_err(storage)?;
                 if value.is_null() {
@@ -435,6 +457,7 @@ pub fn apply_ops_projected(
             }
         }
     }
+    components::refuse_loops(&cx, &placed)?;
     let projected = sync_backlinks(doc)?;
     doc.commit();
     Ok((created, projected))

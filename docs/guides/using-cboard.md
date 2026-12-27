@@ -135,6 +135,23 @@ marks show the equal gaps. Hold `Alt` to place it freely.
 colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
 the cells are too small to read, it is neither drawn nor snapped to.
 
+**Components.** Select layers and press `Ctrl+Alt+K`, or choose **Create component** from a row of the
+layer list or from the inspector, to make them a main component. A component can sit on the page or in
+a frame, not in a group or in another component. Open **Components** at the foot of the left rail to
+place a copy: click a name to put one in view, or drag it onto the canvas. The same list holds a UI kit
+(buttons, fields, cards, navigation, dialogs and more). Type in the box above it to search.
+
+Changing the main component changes every copy. A copy can be moved and resized; resizing scales its
+contents as resizing a group does, and **Reset size** takes it back. Double-click a copy to select a
+layer inside it, where you can change its text, its colours and whether it is hidden. These changes
+belong to that copy only, and **Reset overrides** removes them. **Go to main** shows the main component;
+a UI kit component is first put on the open page. **Detach** turns a copy into ordinary layers.
+
+A copy can hold copies of other components, but no component can contain itself. Deleting a main
+component takes it off the page and its copies keep working; undo brings it back, and so does
+**Go to main** on one of its copies. A copy whose component is gone shows as **Missing component**.
+Older versions of cboard do not draw copies.
+
 ## Export
 
 Export works in a read-only project and includes text you are still typing. If you type a file name

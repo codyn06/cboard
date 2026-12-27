@@ -1,3 +1,5 @@
+mod components;
+pub use components::{ComponentAction, ComponentDrag};
 pub(crate) mod export;
 mod grid;
 mod layer_flags;
@@ -214,6 +216,7 @@ pub enum LeftRailEvent {
         ids: Vec<String>,
         flag: crate::scene::Flag,
     },
+    Component(ComponentAction),
 }
 
 impl EventEmitter<LeftRailEvent> for LeftRailView {}
@@ -250,6 +253,8 @@ pub struct LeftRailView {
     frames_only: bool,
     editable: bool,
     renders: Rc<Cell<usize>>,
+    components_open: bool,
+    component_search: Option<Entity<InputState>>,
 }
 
 impl LeftRailView {
@@ -270,6 +275,8 @@ impl LeftRailView {
             frames_only: false,
             editable: true,
             renders,
+            components_open: false,
+            component_search: None,
         }
     }
 
@@ -483,7 +490,7 @@ impl LeftRailView {
 }
 
 impl Render for LeftRailView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders.set(self.renders.get() + 1);
         let p = palette(self.theme_mode);
         let row_count = self.layer_rows.len();
@@ -761,6 +768,7 @@ impl Render for LeftRailView {
                         .into_any_element()
                     }),
             )
+            .child(self.components_section(p, window, cx))
             .when_some(self.context_menu.clone(), |this, menu| {
                 this.child(self.render_context_menu(p, menu, cx))
             })
@@ -784,6 +792,15 @@ impl LeftRailView {
                 .unwrap_or_default(),
             RailContextTarget::Page(_) => Vec::new(),
         };
+        let component_items = match &menu.target {
+            RailContextTarget::Layer { id, .. } => self.component_items(p, id, cx),
+            RailContextTarget::Page(_) => Vec::new(),
+        };
+        // A layer inside a copy is its main's: it is not renamed or deleted here.
+        let inside_copy = matches!(
+            &menu.target,
+            RailContextTarget::Layer { id, .. } if cboard_core::component::is_virtual(id)
+        );
         let rename_target = menu.target.clone();
         let delete_target = menu.target;
         deferred(
@@ -820,7 +837,7 @@ impl LeftRailView {
                             .gap(px(2.0))
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                            .child(
+                            .children((!inside_copy).then(|| {
                                 div()
                                     .id("rail-ctx-rename")
                                     .test_support()
@@ -855,10 +872,11 @@ impl LeftRailView {
                                             .text_size(px(12.5))
                                             .text_color(p.text)
                                             .child("Rename"),
-                                    ),
-                            )
+                                    )
+                            }))
                             .children(flag_items)
-                            .child(
+                            .children(component_items)
+                            .children((!inside_copy).then(|| {
                                 div()
                                     .id("rail-ctx-delete")
                                     .test_support()
@@ -890,8 +908,8 @@ impl LeftRailView {
                                             .text_size(px(12.5))
                                             .text_color(p.danger)
                                             .child("Delete"),
-                                    ),
-                            ),
+                                    )
+                            })),
                     ),
                 ),
         )
@@ -934,6 +952,7 @@ pub enum CanvasViewportEvent {
     UserNavigated,
     /// A format chosen under the Export button: the app saves what is typed, then exports.
     RequestExport(cboard_export::Format),
+    Component(ComponentAction),
 }
 
 impl EventEmitter<CanvasViewportEvent> for CanvasViewportView {}
@@ -2024,6 +2043,7 @@ impl CanvasViewportView {
                 self.active_gaps = res.gaps;
                 self.preview_boxes.clear();
                 self.preview_boxes.insert(id.clone(), res.rect);
+                self.preview_boxes.extend(scene.scaled_copy(id, res.rect));
                 if let Some(origin) = scene.parent_origin(id).filter(|_| scene.is_group(id)) {
                     let inside = scene.scaled_group(id, &to_local(res.rect, origin));
                     self.preview_boxes
@@ -2386,6 +2406,9 @@ impl Render for CanvasViewportView {
                     );
                 }),
             )
+            .on_drop(cx.listener(|this, drag: &ComponentDrag, window, cx| {
+                this.drop_component(&drag.of, window.mouse_position(), cx);
+            }))
             .on_mouse_down(
                 MouseButton::Middle,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -3292,7 +3315,10 @@ pub fn render_layer_row(
         } else {
             div().w(px(16.0)).h(px(16.0)).flex_none().into_any_element()
         })
-        .child(shape_icon(layer.shape, icon_color))
+        .child(
+            components::mark(layer, palette.accent)
+                .unwrap_or_else(|| shape_icon(layer.shape, icon_color)),
+        )
         .child(
             div()
                 .flex_1()
@@ -3836,6 +3862,42 @@ fn paint_layer(
                 cx,
             );
         });
+    }
+
+    if let Some(words) = components::broken(layer) {
+        let mut quad = fill(node_bounds, palette.surface_2).corner_radii(px(4.0));
+        quad.border_widths = px(1.0).into();
+        quad.border_color = palette.border_strong;
+        window.paint_quad(quad);
+        let key = ShapedLineKey {
+            scene_gen,
+            layer_idx,
+            line_idx: u16::MAX - 1,
+            font_half_px: 24,
+            color_rgba: hsla_to_rgba_u32(palette.text_2),
+        };
+        let shaped = text_cache.get_or_shape(key, shape_calls, || {
+            let run = TextRun {
+                len: words.len(),
+                font: font(font_family.clone()),
+                color: palette.text_2,
+                background_color: None,
+                underline: None,
+                strikethrough: None,
+            };
+            window
+                .text_system()
+                .shape_line(words.into(), px(12.0), &[run], None)
+        });
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: node_bounds,
+            }),
+            |window| {
+                let at = point(px(sx + 8.0), px(sy + 8.0));
+                let _ = shaped.paint(at, px(15.0), TextAlign::Left, None, window, cx);
+            },
+        );
     }
 
     if !skip_text && layer.shape == Shape::Text && !layer.node.text.is_empty() {

@@ -3,6 +3,7 @@
 use super::{DesignScene, Layer};
 use cboard_canvas::flags::{is_set, HIDDEN, LOCKED};
 use cboard_canvas::Point;
+use cboard_core::component::is_virtual;
 use cboard_core::scene::SceneOp;
 use serde_json::Value;
 
@@ -24,7 +25,7 @@ impl Flag {
 impl DesignScene {
     /// Whether the canvas may select and change `id`: it is here, not hidden and not locked.
     pub fn is_pickable(&self, id: &str) -> bool {
-        self.get(id).is_some_and(|l| !l.hidden && !l.locked)
+        !is_virtual(id) && self.get(id).is_some_and(|l| !l.hidden && !l.locked)
     }
 
     /// The selected layers that dragging, nudging and the Delete key act on.
@@ -38,7 +39,7 @@ impl DesignScene {
     /// The selected layers that may be regrouped: hidden ones stay included.
     pub fn unlocked(&self, ids: &[String]) -> Vec<String> {
         ids.iter()
-            .filter(|id| self.get(id).is_some_and(|l| !l.locked))
+            .filter(|id| !is_virtual(id) && self.get(id).is_some_and(|l| !l.locked))
             .cloned()
             .collect()
     }
@@ -63,7 +64,12 @@ impl DesignScene {
             .map(|l| SceneOp::SetMeta {
                 node: l.node.id.clone(),
                 key: key.to_owned(),
-                value: if on { Value::Bool(true) } else { Value::Null },
+                // Inside a copy, "off" overrides a layer its main hides.
+                value: if on || is_virtual(&l.node.id) {
+                    Value::Bool(on)
+                } else {
+                    Value::Null
+                },
             })
             .collect()
     }

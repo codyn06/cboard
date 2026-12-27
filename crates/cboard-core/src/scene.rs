@@ -356,6 +356,8 @@ pub enum SceneError {
     /// A `RepoDoc` node, or its `path`, changed through operations: only the server manages them.
     #[error("{0}: RepoDoc nodes and their path are managed by the server")]
     ServerManaged(String),
+    #[error("a component cannot contain itself")]
+    ComponentLoop,
     #[error("scene storage error: {0}")]
     Storage(String),
 }
@@ -375,6 +377,7 @@ impl SceneError {
             Self::DuplicateClientId(_) => "DUPLICATE_CLIENT_ID",
             Self::ProtectedKey(_) => "PROTECTED_KEY",
             Self::ServerManaged(_) => "SERVER_MANAGED",
+            Self::ComponentLoop => "COMPONENT_LOOP",
             Self::Storage(_) => "INTERNAL",
         }
     }

@@ -2,6 +2,8 @@
 //! projection and writes through `SceneStore::write_ops`. The scene is the human layer, so reads
 //! need membership and writes a writer role on the human surface (the journal rules).
 
+mod components;
+
 use super::uuid_segment;
 use crate::{
     app::{blocking, Call, Reply},
@@ -81,7 +83,8 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
 /// `canvases` lists root canvases that were not imported from legacy whiteboards; `designs`
 /// lists those with meta `surface: "design"` (#286), and `design_pages` the same canvases with
-/// their titles for the Pages list (#315).
+/// their titles for the Pages list (#315). `component_nodes` and `components` are the mains
+/// (#411), see [`components::add`].
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let q = parse_query(call.query.as_deref())?;
@@ -171,10 +174,10 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
                 .iter()
                 .map(|(id, title)| json!({"id": id, "title": title}))
                 .collect();
-            Ok(
-                json!({"nodes": nodes, "truncated": truncated, "canvases": canvases,
-                "designs": designs, "design_pages": design_pages}),
-            )
+            let mut body = json!({"nodes": nodes, "truncated": truncated, "canvases": canvases,
+                "designs": designs, "design_pages": design_pages});
+            components::add(conn, &id, &mut body)?;
+            Ok(body)
         })
     })
     .await?;

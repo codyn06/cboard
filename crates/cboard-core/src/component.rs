@@ -1,0 +1,385 @@
+//! Components (#411). A `ComponentMaster` holds the layers of a main component; a
+//! `ComponentInstance` is a copy with no children of its own. A copy is expanded when it is read
+//! and never written out: its layers are virtual, with ids `<copy>/<node of the main>`.
+
+use crate::scene::{valid_node_id, SceneError, SceneNodeKind};
+use serde_json::{json, Map, Value};
+use std::collections::{HashMap, HashSet};
+
+/// Meta of a copy: the node id of its main.
+pub const COMPONENT: &str = "component";
+/// Meta of a main that was deleted: it left the page but its copies go on working.
+pub const DELETED: &str = "component_deleted";
+/// Meta of a main made from the UI kit: the kit item's key.
+pub const KIT: &str = "kit";
+
+const OVERRIDE_PREFIX: &str = "override:";
+pub const MAX_OVERRIDE_KEY: usize = 512;
+pub const MAX_OVERRIDE_TEXT: usize = 10_000;
+const MAX_OVERRIDE_PAINT: usize = 64;
+/// Components inside components, the outermost copy included.
+pub const MAX_DEPTH: usize = 8;
+/// Virtual layers one read makes at most.
+pub const MAX_COPIED_LAYERS: usize = 20_000;
+/// The size of a copy when neither it nor its main has one.
+pub const DEFAULT_SIZE: (f64, f64) = (160.0, 100.0);
+const MIN_SIZE: f64 = 4.0;
+/// What a copy takes from its main's own meta unless it sets its own.
+const APPEARANCE: [&str; 5] = ["fill", "stroke", "stroke_width", "radius", "opacity"];
+
+/// What a copy may change about one layer of its main. The colour of text is its `Fill`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Prop {
+    Fill,
+    Stroke,
+    Text,
+    Hidden,
+}
+
+impl Prop {
+    pub const ALL: [Prop; 4] = [Prop::Fill, Prop::Stroke, Prop::Text, Prop::Hidden];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fill => "fill",
+            Self::Stroke => "stroke",
+            Self::Text => "text",
+            Self::Hidden => "hidden",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.as_str() == s)
+    }
+}
+
+/// Whether `id` names a layer inside a copy, which no operation may target.
+pub fn is_virtual(id: &str) -> bool {
+    id.contains('/')
+}
+
+/// The copy that the virtual id belongs to and the path below it.
+pub fn split_virtual(id: &str) -> Option<(&str, &str)> {
+    id.split_once('/')
+}
+
+/// The meta key on a copy that overrides `prop` of the layer at `path`.
+pub fn override_key(path: &str, prop: Prop) -> String {
+    format!("{OVERRIDE_PREFIX}{path}:{}", prop.as_str())
+}
+
+pub fn is_override_key(key: &str) -> bool {
+    key.starts_with(OVERRIDE_PREFIX)
+}
+
+pub fn parse_override_key(key: &str) -> Option<(&str, Prop)> {
+    if key.len() > MAX_OVERRIDE_KEY {
+        return None;
+    }
+    let (path, prop) = key.strip_prefix(OVERRIDE_PREFIX)?.rsplit_once(':')?;
+    let segments = path.split('/').count();
+    (segments <= MAX_DEPTH && path.split('/').all(valid_node_id))
+        .then_some(path)
+        .zip(Prop::parse(prop))
+}
+
+/// Refuses an override key or value of the wrong shape or size. `null` removes an override.
+pub fn check_override(key: &str, value: &Value) -> Result<(), SceneError> {
+    let refuse = |reason: &str| {
+        Err(SceneError::InvalidMeta {
+            key: key.chars().take(80).collect(),
+            reason: reason.into(),
+        })
+    };
+    let Some((_, prop)) = parse_override_key(key) else {
+        return refuse("expected override:<node path>:fill, stroke, text or hidden");
+    };
+    let fits = |max: usize| value.as_str().is_some_and(|s| s.len() <= max);
+    match prop {
+        _ if value.is_null() => Ok(()),
+        Prop::Hidden if value.is_boolean() => Ok(()),
+        Prop::Text if fits(MAX_OVERRIDE_TEXT) => Ok(()),
+        Prop::Fill | Prop::Stroke if fits(MAX_OVERRIDE_PAINT) => Ok(()),
+        Prop::Hidden => refuse("expected true or false"),
+        Prop::Text => refuse("expected text of at most 10000 bytes"),
+        Prop::Fill | Prop::Stroke => refuse("expected a colour"),
+    }
+}
+
+/// One stored node, as much of it as expanding needs.
+#[derive(Debug, Clone, Copy)]
+pub struct Source<'a> {
+    pub id: &'a str,
+    pub kind: Option<SceneNodeKind>,
+    pub parent: Option<&'a str>,
+    pub position: i64,
+    pub meta: &'a Value,
+    pub text: &'a str,
+}
+
+/// A layer inside a copy.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Virtual {
+    pub id: String,
+    pub parent: String,
+    pub kind: SceneNodeKind,
+    pub position: i64,
+    /// The main's layer with this copy's overrides and size applied. A copy inside keeps its own
+    /// overrides here too, so that detaching can write it out as it is.
+    pub meta: Value,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyState {
+    Ready,
+    /// The main is not in the scene.
+    Missing,
+    /// The main holds itself, directly or through others, or is nested too deeply.
+    Loop,
+    /// The layer limit was reached.
+    TooLarge,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyInfo {
+    pub main: String,
+    pub state: CopyState,
+    pub title: String,
+    pub deleted: bool,
+    /// What the copy's own box draws and where it is: its meta over its main's appearance, with
+    /// `x`, `y`, `w` and `h` filled in.
+    pub shown: Value,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Expansion {
+    /// Parents before children, siblings bottom to top.
+    pub layers: Vec<Virtual>,
+    /// Every copy met, real and virtual, by its id.
+    pub copies: HashMap<String, CopyInfo>,
+}
+
+fn num(meta: &Value, key: &str) -> Option<f64> {
+    meta.get(key)
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite())
+}
+
+fn size_of(meta: &Value) -> (f64, f64) {
+    let side = |key, or: f64| num(meta, key).filter(|v| *v >= 0.0).unwrap_or(or);
+    (side("w", DEFAULT_SIZE.0), side("h", DEFAULT_SIZE.1))
+}
+
+struct Index<'a> {
+    nodes: HashMap<&'a str, Source<'a>>,
+    children: HashMap<&'a str, Vec<Source<'a>>>,
+}
+
+impl<'a> Index<'a> {
+    fn new(source: &[Source<'a>]) -> Self {
+        let mut nodes = HashMap::with_capacity(source.len());
+        let mut children: HashMap<&str, Vec<Source>> = HashMap::new();
+        for node in source {
+            nodes.insert(node.id, *node);
+            if let Some(parent) = node.parent {
+                children.entry(parent).or_default().push(*node);
+            }
+        }
+        for list in children.values_mut() {
+            list.sort_by_key(|n| n.position);
+        }
+        Self { nodes, children }
+    }
+
+    fn main(&self, id: &str) -> Option<Source<'a>> {
+        self.nodes
+            .get(id)
+            .filter(|n| n.kind == Some(SceneNodeKind::ComponentMaster))
+            .copied()
+    }
+}
+
+struct Expander<'a> {
+    index: Index<'a>,
+    /// Mains being expanded, outermost first.
+    open: Vec<&'a str>,
+    out: Expansion,
+}
+
+impl<'a> Expander<'a> {
+    fn copy(&mut self, id: &str, meta: &Value) {
+        let main_id = meta.get(COMPONENT).and_then(Value::as_str).unwrap_or("");
+        let main = self.index.main(main_id);
+        let own = main.map_or(DEFAULT_SIZE, |m| size_of(m.meta));
+        let size = (
+            num(meta, "w").filter(|v| *v >= 0.0).unwrap_or(own.0),
+            num(meta, "h").filter(|v| *v >= 0.0).unwrap_or(own.1),
+        );
+        let mut shown = Map::new();
+        if let Some(from) = main.and_then(|m| m.meta.as_object()) {
+            for key in APPEARANCE {
+                shown.extend(from.get(key).map(|v| (key.to_owned(), v.clone())));
+            }
+        }
+        shown.extend(meta.as_object().cloned().unwrap_or_default());
+        for (key, or) in [("x", 0.0), ("y", 0.0), ("w", size.0), ("h", size.1)] {
+            if num(meta, key).is_none() {
+                shown.insert(key.to_owned(), json!(or));
+            }
+        }
+        let state = match main {
+            None => CopyState::Missing,
+            Some(m) if self.open.contains(&m.id) || self.open.len() >= MAX_DEPTH => CopyState::Loop,
+            Some(_) => CopyState::Ready,
+        };
+        self.out.copies.insert(
+            id.to_owned(),
+            CopyInfo {
+                main: main_id.to_owned(),
+                state,
+                title: main
+                    .and_then(|m| m.meta.get("title").and_then(Value::as_str))
+                    .unwrap_or_default()
+                    .to_owned(),
+                deleted: main.is_some_and(|m| m.meta.get(DELETED) == Some(&Value::Bool(true))),
+                shown: Value::Object(shown),
+            },
+        );
+        let Some(main) = main.filter(|_| state == CopyState::Ready) else {
+            return;
+        };
+        let ratio = |new: f64, old: f64| if old > 0.0 { new / old } else { 1.0 };
+        let scale = (ratio(size.0, own.0), ratio(size.1, own.1));
+        let overrides: Vec<(&str, Prop, &Value)> = meta
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                parse_override_key(key).map(|(path, prop)| (path, prop, value))
+            })
+            .collect();
+        self.open.push(main.id);
+        self.children(id, main.id, id, scale, &overrides);
+        self.open.pop();
+    }
+
+    /// The layers under node `from` of a main, as children of the virtual layer `parent`.
+    /// `scale` applies to them: a group passes it on, a frame keeps what is in it.
+    fn children(
+        &mut self,
+        copy: &str,
+        from: &str,
+        parent: &str,
+        scale: (f64, f64),
+        overrides: &[(&str, Prop, &Value)],
+    ) {
+        let list = self.index.children.get(from).cloned().unwrap_or_default();
+        for node in list {
+            let Some(kind) = node.kind else { continue };
+            if self.out.layers.len() >= MAX_COPIED_LAYERS {
+                if let Some(info) = self.out.copies.get_mut(copy) {
+                    info.state = CopyState::TooLarge;
+                }
+                return;
+            }
+            let mut meta = node.meta.as_object().cloned().unwrap_or_default();
+            meta.remove("locked");
+            let mut text = node.text.to_owned();
+            if scale != (1.0, 1.0) {
+                let base = (kind == SceneNodeKind::ComponentInstance)
+                    .then(|| meta.get(COMPONENT).and_then(Value::as_str))
+                    .flatten()
+                    .and_then(|id| self.index.main(id))
+                    .map(|m| size_of(m.meta));
+                for (key, by, or) in [
+                    ("x", scale.0, None),
+                    ("y", scale.1, None),
+                    ("w", scale.0, base.map(|b| b.0)),
+                    ("h", scale.1, base.map(|b| b.1)),
+                ] {
+                    if let Some(was) = meta.get(key).and_then(Value::as_f64).or(or) {
+                        let mut next = (was * by).round();
+                        if key == "w" || key == "h" {
+                            next = next.max(was.min(MIN_SIZE));
+                        }
+                        meta.insert(key.to_owned(), json!(next));
+                    }
+                }
+            }
+            for (path, prop, value) in overrides {
+                if *path == node.id {
+                    match prop {
+                        Prop::Text => {
+                            if let Some(s) = value.as_str().filter(|_| kind.has_text()) {
+                                s.clone_into(&mut text);
+                            }
+                        }
+                        _ => {
+                            meta.insert(prop.as_str().to_owned(), (*value).clone());
+                        }
+                    }
+                } else if kind == SceneNodeKind::ComponentInstance {
+                    if let Some(rest) = path.strip_prefix(node.id).and_then(|r| r.strip_prefix('/'))
+                    {
+                        meta.insert(override_key(rest, *prop), (*value).clone());
+                    }
+                }
+            }
+            let id = format!("{copy}/{}", node.id);
+            let meta = Value::Object(meta);
+            self.out.layers.push(Virtual {
+                id: id.clone(),
+                parent: parent.to_owned(),
+                kind,
+                position: node.position,
+                meta: meta.clone(),
+                text,
+            });
+            if kind == SceneNodeKind::ComponentInstance {
+                self.copy(&id, &meta);
+            } else {
+                let inner = if kind == SceneNodeKind::Group {
+                    scale
+                } else {
+                    (1.0, 1.0)
+                };
+                self.children(copy, node.id, &id, inner, overrides);
+            }
+        }
+    }
+}
+
+/// Expands the copies `copies` among `nodes`, which also hold the mains and their layers.
+pub fn expand(nodes: &[Source<'_>], copies: &[&str]) -> Expansion {
+    let mut expander = Expander {
+        index: Index::new(nodes),
+        open: Vec::new(),
+        out: Expansion::default(),
+    };
+    for id in copies {
+        if let Some(node) = expander.index.nodes.get(id).copied() {
+            expander.copy(node.id, node.meta);
+        }
+    }
+    expander.out
+}
+
+/// Whether main `from` is, or holds a copy that leads to, main `to`. `uses` lists the mains
+/// that the copies inside a main point at.
+pub fn reaches(from: &str, to: &str, mut uses: impl FnMut(&str) -> Vec<String>) -> bool {
+    let mut seen = HashSet::new();
+    let mut stack = vec![from.to_owned()];
+    while let Some(main) = stack.pop() {
+        if main == to {
+            return true;
+        }
+        if seen.insert(main.clone()) {
+            stack.extend(uses(&main));
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests;

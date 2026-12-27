@@ -3,6 +3,7 @@
 
 pub mod agent_element;
 pub mod board;
+pub mod component;
 pub mod error;
 pub mod frac_index;
 pub mod graph;
@@ -17,4 +18,5 @@ pub mod scene;
 pub mod seams;
 pub mod text;
 pub mod time;
+pub mod ui_kit;
 pub mod undo;

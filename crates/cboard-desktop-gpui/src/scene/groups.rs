@@ -68,9 +68,25 @@ impl DesignScene {
             .is_some_and(|l| l.kind == Some(SceneNodeKind::Group))
     }
 
-    /// Whether `id` sits on something that paints a background, which a group does not.
+    /// Whether `id` sits on something that paints a background, which a group, a main component
+    /// and a copy do not.
     pub fn on_a_surface(&self, id: &str) -> bool {
-        self.ancestors(id).iter().any(|a| !self.is_group(a))
+        self.ancestors(id).iter().any(|a| {
+            !self.is_composite(a)
+                && self
+                    .get(a)
+                    .is_none_or(|l| l.kind != Some(SceneNodeKind::ComponentMaster))
+        })
+    }
+
+    /// A group or a copy: a press takes it whole, and a second one goes inside.
+    pub fn is_composite(&self, id: &str) -> bool {
+        self.get(id).is_some_and(|l| {
+            matches!(
+                l.kind,
+                Some(SceneNodeKind::Group | SceneNodeKind::ComponentInstance)
+            )
+        })
     }
 
     fn child_layers(&self, id: &str) -> impl Iterator<Item = &Layer> {
@@ -372,18 +388,18 @@ impl DesignScene {
         self.ancestors(hit)
             .into_iter()
             .rev()
-            .find(|a| self.is_group(a) && !entered.contains(a))
+            .find(|a| self.is_composite(a) && !entered.contains(a))
             .unwrap_or_else(|| hit.to_owned())
     }
 
     /// One level inside group `target` on the way to `hit`.
     pub fn enter_group(&self, target: &str, hit: &str) -> Option<String> {
-        if target == hit || !self.is_group(target) {
+        if target == hit || !self.is_composite(target) {
             return None;
         }
         let up = self.ancestors(hit);
         let at = up.iter().position(|a| a == target)?;
-        let inside = up[..at].iter().rev().find(|a| self.is_group(a));
+        let inside = up[..at].iter().rev().find(|a| self.is_composite(a));
         Some(inside.map_or_else(|| hit.to_owned(), Clone::clone))
     }
 

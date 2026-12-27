@@ -53,6 +53,7 @@ use crate::{
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
 use cboard_core::{
+    component::is_virtual,
     scene::{SceneOp, MAX_OPS_PER_CALL},
     undo::{CreatedNode, Pending, Replay, UndoHistory},
 };
@@ -117,6 +118,7 @@ actions!(
         CanvasDuplicate,
         CanvasGroup,
         CanvasUngroup,
+        CanvasCreateComponent,
         CanvasToggleHidden,
         CanvasToggleLocked,
         Quit
@@ -124,6 +126,7 @@ actions!(
 );
 
 mod canvas_features;
+mod components;
 
 /// How far each paste or duplicate lands from what it was copied from.
 const PASTE_OFFSET: f64 = 16.0;
@@ -275,6 +278,8 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-g", CanvasGroup, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-alt-k", CanvasCreateComponent, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-alt-k", CanvasCreateComponent, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
@@ -539,6 +544,8 @@ pub struct CboardApp {
     in_flight_regroups: bool,
     next_write_id: u64,
     pending_ws_refetch: bool,
+    /// A main component to select once the page it is on has loaded.
+    pending_main: Option<String>,
     next_client_seq: u64,
     canvas_clipboard: Option<CanvasClipboard>,
     conn: ConnState,
@@ -828,6 +835,13 @@ impl CboardApp {
             InspectorEvent::ClearColor { node_id, target } => {
                 this.clear_layer_color(node_id, *target, cx);
             }
+            InspectorEvent::ToggleHidden { node_id } => {
+                let ids = [node_id.clone()];
+                this.toggle_layer_flag(&ids, crate::scene::Flag::Hidden, cx);
+            }
+            InspectorEvent::Component(action) => {
+                this.run_component_action(action.clone(), cx);
+            }
             InspectorEvent::ToggleGrid { node_id } => {
                 this.toggle_frame_grid(node_id, cx);
             }
@@ -916,6 +930,7 @@ impl CboardApp {
             in_flight_regroups: false,
             next_write_id: 0,
             pending_ws_refetch: false,
+            pending_main: None,
             next_client_seq: 0,
             canvas_clipboard: None,
             conn: if connect_live {
@@ -2252,7 +2267,13 @@ impl CboardApp {
             self.left_rail.update(cx, |rail, cx| {
                 rail.set_pages(resp.design_pages, active_page, cx);
             });
-            self.apply_scene_arc(scene_arc, pending_fit, cx);
+            self.apply_scene_arc(Arc::clone(&scene_arc), pending_fit, cx);
+            if let Some(main) = self.pending_main.take() {
+                if scene_arc.get(&main).is_some() {
+                    self.select_layers(vec![main.clone()], true, cx);
+                    self.zoom_to_layer_from_rail(&main, cx);
+                }
+            }
         } else {
             self.scene = None;
             self.confirmed_scene = None;
@@ -3495,9 +3516,14 @@ impl CboardApp {
         let going = scene.pickable(&self.selected_layers);
         let ops = scene.delete_selection_ops(&going);
         if ops.is_empty() {
+            let inside_copy = self.selected_layers.iter().all(|id| is_virtual(id));
             self.toast(
                 ToastKind::Warn,
-                "Hidden and locked layers are not deleted here. Use the layer list.",
+                if inside_copy {
+                    "Layers inside a copy are not deleted. Hide them or detach the copy."
+                } else {
+                    "Hidden and locked layers are not deleted here. Use the layer list."
+                },
                 cx,
             );
             return;
@@ -3708,7 +3734,10 @@ impl CboardApp {
         if self.is_regroup_pending() && ops.iter().any(places_layers) {
             return;
         }
-        let ops = scene.tidy_groups(ops);
+        let ops = scene.tidy_groups(scene.component_ops(ops));
+        if ops.is_empty() {
+            return;
+        }
         if ops.len() > MAX_OPS_PER_CALL {
             self.toast(
                 ToastKind::Warn,
@@ -3993,6 +4022,8 @@ impl CboardApp {
         }
 
         if same_context {
+            // A kit item's main is made by the server; read it in place of the stand-in.
+            self.pending_ws_refetch |= components::places_kit_item(ops);
             if !optimistically_applied {
                 self.rebuild_optimistic_scene(cx);
             }
@@ -4004,6 +4035,7 @@ impl CboardApp {
                     .update(cx, |vp, cx| vp.request_inline_text_edit(tid, cx));
             }
             self.sync_undo_redo_ui(cx);
+            self.maybe_flush_ws_refetch(cx);
         }
     }
 
@@ -4101,6 +4133,7 @@ impl CboardApp {
             || self.workspace_editing
             || self.viewport.read(cx).is_editing_text()
             || self.inspector.read(cx).is_any_input_focused(window, cx)
+            || self.left_rail.read(cx).is_search_focused(window, cx)
             || (self.color_picker_target.is_some()
                 && self.color_picker.read(cx).is_hex_focused(window, cx))
             || self.search_input.focus_handle(cx).is_focused(window)
@@ -4945,6 +4978,7 @@ impl CboardApp {
             }
             LeftRailEvent::DeleteLayer(id) => self.delete_layer_by_id(id, cx),
             LeftRailEvent::ToggleFlag { ids, flag } => self.toggle_layer_flag(&ids, flag, cx),
+            LeftRailEvent::Component(action) => self.run_component_action(action, cx),
         }
     }
 
@@ -4995,6 +5029,10 @@ impl CboardApp {
             }
             CanvasViewportEvent::EyedropperPick(hex) => {
                 self.apply_eyedropper_pick(&hex, cx);
+            }
+            CanvasViewportEvent::Component(action) => {
+                self.run_component_action(action, cx);
+                self.maybe_flush_ws_refetch(cx);
             }
         }
     }
@@ -5734,6 +5772,13 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &CanvasUngroup, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.canvas_ungroup(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasCreateComponent, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.create_component(cx);
                 } else {
                     cx.propagate();
                 }
