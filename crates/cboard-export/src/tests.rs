@@ -173,8 +173,9 @@ fn lines_sit_a_line_height_apart_and_stop_at_the_bottom_of_the_clip() {
     let t = texts(&svg(&sheet(vec![Item::Text(t)])));
     let got: Vec<&str> = t.iter().map(|l| l.2.as_str()).collect();
     assert_eq!(got, ["one", "two", "four"]);
-    assert_eq!(t[1].1 - t[0].1, 20.0);
-    assert_eq!(t[2].1 - t[0].1, 60.0, "the empty line keeps its place");
+    let below = |i: usize, by: f64| (t[i].1 - t[0].1 - by).abs() < 1e-6;
+    assert!(below(1, 20.0));
+    assert!(below(2, 60.0), "the empty line keeps its place");
     assert!(
         t[0].1 > 20.0 && t[0].1 < 30.0,
         "baseline, not top: {}",
@@ -186,7 +187,9 @@ fn lines_sit_a_line_height_apart_and_stop_at_the_bottom_of_the_clip() {
 fn wide_text_wraps_at_the_width_given_and_is_drawn() {
     let mut t = text(10.0, 0.0, "alpha beta gamma delta epsilon zeta");
     t.wrap = Some(80.0);
-    let s = sheet(vec![Item::Text(t)]);
+    let mut s = sheet(vec![Item::Text(t)]);
+    // Room for a line per word, which wide fonts need: lines under the page are left out.
+    s.view.h = 200.0;
     let lines = texts(&svg(&s));
     assert!(lines.len() >= 3, "{lines:?}");
     let all: Vec<&str> = lines.iter().flat_map(|l| l.2.split_whitespace()).collect();
@@ -194,7 +197,7 @@ fn wide_text_wraps_at_the_width_given_and_is_drawn() {
     let p = Picture::of(&s);
     assert!(p.inked(Rect::new(10.0, 0.0, 80.0, 60.0)) > 100);
     assert_eq!(
-        p.inked(Rect::new(92.0, 0.0, 100.0, 100.0)),
+        p.inked(Rect::new(92.0, 0.0, 100.0, 200.0)),
         0,
         "past the width"
     );

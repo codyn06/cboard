@@ -508,7 +508,7 @@ impl Docx {
                 let child = |n: roxmltree::Node<'_, '_>, name: &str| {
                     n.children()
                         .find(|c| c.has_tag_name_local(name))
-                        .map(&props)
+                        .map(props)
                         .unwrap_or_default()
                 };
                 let runs = p
