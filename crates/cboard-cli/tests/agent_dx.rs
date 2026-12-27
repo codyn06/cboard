@@ -893,3 +893,37 @@ fn setup_dry_run_through_the_binary_writes_nothing() {
     assert!(!home.path().join(".claude.json").exists());
     assert!(!home.path().join(".claude/settings.json").exists());
 }
+
+#[test]
+fn setup_points_claude_desktop_at_the_running_binary() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path().join(if cfg!(windows) {
+        "AppData/Roaming/Claude"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/Claude"
+    } else {
+        ".config/Claude"
+    });
+    std::fs::create_dir_all(&dir).unwrap();
+    let setup = || {
+        let out = command(home.path())
+            .args(["setup", "--home"])
+            .arg(home.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let first = setup();
+    let text = std::fs::read_to_string(dir.join("claude_desktop_config.json")).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let written = std::path::Path::new(config["mcpServers"]["cboard"]["command"].as_str().unwrap());
+    assert!(written.is_absolute(), "{written:?}");
+    assert_eq!(
+        std::fs::canonicalize(written).unwrap(),
+        std::fs::canonicalize(env!("CARGO_BIN_EXE_cboard")).unwrap()
+    );
+    assert!(first.contains("restart Claude Desktop"), "{first}");
+    let second = setup();
+    assert!(!second.contains("restart Claude Desktop"), "{second}");
+}

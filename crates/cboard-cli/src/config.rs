@@ -26,7 +26,8 @@ pub const USAGE: &str = "usage:
                         Claude Code, Antigravity and Codex, plus SessionStart brief hook for
                         Claude Code and Antigravity only (Codex hooks are untouched; Codex
                         startup orientation relies on ~/.codex/AGENTS.md calling whoami /
-                        query_graph when .cboard.json is present)
+                        query_graph when .cboard.json is present). Claude Desktop gets the MCP
+                        server only and uses the project open in the cboard app
   cboard mcp [--data-dir PATH]
                         stdio MCP server for the repository's project (proxies to the running
                         server; a local project falls back to the database when none runs;

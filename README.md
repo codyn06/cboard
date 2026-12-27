@@ -52,7 +52,7 @@ The pictures show a made-up project about a hiking app.
 The installers do not include the `cboard` command. Download the archive for your system from the same page and put `cboard` on your `PATH`. Then:
 
 ```sh
-cboard setup   # once per computer: connects Claude Code, Antigravity and Codex (--dry-run previews it)
+cboard setup   # once per computer: connects Claude Code, Claude Desktop, Antigravity and Codex (--dry-run previews it)
 cboard init    # in each repository: links it to a project
 cboard sync    # adds the repository's code to the graph
 ```
@@ -71,6 +71,8 @@ cboard sync    # adds the repository's code to the graph
 ```
 
 `cboard mcp` serves the repository's project. It forwards to the running app, so open views update. If nothing is running, it reads a local project straight from the database.
+
+Claude Desktop has no repository folder, so it uses the project open in the cboard app: keep the app running with a project open. Restart Claude Desktop after `setup`.
 
 ### Without the app
 
