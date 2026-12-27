@@ -26,6 +26,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Title similarity runs in tight loops: unoptimized, it made the graph storage tests four times slower.
+[profile.dev.package.cboard-core]
+opt-level = 2
+
 [workspace.dependencies]
 cboard-core = { path = "crates/cboard-core" }
 cboard-canvas = { path = "crates/cboard-canvas" }
