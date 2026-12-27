@@ -339,7 +339,10 @@ From then on the app replaces an older copy each time it starts, so **Restart to
 needs no administrator approval. Agent sessions that are running keep the old version until they restart.
 
 cboard never replaces a newer copy, a link, or one in a protected folder. If you delete the copy, it does
-not come back by itself. Other copies are listed, and left alone.
+not come back by itself. Other copies are listed, and left alone. A copy you built yourself is replaced too
+once it is older, by the one from the release.
+
+Uninstalling the app leaves the command there. Delete it yourself if you do not want it.
 
 ## Moving from v0.3.0
 
