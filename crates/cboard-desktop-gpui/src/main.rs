@@ -2,6 +2,7 @@
 
 use cboard_desktop_gpui::{
     assets::AppAssets,
+    cli_tool,
     instance::{claim, Claim, Instance, SHOW_WAIT},
     lifecycle,
     model::Surface,
@@ -109,6 +110,11 @@ fn parse_cli_args() -> CliArgs {
 }
 
 fn main() {
+    // Not in the words of the `cboard` command, which is looked for by its answer.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("cboard-desktop {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
     let cli = parse_cli_args();
     let custom_data_dir = cli.data_dir.is_some()
         || std::env::var_os("CBOARD_DATA_DIR").is_some_and(|v| !v.is_empty());
@@ -171,6 +177,9 @@ fn main() {
         update_url: (!bench).then(|| RELEASE_URL.to_owned()),
         self_update: (!bench && embedded_server)
             .then(|| SelfUpdate::detect(&data_dir))
+            .flatten(),
+        cli_tool: (!bench && embedded_server)
+            .then(cli_tool::Places::detect)
             .flatten(),
     };
 

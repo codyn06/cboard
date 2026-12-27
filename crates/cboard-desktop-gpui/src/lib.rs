@@ -1,6 +1,7 @@
 pub mod api;
 pub mod assets;
 pub mod canvas_view;
+pub mod cli_tool;
 pub mod color_picker;
 pub mod context_menu;
 pub mod doc_editor;

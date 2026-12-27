@@ -10,7 +10,7 @@
   "homepage": "https://github.com/codyn06/cboard",
   "description": "Local-first project graph and canvas",
   "category": "Productivity",
-  "binaries": [{ "path": "cboard", "main": true }],
+  "binaries": [{ "path": "cboard", "main": true }, { "path": "cboard-cli" }],
   "icons": ["32x32.png", "128x128.png", "128x128@2x.png", "icon.icns", "icon.ico"],
   "windows": { "digestAlgorithm": "sha256" },
   "deb": { "depends": [@DEPENDS@] },

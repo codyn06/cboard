@@ -2,7 +2,7 @@ use crate::{model::SidebarState, notebooks_model::InkPresets};
 use cboard_graph_layout::GraphFilters;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const GPUI_PREFS_FILE: &str = "gpui-prefs.json";
 
@@ -131,6 +131,9 @@ pub struct AppPrefs {
     /// On a touch screen, one finger draws instead of moving the page: for people without a pen.
     #[serde(default)]
     pub draw_with_finger: bool,
+    /// The `cboard` command the user asked the app to keep up to date.
+    #[serde(default, deserialize_with = "deserialize_optional_path")]
+    pub cli_tool: Option<PathBuf>,
 }
 
 fn default_true() -> bool {
@@ -170,6 +173,16 @@ where
     })
 }
 
+fn deserialize_optional_path<'de, D>(deserializer: D) -> Result<Option<PathBuf>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let path = Value::deserialize(deserializer)?
+        .as_str()
+        .map(PathBuf::from);
+    Ok(path.filter(|p| p.is_absolute()))
+}
+
 impl Default for AppPrefs {
     fn default() -> Self {
         let s = SidebarState::default();
@@ -189,6 +202,7 @@ impl Default for AppPrefs {
             graph_display: GraphDisplay::default(),
             check_for_updates: true,
             draw_with_finger: false,
+            cli_tool: None,
         }
     }
 }
@@ -321,6 +335,7 @@ mod tests {
             graph_display: GraphDisplay::default(),
             check_for_updates: true,
             draw_with_finger: false,
+            cli_tool: None,
         };
         save_prefs(&path, &prefs).unwrap();
         let loaded = load_prefs(&path);
@@ -726,6 +741,28 @@ mod tests {
             let p = load_with(text);
             others_kept(&p, text);
             assert!(p.check_for_updates, "{text}");
+        }
+    }
+    #[test]
+    fn the_kept_command_round_trips_and_a_bad_value_keeps_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        let on = AppPrefs {
+            cli_tool: Some(dir.path().join("cboard")),
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &on).unwrap();
+        assert_eq!(load_prefs(&path), on);
+        for text in [
+            "",
+            r#""cli_tool": null"#,
+            r#""cli_tool": true"#,
+            r#""cli_tool": """#,
+            r#""cli_tool": "cboard""#,
+        ] {
+            let p = load_with(text);
+            others_kept(&p, text);
+            assert_eq!(p.cli_tool, None, "{text}");
         }
     }
 }

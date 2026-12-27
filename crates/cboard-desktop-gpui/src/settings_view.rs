@@ -1,4 +1,5 @@
 use crate::{
+    cli_tool::keeper as cli_tool,
     model::SettingsSection,
     prefs::ThemePreference,
     shell_view::CboardApp,
@@ -47,6 +48,8 @@ pub struct SettingsViewProps<'a> {
     pub update_line: String,
     pub update_checking: bool,
     pub check_for_updates: bool,
+    /// The `cboard` command; None when the app came without it.
+    pub cli_tool: Option<cli_tool::View>,
     pub draw_with_finger: bool,
     pub scroll_handle: &'a ScrollHandle,
 }
@@ -373,7 +376,10 @@ fn render_general_card(
         .when(crate::touch_input::REPORTED, |this| {
             this.child(render_finger_row(p, props, cx))
         })
-        .child(render_auto_update_row(p, props, cx));
+        .child(render_auto_update_row(p, props, cx))
+        .when_some(props.cli_tool.as_ref(), |this, tool| {
+            this.child(render_cli_tool_row(p, tool, cx))
+        });
 
     section_card(
         p,
@@ -690,6 +696,38 @@ fn render_auto_update_row(
                     .on_change(cx.listener(|this, on: &bool, _, cx| {
                         this.set_check_for_updates(*on, cx);
                     })),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_cli_tool_row(
+    p: Palette,
+    tool: &cli_tool::View,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let title = "Keep the cboard command up to date";
+    let status = div()
+        .id("settings-cli-status")
+        .test_support()
+        .aria_label(tool.lines.join(" "))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .children(tool.lines.iter().cloned());
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(p, title, status))
+        .child(
+            div().flex_none().child(
+                Switch::new("settings-cli-switch")
+                    .accessibility_label(title)
+                    .checked(tool.on)
+                    .disabled(tool.disabled)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| this.set_cli_tool(*on, cx))),
             ),
         )
         .into_any_element()

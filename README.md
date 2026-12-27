@@ -49,7 +49,7 @@ The pictures show a made-up project about a hiking app.
 
 ### Command-line tool
 
-The installers do not include the `cboard` command. Download the archive for your system from the same page and put `cboard` on your `PATH`. Then:
+In the app, turn on **Settings > General > Keep the cboard command up to date**. That installs the `cboard` command, and updates it with the app. Without the app, download the archive for your system from the same page and put `cboard` on your `PATH`. Then:
 
 ```sh
 cboard setup   # once per computer: connects Claude Code, Claude Desktop, Antigravity and Codex (--dry-run previews it)

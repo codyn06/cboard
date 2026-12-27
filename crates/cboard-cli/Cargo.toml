@@ -13,10 +13,6 @@ pdf = ["cboard-server/pdf"]
 name = "cboard"
 path = "src/main.rs"
 
-[[bin]]
-name = "cboard-context"
-path = "src/context_main.rs"
-
 [dependencies]
 cboard-core.workspace = true
 cboard-storage = { path = "../cboard-storage" }

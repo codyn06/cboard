@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the desktop app and its installers. The app inside is called `cboard`. Nothing is installed
-# or signed.
+# Builds the desktop app and its installers. The app inside is called `cboard`, and the `cboard`
+# command next to it `cboard-cli`. Nothing is installed or signed.
 #
 #   scripts/package-desktop.sh <target-triple> <formats> [out-dir]
 #
@@ -33,16 +33,24 @@ fi
 
 # A clean Windows has no Visual C++ runtime, so it goes into the exe.
 export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static"
-cargo build --release -p cboard-desktop-gpui --target "$target" --target-dir "$root/target"
+# One build each: together, the command would get the app's features.
+for package in cboard-desktop-gpui cboard-cli; do
+  cargo build --release -p "$package" --target "$target" --target-dir "$root/target"
+done
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 exe=""
 case "$target" in *windows*) exe=".exe" ;; esac
 cp "$root/target/$target/release/cboard-desktop-gpui$exe" "$stage/cboard$exe"
-if [ -n "$exe" ] && grep -qai 'vcruntime140.*\.dll' "$stage/cboard.exe"; then
-  echo "error: cboard.exe needs the Visual C++ runtime, which a clean Windows does not have" >&2
-  exit 1
+cp "$root/target/$target/release/cboard$exe" "$stage/cboard-cli$exe"
+if [ -n "$exe" ]; then
+  for program in cboard cboard-cli; do
+    if grep -qai 'vcruntime140.*\.dll' "$stage/$program.exe"; then
+      echo "error: $program.exe needs the Visual C++ runtime, which a clean Windows does not have" >&2
+      exit 1
+    fi
+  done
 fi
 cp crates/cboard-desktop-gpui/packaging/main.wxs crates/cboard-desktop-gpui/packaging/icons/* "$stage/"
 
@@ -53,7 +61,7 @@ case ",$formats," in
     # loaded at run time, so it is not among them.
     mkdir "$stage/debian"
     touch "$stage/debian/control"
-    depends="$(cd "$stage" && dpkg-shlibdeps -O ./cboard | sed -n 's/^shlibs:Depends=//p')"
+    depends="$(cd "$stage" && dpkg-shlibdeps -O ./cboard ./cboard-cli | sed -n 's/^shlibs:Depends=//p')"
     test -n "$depends"
     depends="$depends, libvulkan1"
     ;;
