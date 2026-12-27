@@ -128,6 +128,7 @@ actions!(
 mod canvas_features;
 mod present;
 pub use present::Presented;
+mod styles;
 
 /// How far each paste or duplicate lands from what it was copied from.
 const PASTE_OFFSET: f64 = 16.0;
@@ -843,6 +844,13 @@ impl CboardApp {
             }
             InspectorEvent::SetFrameSize { node_id, w, h } => {
                 this.set_frame_size(node_id, *w, *h, cx);
+            }
+            InspectorEvent::Style {
+                node_id,
+                slot,
+                action,
+            } => {
+                this.commit_style(node_id, *slot, action, cx);
             }
             InspectorEvent::DeleteSelection => {
                 this.delete_selected_layers(cx);
@@ -4509,6 +4517,7 @@ impl CboardApp {
                 canvases: pages.iter().map(|p| p.id.clone()).collect(),
                 designs: pages.iter().map(|p| p.id.clone()).collect(),
                 design_pages: pages,
+                styles: Default::default(),
             };
             self.apply_scene_response(&pid, Some(&id), resp, false, cx);
         }
@@ -4750,6 +4759,7 @@ impl CboardApp {
                         canvases: pages.iter().map(|p| p.id.clone()).collect(),
                         designs: pages.iter().map(|p| p.id.clone()).collect(),
                         design_pages: pages,
+                        styles: Default::default(),
                     };
                     self.modal = None;
                     self.apply_scene_response(&pid, next_page.as_deref(), resp, false, cx);
@@ -6815,6 +6825,7 @@ mod tests {
                         id: "page-1".into(),
                         title: "P1".into(),
                     }],
+                    styles: Default::default(),
                 };
                 a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
                 a.commit_inspector_field("r1", InspectorField::X, "24", cx);
@@ -6878,6 +6889,7 @@ mod tests {
                     id: "page-1".into(),
                     title: "P1".into(),
                 }],
+                styles: Default::default(),
             };
             a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
             a.viewport
@@ -6953,6 +6965,7 @@ mod tests {
                     id: "page-1".into(),
                     title: "P1".into(),
                 }],
+                styles: Default::default(),
             };
             a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
         });
@@ -7440,6 +7453,7 @@ mod tests {
                 canvases: vec!["page-1".into(), "page-2".into()],
                 designs: vec!["page-1".into(), "page-2".into()],
                 design_pages: vec![page("page-1"), page("page-2")],
+                styles: Default::default(),
             };
             a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
             a.viewport

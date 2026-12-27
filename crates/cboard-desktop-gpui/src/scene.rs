@@ -4,6 +4,7 @@ use cboard_canvas::flags::{hidden_ids, locked_ids, HIDDEN, LOCKED};
 use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX_ZOOM, MIN_ZOOM};
 use cboard_core::{
     scene::{SceneNodeKind, SceneOp, PROTECTED_META},
+    style::Styles,
     undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
 };
 #[cfg(test)]
@@ -25,6 +26,8 @@ pub use frames::{preset_frame_ops, DevicePreset, DEVICE_PRESETS};
 pub use groups::GroupRefusal;
 mod links;
 pub use links::{screen_camera, Arrow, History, Link, LINK_TO, MAX_ARROWS};
+mod styles;
+pub use styles::{style_text, StyleAction};
 
 pub const ZOOM_STEP: f64 = 1.25;
 pub const FIT_PAD: f64 = 48.0;
@@ -148,6 +151,9 @@ pub struct SceneResponse {
     pub designs: Vec<String>,
     #[serde(default)]
     pub design_pages: Vec<DesignPage>,
+    /// Named styles of the project by name.
+    #[serde(default)]
+    pub styles: Styles,
 }
 
 const NEW_PAGE_CLIENT_ID: &str = "new-page";
@@ -450,14 +456,24 @@ pub struct DesignScene {
     /// Where the children of each placed layer are measured from.
     origins: HashMap<String, Point>,
     pub index: SceneIndex,
+    styles: Styles,
 }
 
 impl DesignScene {
     pub fn new(resp: &SceneResponse, root: &str) -> Self {
-        Self::from_nodes(root, resp.truncated, &resp.nodes)
+        Self::from_styled_nodes(root, resp.truncated, &resp.nodes, resp.styles.clone())
     }
 
     pub fn from_nodes(root: &str, truncated: bool, source_nodes: &[SceneNode]) -> Self {
+        Self::from_styled_nodes(root, truncated, source_nodes, Styles::new())
+    }
+
+    fn from_styled_nodes(
+        root: &str,
+        truncated: bool,
+        source_nodes: &[SceneNode],
+        styles: Styles,
+    ) -> Self {
         let mut kids: HashMap<&str, Vec<&SceneNode>> = HashMap::new();
         for n in source_nodes {
             if let Some(p) = n.parent.as_deref() {
@@ -498,10 +514,12 @@ impl DesignScene {
                 continue;
             }
             let kind = SceneNodeKind::parse(&n.kind);
-            let shape = shape_of(kind, &n.meta);
-            let style = build_layer_style(n, shape);
+            let mut node = n.clone();
+            styles::show(&mut node.meta, &styles);
+            let shape = shape_of(kind, &node.meta);
+            let style = build_layer_style(&node, shape);
             layers.push(Layer {
-                node: n.clone(),
+                node,
                 kind,
                 shape,
                 depth,
@@ -573,6 +591,7 @@ impl DesignScene {
         }
 
         Self {
+            styles,
             root: root.to_owned(),
             truncated,
             layers,
@@ -1013,6 +1032,7 @@ impl DesignScene {
         let mut nodes: Vec<SceneNode> = self.layers.iter().map(|l| l.node.clone()).collect();
         let mut alias: HashMap<String, String> = HashMap::new();
         let mut created_idx = 0usize;
+        let mut styles = self.styles.clone();
 
         let resolve_ref = |r: &str, alias: &HashMap<String, String>| -> String {
             alias.get(r).cloned().unwrap_or_else(|| r.to_owned())
@@ -1115,10 +1135,14 @@ impl DesignScene {
                     }
                 }
                 SceneOp::Mark { .. } => {}
+                SceneOp::SetStyle { .. }
+                | SceneOp::RenameStyle { .. }
+                | SceneOp::DeleteStyle { .. }
+                | SceneOp::ApplyStyle { .. } => styles::apply_local(op, &mut nodes, &mut styles),
             }
         }
 
-        Self::from_nodes(&self.root, self.truncated, &nodes)
+        Self::from_styled_nodes(&self.root, self.truncated, &nodes, styles)
     }
 }
 
@@ -1183,6 +1207,10 @@ impl SceneSnapshot for DesignScene {
                 })
                 .unwrap_or_default(),
         }
+    }
+
+    fn style(&self, name: &str) -> Option<Value> {
+        self.styles.get(name).cloned()
     }
 
     fn mark_runs(&self, _node: &str, _key: &str) -> Vec<MarkRun> {
@@ -1540,6 +1568,7 @@ mod tests {
                 id: "root".into(),
                 title: "Page 1".into(),
             }],
+            styles: Default::default(),
         };
 
         let scene = DesignScene::new(&resp, "root");
@@ -1654,6 +1683,7 @@ mod tests {
                 id: "page-1".into(),
                 title: "Page 1".into(),
             }],
+            styles: Default::default(),
         };
         let mut scene = DesignScene::new(&empty_resp, "page-1");
         assert!(scene.node("page-1").is_some());
@@ -1780,6 +1810,7 @@ mod tests {
             canvases: vec!["root".into()],
             designs: vec!["root".into()],
             design_pages: vec![],
+            styles: Default::default(),
         };
         let scene = DesignScene::new(&resp, "root");
         assert!(scene.has_children("f1"));
@@ -1901,6 +1932,7 @@ mod tests {
             canvases: vec!["root".into()],
             designs: vec!["root".into()],
             design_pages: vec![],
+            styles: Default::default(),
         };
         let scene = DesignScene::new(&resp, "root");
         let outer = scene.get("outer").unwrap();
@@ -1959,6 +1991,7 @@ mod tests {
             canvases: vec!["root".into()],
             designs: vec!["root".into()],
             design_pages: vec![],
+            styles: Default::default(),
         };
         let scene = DesignScene::new(&resp, "root");
         let untitled = scene.get("text-untitled").unwrap();

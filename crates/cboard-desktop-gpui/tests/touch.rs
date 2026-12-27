@@ -50,6 +50,7 @@ fn open(cx: &mut TestAppContext, prefs_path: Option<std::path::PathBuf>) -> Ui {
         ..ProjectEntry::default()
     };
     let scene = SceneResponse {
+        styles: Default::default(),
         nodes: Vec::new(),
         truncated: false,
         canvases: vec!["page-1".into()],

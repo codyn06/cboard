@@ -38,6 +38,7 @@
 //! anyway is dropped with [`UndoError::TooLarge`] rather than wedging the stack.
 
 use crate::scene::{SceneNodeKind, SceneOp, MAX_OPS_PER_CALL, PROTECTED_META, TEXT_MARKS};
+use crate::style::{link_json, plain_value};
 use serde_json::{Map, Value};
 use std::collections::{HashMap, VecDeque};
 
@@ -51,6 +52,8 @@ pub enum UndoError {
     InvalidRange(String),
     #[error("node {0} has no text")]
     NotText(String),
+    #[error("style not found: {0}")]
+    UnknownStyle(String),
     #[error("create operation without a client id")]
     Malformed,
     #[error("{expected} nodes were created but the reply lists {got}")]
@@ -85,6 +88,10 @@ pub trait SceneSnapshot {
     fn children(&self, parent: Option<&str>) -> Vec<String>;
     /// Sorted, non-overlapping runs of mark `key` on `node`'s text.
     fn mark_runs(&self, node: &str, key: &str) -> Vec<MarkRun>;
+    /// The value of the named style, or `None` when there is none.
+    fn style(&self, _name: &str) -> Option<Value> {
+        None
+    }
 }
 
 /// A node the server reported creating (`Created` in the write reply), in operation order.
@@ -127,6 +134,10 @@ enum Expect {
     /// Each node still holds only the children (and text) this history knows of.
     Contained {
         nodes: Vec<(String, Vec<String>, Option<String>)>,
+    },
+    Style {
+        name: String,
+        value: Option<Value>,
     },
     /// Moving `node` under `parent` would not put it under itself.
     NotUnder {
@@ -348,12 +359,17 @@ fn op_refs(op: &mut SceneOp) -> Vec<&mut String> {
         SceneOp::Delete { node }
         | SceneOp::SetMeta { node, .. }
         | SceneOp::EditText { node, .. }
-        | SceneOp::Mark { node, .. } => vec![node],
+        | SceneOp::Mark { node, .. }
+        | SceneOp::ApplyStyle { node, .. } => vec![node],
+        SceneOp::SetStyle { .. } | SceneOp::RenameStyle { .. } | SceneOp::DeleteStyle { .. } => {
+            Vec::new()
+        }
     }
 }
 
 fn expect_refs(e: &mut Expect) -> Vec<&mut String> {
     match e {
+        Expect::Style { .. } => Vec::new(),
         Expect::Parent { node, parent } => std::iter::once(node).chain(parent.iter_mut()).collect(),
         Expect::ParentAlive(p) => p.iter_mut().collect(),
         Expect::NotUnder { node, parent } => {
@@ -398,6 +414,7 @@ struct Overlay<'a> {
     nodes: HashMap<String, Option<NodeState>>,
     kids: HashMap<Option<String>, Vec<String>>,
     runs: HashMap<(String, String), Vec<MarkRun>>,
+    styles: HashMap<String, Option<Value>>,
 }
 
 impl<'a> Overlay<'a> {
@@ -407,6 +424,7 @@ impl<'a> Overlay<'a> {
             nodes: HashMap::new(),
             kids: HashMap::new(),
             runs: HashMap::new(),
+            styles: HashMap::new(),
         }
     }
 
@@ -425,6 +443,18 @@ impl<'a> Overlay<'a> {
     fn need(&mut self, id: &str) -> Result<&mut NodeState, UndoError> {
         self.get(id)
             .ok_or_else(|| UndoError::UnknownNode(id.to_owned()))
+    }
+
+    fn style(&mut self, name: &str) -> Option<Value> {
+        self.styles
+            .entry(name.to_owned())
+            .or_insert_with(|| self.base.style(name))
+            .clone()
+    }
+
+    fn need_style(&mut self, name: &str) -> Result<Value, UndoError> {
+        self.style(name)
+            .ok_or_else(|| UndoError::UnknownStyle(name.to_owned()))
     }
 
     fn kids(&mut self, parent: &Option<String>) -> &mut Vec<String> {
@@ -608,6 +638,26 @@ impl<'a> Overlay<'a> {
                 out.sort_by_key(|r| r.start);
                 *runs = out;
             }
+            // Linked layers follow a style in the snapshot; the overlay need not.
+            SceneOp::SetStyle { name, value } => {
+                self.styles.insert(name.clone(), Some(value.clone()));
+            }
+            SceneOp::RenameStyle { name, to } => {
+                let value = self.need_style(name)?;
+                self.styles.insert(name.clone(), None);
+                self.styles.insert(to.clone(), Some(value));
+            }
+            SceneOp::DeleteStyle { name } => {
+                self.styles.insert(name.clone(), None);
+            }
+            SceneOp::ApplyStyle { node, slot, name } => {
+                let style = self.need_style(name)?;
+                let plain = plain_value(*slot, &style)
+                    .ok_or_else(|| UndoError::UnknownStyle(name.clone()))?;
+                let meta = &mut self.need(node)?.meta;
+                meta.insert(slot.plain_key().to_owned(), plain);
+                meta.insert(slot.link_key().to_owned(), link_json(name, &style));
+            }
         }
         Ok(())
     }
@@ -660,6 +710,7 @@ impl<'a> Overlay<'a> {
                             .is_none_or(|t| n.text.as_deref() == Some(t.as_str()))
                     }) && kids.iter().all(|k| allowed.contains(k))
                 }),
+                Expect::Style { name, value } => same_opt(&self.style(&name), &value),
                 Expect::NotUnder { node, parent } => {
                     let mut cur = parent;
                     let mut hops = 0;
@@ -836,6 +887,89 @@ impl UndoHistory {
             pair: 0,
         };
         Ok(match op {
+            SceneOp::SetStyle { name, value } => {
+                let old = ov.style(name);
+                let is = |value| Expect::Style {
+                    name: name.clone(),
+                    value,
+                };
+                let inverse = match old.clone() {
+                    Some(value) => SceneOp::SetStyle {
+                        name: name.clone(),
+                        value,
+                    },
+                    None => SceneOp::DeleteStyle { name: name.clone() },
+                };
+                (
+                    item(vec![inverse], vec![is(Some(value.clone()))]),
+                    item(vec![op.clone()], vec![is(old)]),
+                )
+            }
+            SceneOp::RenameStyle { name, to } => {
+                let value = ov.need_style(name)?;
+                let is = |name: &String, value: Option<&Value>| Expect::Style {
+                    name: name.clone(),
+                    value: value.cloned(),
+                };
+                if name == to {
+                    (item(vec![], vec![]), item(vec![], vec![]))
+                } else {
+                    (
+                        item(
+                            vec![SceneOp::RenameStyle {
+                                name: to.clone(),
+                                to: name.clone(),
+                            }],
+                            vec![is(to, Some(&value)), is(name, None)],
+                        ),
+                        item(vec![op.clone()], vec![is(name, Some(&value)), is(to, None)]),
+                    )
+                }
+            }
+            SceneOp::DeleteStyle { name } => {
+                let old = ov.need_style(name)?;
+                let is = |value| Expect::Style {
+                    name: name.clone(),
+                    value,
+                };
+                (
+                    item(
+                        vec![SceneOp::SetStyle {
+                            name: name.clone(),
+                            value: old.clone(),
+                        }],
+                        vec![is(None)],
+                    ),
+                    item(vec![op.clone()], vec![is(Some(old))]),
+                )
+            }
+            SceneOp::ApplyStyle { node, slot, name } => {
+                let style = ov.need_style(name)?;
+                let plain = plain_value(*slot, &style)
+                    .ok_or_else(|| UndoError::UnknownStyle(name.clone()))?;
+                let meta = &ov.need(node)?.meta;
+                let keys = [
+                    (slot.plain_key(), plain),
+                    (slot.link_key(), link_json(name, &style)),
+                ];
+                let (mut back, mut was, mut now) = (Vec::new(), Vec::new(), Vec::new());
+                for (key, new) in keys {
+                    let old = meta.get(key).and_then(norm);
+                    let expect = |value| Expect::Meta {
+                        node: node.clone(),
+                        key: key.to_owned(),
+                        value,
+                    };
+                    back.push(SceneOp::SetMeta {
+                        node: node.clone(),
+                        key: key.to_owned(),
+                        value: old.clone().unwrap_or(Value::Null),
+                    });
+                    now.push(expect(Some(new)));
+                    was.push(expect(old));
+                }
+                (item(back, now), item(vec![op.clone()], was))
+            }
             SceneOp::Create {
                 parent, client_id, ..
             } => {

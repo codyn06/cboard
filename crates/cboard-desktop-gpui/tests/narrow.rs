@@ -20,6 +20,7 @@ struct Ui {
 
 fn scene() -> SceneResponse {
     SceneResponse {
+        styles: Default::default(),
         nodes: vec![SceneNode {
             id: "box".into(),
             kind: "Frame".into(),

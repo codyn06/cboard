@@ -2,13 +2,14 @@
 
 mod frame;
 mod links;
+mod styles;
 
 use crate::{
     canvas_view::shape_icon,
-    scene::{field_value, parse_css_color, DesignScene, Layer, Shape},
+    scene::{field_value, parse_css_color, DesignScene, Layer, Shape, StyleAction},
     theme::{palette, AppThemeMode, Palette},
 };
-use cboard_core::scene::SceneNodeKind;
+use cboard_core::{scene::SceneNodeKind, style::StyleSlot};
 use gpui_kit::{
     assets::IconName as AssetIcon,
     component::{
@@ -98,6 +99,11 @@ pub enum InspectorEvent {
         target: ColorTarget,
     },
     DeleteSelection,
+    Style {
+        node_id: String,
+        slot: StyleSlot,
+        action: StyleAction,
+    },
     ToggleGrid {
         node_id: String,
     },
@@ -124,6 +130,7 @@ pub struct InspectorView {
     active_color_target: Option<ColorTarget>,
     presets_open: bool,
     links_open: bool,
+    style_panel: styles::StylePanel,
 
     x_input: Entity<InputState>,
     y_input: Entity<InputState>,
@@ -160,7 +167,8 @@ impl InspectorView {
         let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         let grid_size_input = cx.new(|cx| InputState::new(window, cx));
 
-        let mut subs = Vec::new();
+        let style_panel = styles::StylePanel::new(window, cx);
+        let mut subs = style_panel.observe(cx);
         for (field, entity) in [
             (InspectorField::X, &x_input),
             (InspectorField::Y, &y_input),
@@ -204,6 +212,7 @@ impl InspectorView {
             active_color_target: None,
             presets_open: false,
             links_open: false,
+            style_panel,
             x_input,
             y_input,
             w_input,
@@ -346,6 +355,7 @@ impl InspectorView {
             self.links_open = false;
             self.dirty_fields.clear();
             self.force_sync_field = None;
+            self.style_panel.close();
         }
         self.pending_input_sync = true;
         cx.notify();
@@ -354,7 +364,9 @@ impl InspectorView {
     pub fn is_any_input_focused(&self, window: &Window, cx: &App) -> bool {
         self.input_entries()
             .into_iter()
-            .any(|(_, input)| input.focus_handle(cx).is_focused(window))
+            .map(|(_, input)| input)
+            .chain(self.style_panel.inputs())
+            .any(|input| input.focus_handle(cx).is_focused(window))
     }
 
     fn sync_inputs_if_needed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -581,6 +593,7 @@ impl InspectorView {
                             fill_swatch,
                             cx,
                         ))
+                        .child(self.style_row(p, layer, StyleSlot::Fill, cx))
                         .child(self.color_row(
                             p,
                             &node_id,
@@ -591,6 +604,7 @@ impl InspectorView {
                             stroke_swatch,
                             cx,
                         ))
+                        .child(self.style_row(p, layer, StyleSlot::Stroke, cx))
                         .child(labeled_input(
                             p,
                             "inspector-stroke-width",
@@ -609,6 +623,7 @@ impl InspectorView {
                         .flex()
                         .flex_col()
                         .gap(px(7.0))
+                        .child(self.style_row(p, layer, StyleSlot::Text, cx))
                         .child(labeled_input(
                             p,
                             "inspector-font-size",
@@ -766,6 +781,7 @@ impl InspectorView {
 impl Render for InspectorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_inputs_if_needed(window, cx);
+        self.sync_style_inputs(window, cx);
         let p = palette(self.theme_mode);
         let sel_count = self.selected_layers.len();
         let single_layer = self

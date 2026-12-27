@@ -8,9 +8,12 @@ use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};
 use crate::app::AppState;
 use cboard_core::policy::{Action, Surface};
-use cboard_core::scene::{SceneError, SceneOp, MAX_OPS_PER_CALL};
+use cboard_core::{
+    scene::{SceneError, SceneOp, MAX_OPS_PER_CALL},
+    style::resolve,
+};
 use cboard_storage::access::{self, Principal};
-use cboard_sync::scene::{design_tokens, node_json};
+use cboard_sync::scene::{design_tokens, node_json, styles_of};
 use cboard_sync::scene_store::Origin;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -205,6 +208,7 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: A
     st.scene
         .read(&id, |d| -> Result<Value, ToolFail> {
             let tokens = design_tokens(d);
+            let styles = styles_of(d);
             let mut out = Vec::new();
             let mut stack = vec![(node.clone(), 0usize)];
             let mut truncated = false;
@@ -213,7 +217,13 @@ pub async fn inspect_ui_frame(st: &Arc<AppState>, p: Principal, id: String, a: A
                     truncated = true;
                     break;
                 }
-                let j = node_json(d, &n)?;
+                let mut j = node_json(d, &n)?;
+                // A layer linked while its style changed elsewhere still holds the old value.
+                if let Some(meta) = j["meta"].as_object_mut() {
+                    for (key, value) in resolve(meta, &styles) {
+                        meta.insert(key.into(), value);
+                    }
+                }
                 let meta = resolve_tokens(&j["meta"], &tokens, &mode);
                 // The app writes `w`/`h`; older writers used `width`/`height`.
                 let geometry = json!({

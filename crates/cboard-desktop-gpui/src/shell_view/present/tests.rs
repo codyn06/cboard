@@ -93,6 +93,7 @@ impl Ui {
             ..ProjectEntry::default()
         }];
         let scene = SceneResponse {
+            styles: Default::default(),
             nodes,
             truncated: false,
             canvases: vec!["page-1".into()],

@@ -1729,7 +1729,11 @@ pub fn apply_local_ordered(
                 let spans = notes::apply_mark(&node_spans(n), start, end, &key, &value);
                 n.richtext = marked_delta(&spans);
             }
-            SceneOp::Move { .. } => {
+            SceneOp::Move { .. }
+            | SceneOp::SetStyle { .. }
+            | SceneOp::RenameStyle { .. }
+            | SceneOp::DeleteStyle { .. }
+            | SceneOp::ApplyStyle { .. } => {
                 return Err("unsupported local op".into());
             }
         }

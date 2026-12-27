@@ -1,6 +1,6 @@
 # cboard product definition
 
-These are the product's requirements, approved by the owner and last amended on 2026-12-26. Where
+These are the product's requirements, approved by the owner and last amended on 2026-12-27. Where
 another document disagrees, this one wins. Each section describes the current product; anything not
 built yet is under a "Not built yet" or "Deferred" heading. Terms are in the
 [glossary](../GLOSSARY.md), and open work is in GitHub issues.
@@ -31,13 +31,17 @@ itself never calls an AI model.
   again shows the running window.
 - **Unsaved edits.** Closing, quitting, or leaving a read-only project or page never drops unsaved
   edits without asking.
+- **Updates.** The app checks for a newer release at start and once a day; a setting turns this off. One
+  click downloads the release and a second one restarts the app to install it. Only files covered by the
+  release signature are installed. Copies that cannot replace themselves open the download page.
+- **Window size.** The window shrinks to 640 by 480. Below 960 wide, side panels lie over the page. Touch
+  and pen act as a mouse on Windows, macOS and Linux.
 - **Other computers.** Projects sync through a relay, which anyone can host (section 9).
 
 ### Not built yet
 
-- The app does not update itself. Installs of v0.3.0 and older are not offered newer versions until it
-  can.
-- PDF import and viewing. The server code exists behind the `pdf` feature, which no release turns on.
+- Offering newer versions to installs of v0.3.0 and older.
+- Pen pressure, palm rejection and touch gestures. The app's UI library does not report them on desktop.
 - A screen for reading document pages (section 5). Agents read them through MCP. The app's Documents
   tab holds typed scene documents and the repository's own Markdown files.
 - A screen for marking a graph node public.
@@ -53,6 +57,15 @@ itself never calls an AI model.
   all, and is labelled as an agent's. Internally the server checks each write for the `board:write`
   permission and the editor role. A local agent acts for the owner, so it always passes; nobody has to
   grant anything.
+- **Files.** A notebook can hold imported PDFs to write on. Typed documents hold PNG, JPEG and WebP
+  pictures with alt text and a caption. These files sync with a shared project.
+- **Canvas layers.** Layers can be grouped, hidden and locked, and frames can show a grid. A project has
+  named colour and text styles; a layer linked to a style follows its changes, and setting the value
+  directly detaches it.
+- **Prototypes.** A layer can link to a frame on its page. Presenting shows one frame at a time and
+  follows these links. It changes nothing, so it works in read-only projects.
+- **Export.** Typed documents export to Word and Markdown, canvas pages and frames to SVG, PNG and PDF,
+  and notebooks to PDF and PNG. Export also works in read-only projects.
 - **Separate from the graph.** Editing the scene never changes the graph. Scene text can link to graph
   nodes.
 
@@ -210,6 +223,11 @@ admin can also rename the project.
 and edit the project, so it should be sent privately. The relay passes on and stores the scene and the
 graph unencrypted, so the owner should choose a relay they trust.
 
+**Who is here.** While a shared project is open, each app shows the others under an anonymous name and
+colour made from a random id that is new each time the app starts, with their cursors and selections on
+the same page. Anyone can follow another person's view. These messages pass through the relay and are
+never stored.
+
 **Public projects.** A project can be marked public, but no server publishes projects today. These rules
 bind any future public server:
 
@@ -232,5 +250,4 @@ history and pull requests for users are out of scope.
 1. **Inference.** Whether cboard gets an answering assistant, where its model runs, and who pays. If it
    does, credentials never reach a client, and the model's weights, code and training data must all be
    open source.
-2. **PDF support.** When it returns to the app.
-3. **Older MCP tools.** When the whiteboard and journal tools are removed.
+2. **Older MCP tools.** When the whiteboard and journal tools are removed.

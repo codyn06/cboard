@@ -944,6 +944,7 @@ mod tests {
                 ..ProjectEntry::default()
             };
             let scene = crate::scene::SceneResponse {
+                styles: Default::default(),
                 nodes: Vec::new(),
                 truncated: false,
                 canvases: vec!["page-1".into()],

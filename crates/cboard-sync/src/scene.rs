@@ -19,6 +19,9 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
 
+mod styles;
+pub use styles::styles_of;
+
 pub const SCENE_TREE: &str = "scene";
 pub const TOKENS: &str = "tokens";
 pub const BACKLINKS: &str = "backlinks";
@@ -288,6 +291,7 @@ pub fn apply_ops_projected(
         _doc: doc,
     };
     let mut created = Vec::new();
+    let mut styles = styles::Writer::default();
     for op in ops {
         match op {
             SceneOp::Create {
@@ -318,6 +322,9 @@ pub fn apply_ops_projected(
                     }
                 }
                 let id = create_node(&cx.tree, *kind, parent, *index, meta, text.as_deref())?;
+                for key in meta.keys() {
+                    styles.touch(doc, id, key);
+                }
                 if let Some(c) = client_id {
                     cx.refs.insert(c.clone(), id);
                 }
@@ -398,6 +405,7 @@ pub fn apply_ops_projected(
                 } else {
                     meta.insert(key, json_to_loro(value)).map_err(storage)?;
                 }
+                styles.touch(doc, id, key);
             }
             SceneOp::EditText {
                 node,
@@ -433,8 +441,16 @@ pub fn apply_ops_projected(
                 t.mark(*start..*end, key, json_to_loro(value))
                     .map_err(storage)?;
             }
+            SceneOp::SetStyle { name, value } => styles.set(doc, name, value)?,
+            SceneOp::RenameStyle { name, to } => styles.rename(doc, name, to)?,
+            SceneOp::DeleteStyle { name } => styles.delete(doc, name)?,
+            SceneOp::ApplyStyle { node, slot, name } => {
+                let id = cx.resolve(node)?;
+                styles.apply(doc, id, node, *slot, name)?;
+            }
         }
     }
+    styles.finish(doc)?;
     let projected = sync_backlinks(doc)?;
     doc.commit();
     Ok((created, projected))
