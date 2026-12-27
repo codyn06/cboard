@@ -7,6 +7,7 @@
 //! that joins with an older invite syncs the legacy room only until it joins with a new one.
 
 use crate::{
+    assets::AssetSync,
     chunk::{export_chunked_updates, MAX_UPDATE_PAYLOAD_BYTES},
     client::{
         build_ws_request, create_room, encode_frame, RoomCmd, RoomErrorFn, SceneRoomInvite,
@@ -198,6 +199,12 @@ pub(crate) async fn run_scene_room_loop_with_errors(
     let hub_id = hub.participant_id();
     let mut backoff = Duration::from_millis(250);
     let max_backoff = Duration::from_secs(30);
+    let assets = AssetSync::spawn(
+        Arc::clone(scene.db()),
+        Arc::clone(&hub),
+        room.clone(),
+        on_scene_changed.clone(),
+    );
 
     loop {
         if *shutdown_rx.borrow() {
@@ -260,6 +267,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                 }
                 Some(_) = cmd_rx.recv() => {
                     while cmd_rx.try_recv().is_ok() {}
+                    assets.scene_changed();
                     if let Some(vv) = relay_vv.as_mut() {
                         match push_local(&mut ws, &scene, project, vv).await {
                             PushResult::Ok => {
@@ -296,6 +304,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                             match data[0] {
                                 TAG_VV => {
                                     backoff = Duration::from_millis(250);
+                                    assets.relay_changed();
                                     let vv = relay_vv.insert(VersionVector::decode(payload).unwrap_or_default());
                                     match push_local(&mut ws, &scene, project, vv).await {
                                         PushResult::Ok => {
@@ -319,6 +328,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                         Ok(out) => {
                                             // An empty update is a replay: nothing changed, so no hint.
                                             if !out.update.is_empty() {
+                                                assets.scene_changed();
                                                 if let Some(cb) = &on_scene_changed {
                                                     cb(project);
                                                 }
@@ -334,6 +344,9 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                     }
                                 }
                                 TAG_EPHEMERAL | TAG_ASSET_NOTIFY => {
+                                    if data[0] == TAG_ASSET_NOTIFY {
+                                        assets.relay_changed();
+                                    }
                                     hub.publish(hub_id, &data);
                                 }
                                 _ => {}
