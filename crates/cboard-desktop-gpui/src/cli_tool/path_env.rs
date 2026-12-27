@@ -35,6 +35,10 @@ pub fn add(folder: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The longest environment variable Windows passes on, in UTF-16 units.
+#[cfg(windows)]
+const MAX_VALUE: usize = 32_767;
+
 /// Adds `folder` to the `Path` value of a key of the current user, keeping the value's type. False
 /// when it is there already.
 #[cfg(windows)]
@@ -93,7 +97,10 @@ fn add_in(key: &str, folder: &str) -> Result<bool, String> {
         return Ok(false);
     };
     let new = wide(&new);
-    let bytes = u32::try_from(new.len() * 2).map_err(|_| "it is too long".to_owned())?;
+    if new.len() > MAX_VALUE {
+        return Err("it is too long".to_owned());
+    }
+    let bytes = new.len() as u32 * 2;
     // SAFETY: `name` ends in zero, and `new` holds `bytes` bytes with its zero.
     check(unsafe { RegSetValueExW(open.0, name.as_ptr(), 0, kind, new.as_ptr().cast(), bytes) })?;
     Ok(true)

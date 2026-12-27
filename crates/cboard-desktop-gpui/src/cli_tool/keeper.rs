@@ -40,7 +40,10 @@ impl Keeper {
         let keeper = cx.new(|cx| {
             let mut this = Self {
                 places,
-                outcome: Outcome::default(),
+                outcome: Outcome {
+                    kept: kept.clone(),
+                    ..Outcome::default()
+                },
                 busy: false,
             };
             this.run(cx, move |places| start(places, kept.as_deref()));
@@ -50,13 +53,19 @@ impl Keeper {
         Some(keeper)
     }
 
-    /// The copy to keep up to date from now on; None while that is not known.
-    pub fn kept(&self) -> Option<Option<&Path>> {
-        (!self.busy).then_some(self.outcome.kept.as_deref())
+    /// The copy to keep up to date from now on. It says so from the click, so that the choice is not
+    /// lost when the app ends before the work does.
+    pub fn kept(&self) -> Option<&Path> {
+        self.outcome.kept.as_deref()
     }
 
     pub fn set_on(&mut self, on: bool, cx: &mut Context<Self>) {
         if !self.busy {
+            self.outcome.kept = match &self.outcome.status {
+                Status::Found { path, .. } if on => Some(path.clone()),
+                Status::Missing | Status::Failed { .. } if on => Some(self.places.own.join(NAME)),
+                _ => None,
+            };
             self.run(cx, move |places| match on {
                 true => turn_on(places),
                 false => start(places, None),
@@ -142,7 +151,8 @@ impl Keeper {
                 lines
             }
             Status::Fixed { path, why } => {
-                disabled = true;
+                // Switching it off always works.
+                disabled = !on;
                 vec![
                     path.display().to_string(),
                     format!("cboard cannot update this one: {why}."),
@@ -332,6 +342,39 @@ mod tests {
             std::fs::read_to_string(home.tool("a")).unwrap(),
             "something else"
         );
+    }
+
+    /// The app may quit before the work ends.
+    #[gpui_kit::test]
+    fn the_choice_is_saved_at_the_click(cx: &mut TestAppContext) {
+        let mut home = Home::new().with("a", "0.5.0");
+        home.places.ask = |program| {
+            std::thread::sleep(Duration::from_millis(200));
+            super::super::tests::read_version(program)
+        };
+        let screen = Screen::open(cx, &home, None);
+        for saved in [Some(home.tool("a")), None] {
+            // Read before the executor runs again, so the result cannot have been taken in yet.
+            cx.update_window(screen.window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.click(SWITCH, cx);
+            })
+            .unwrap();
+            assert_eq!(screen.saved(), saved);
+            assert!(cx.update(|cx| cx.global::<Shared>().0.read(cx).busy));
+            screen.settle(cx);
+            assert_eq!(screen.saved(), saved);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_kept_command_that_became_fixed_can_be_let_go(cx: &mut TestAppContext) {
+        let home = Home::new();
+        std::fs::write(home.tool("a"), "something else").unwrap();
+        let screen = Screen::open(cx, &home, Some(home.tool("a")));
+        assert_eq!(screen.saved(), Some(home.tool("a")));
+        screen.click(cx);
+        assert_eq!(screen.saved(), None);
     }
 
     #[gpui_kit::test]

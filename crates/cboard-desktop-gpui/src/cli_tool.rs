@@ -21,6 +21,9 @@ use std::{
 /// Folders next to a command for the new copy and the old one. A running program can be moved into
 /// one on Windows, but not deleted, so an old copy may stay there until a later start.
 const WORK: &str = ".cboard-cli-";
+/// In such a folder, the copy that was at the command's place. While it has this name, it may be the
+/// only one.
+const OLD: &str = "old";
 /// A virus scanner reads a new program before it runs.
 const ANSWER_WAIT: Duration = Duration::from_secs(20);
 
@@ -72,7 +75,7 @@ pub enum Status {
         /// It was installed or replaced just now.
         changed: bool,
     },
-    /// The app cannot replace it.
+    /// The app does not replace it.
     Fixed {
         path: PathBuf,
         why: &'static str,
@@ -123,6 +126,17 @@ impl Places {
         })
     }
 
+    /// Whether the program at `at` is the app, which is called cboard too and would open.
+    fn is_app(&self, at: &Path) -> bool {
+        // The app keeps the command next to itself.
+        at.with_file_name(BUNDLED).is_file()
+            || self.app.as_ref().is_some_and(|app| {
+                let real = |path: &Path| path.canonicalize().ok();
+                real(app).is_some_and(|app| real(at) == Some(app))
+            })
+            || is_app_image(at)
+    }
+
     /// Every `cboard` command, in the order a terminal looks.
     fn copies(&self) -> Vec<PathBuf> {
         let mut seen = Vec::new();
@@ -132,9 +146,7 @@ impl Places {
                 continue;
             };
             let at = folder.join(NAME);
-            // The app keeps the command next to itself.
-            let is_app = folder.join(BUNDLED).is_file() || self.app.as_ref() == Some(&at);
-            if !seen.contains(&real) && !is_app && at.is_file() {
+            if !seen.contains(&real) && at.is_file() && !self.is_app(&at) {
                 copies.push(at);
             }
             seen.push(real);
@@ -157,13 +169,15 @@ impl Places {
             };
         };
         let others = self.others(&path);
-        let status = if let Some(why) = fixed(&path) {
-            Status::Fixed { path, why }
-        } else if let Some(version) = (self.ask)(&path) {
-            Status::Found { path, version }
-        } else {
-            let why = "it does not answer as the cboard command";
-            Status::Fixed { path, why }
+        let status = match replaceable(&path) {
+            Err(status) => status,
+            Ok(()) => match (self.ask)(&path) {
+                Some(version) => Status::Found { path, version },
+                None => Status::Fixed {
+                    path,
+                    why: "it does not answer as the cboard command",
+                },
+            },
         };
         Outcome {
             status,
@@ -172,91 +186,102 @@ impl Places {
         }
     }
 
-    /// Brings the copy at `at` up to date.
+    /// Brings the copy at `at` up to date. The user chose that, so only the user ends it.
     fn keep(&self, at: &Path) -> Outcome {
-        let path = at.to_owned();
-        let mut kept = Some(path.clone());
-        let status = if let Some(why) = fixed(at) {
-            kept = None;
-            Status::Fixed { path, why }
-        } else {
-            match (self.ask)(at) {
-                None => Status::Failed {
-                    why: format!(
-                        "{} does not answer as the cboard command, so it was left alone.",
-                        at.display()
-                    ),
-                },
-                Some(old) if is_older(&old, &self.version) => match put(self, at, rename) {
-                    Ok(()) => Status::Kept {
-                        path,
-                        version: self.version.clone(),
-                        changed: true,
-                    },
-                    Err(why) => Status::Failed {
-                        why: format!("{why} Version {old} is still there."),
-                    },
-                },
-                Some(version) => Status::Kept {
-                    path,
-                    version,
-                    changed: false,
-                },
-            }
-        };
         Outcome {
-            status,
-            kept,
+            status: self
+                .update(at)
+                .and_then(|status| self.seen_to_path(at).map(|()| status))
+                .unwrap_or_else(|failed| failed),
+            kept: Some(at.to_owned()),
             others: self.others(at),
         }
+    }
+
+    fn update(&self, at: &Path) -> Result<Status, Status> {
+        if self.is_app(at) {
+            return Err(Status::Fixed {
+                path: at.to_owned(),
+                why: "it is the app itself",
+            });
+        }
+        replaceable(at)?;
+        let failed = |why| Status::Failed { why };
+        let path = at.to_owned();
+        let old = (self.ask)(at).ok_or_else(|| {
+            failed(format!(
+                "{} does not answer as the cboard command, so it was left alone.",
+                at.display()
+            ))
+        })?;
+        let changed = is_older(&old, &self.version);
+        if changed {
+            put(self, at, move_file)
+                .map_err(|why| failed(format!("{why} The version before was {old}.")))?;
+        }
+        Ok(Status::Kept {
+            path,
+            version: if changed { self.version.clone() } else { old },
+            changed,
+        })
+    }
+
+    /// Makes terminals find a copy in cboard's own folder. Each time, because it may have failed.
+    fn seen_to_path(&self, at: &Path) -> Result<(), Status> {
+        if at != self.own.join(NAME) {
+            return Ok(());
+        }
+        (self.add_to_path)(&self.own).map_err(|why| Status::Failed {
+            why: format!(
+                "It is installed, but {} could not be added to your PATH: {why}.",
+                self.own.display()
+            ),
+        })
     }
 
     fn install(&self) -> Outcome {
         let at = self.own.join(NAME);
         let put = fs::create_dir_all(&self.own)
             .map_err(not_put)
-            .and_then(|()| put(self, &at, rename));
-        if let Err(why) = put {
-            return Outcome {
+            .and_then(|()| put(self, &at, move_file));
+        match put {
+            Ok(()) => {
+                let mut outcome = self.keep(&at);
+                if let Status::Kept { changed, .. } = &mut outcome.status {
+                    *changed = true;
+                }
+                outcome
+            }
+            Err(why) => Outcome {
                 status: Status::Failed { why },
                 ..Outcome::default()
-            };
-        }
-        let status = match (self.add_to_path)(&self.own) {
-            Ok(()) => Status::Kept {
-                path: at.clone(),
-                version: self.version.clone(),
-                changed: true,
             },
-            Err(why) => Status::Failed {
-                why: format!(
-                    "It is installed, but {} could not be added to your PATH: {why}.",
-                    self.own.display()
-                ),
-            },
-        };
-        Outcome {
-            status,
-            others: self.others(&at),
-            kept: Some(at),
         }
     }
 }
 
 /// Looks, and brings the copy the user asked to keep (`kept`) up to date.
 pub fn start(places: &Places, kept: Option<&Path>) -> Outcome {
-    match kept {
-        Some(at) => {
-            tidy(at);
-            // The user removed it: it does not come back by itself.
-            if at.symlink_metadata().is_ok() {
-                places.keep(at)
-            } else {
-                places.look()
-            }
-        }
-        None => places.look(),
+    // Also with nothing kept: the app may have ended before that was saved.
+    let own = places.search.iter().map(|folder| folder.join(NAME));
+    for at in own.chain(kept.map(Path::to_owned)) {
+        tidy(&at);
     }
+    match kept {
+        Some(at) if !is_removed(at) => places.keep(at),
+        _ => places.look(),
+    }
+}
+
+/// The user removed it, so it does not come back by itself. Not when its folder is gone too: that may
+/// be a drive that is away.
+fn is_removed(at: &Path) -> bool {
+    is_missing(at) && at.parent().is_some_and(Path::is_dir)
+}
+
+fn is_missing(at: &Path) -> bool {
+    at.symlink_metadata()
+        .is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
 }
 
 /// The user asked the app to keep the command up to date: takes over the one there is, or installs
@@ -270,16 +295,38 @@ pub fn turn_on(places: &Places) -> Outcome {
     }
 }
 
-/// Why the copy at `at` cannot be replaced.
-fn fixed(at: &Path) -> Option<&'static str> {
-    if at.symlink_metadata().is_ok_and(|m| m.is_symlink()) {
-        return Some("it is a link to another file");
+/// What to say when the copy at `at` cannot be replaced.
+fn replaceable(at: &Path) -> Result<(), Status> {
+    let fixed = |why| Status::Fixed {
+        path: at.to_owned(),
+        why,
+    };
+    let failed = |e: io::Error| Status::Failed {
+        why: format!("{} cannot be updated now: {e}.", at.display()),
+    };
+    if at.symlink_metadata().map_err(failed)?.is_symlink() {
+        return Err(fixed("it is a link to another file"));
     }
-    let made = scratch_named(at.parent()?, WORK).and_then(fs::remove_dir);
-    made.is_err().then_some("its folder is protected")
+    let folder = at.parent().unwrap_or(at);
+    match scratch_named(folder, WORK).and_then(fs::remove_dir) {
+        Ok(()) => Ok(()),
+        Err(e) => match e.kind() {
+            io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem => {
+                Err(fixed("its folder is protected"))
+            }
+            _ => Err(failed(e)),
+        },
+    }
 }
 
-/// Ends what an interrupted [`put`] left next to `at`: an old copy goes back if there is no other.
+/// An AppImage says so in its first bytes. The `cboard` command never is one.
+fn is_app_image(at: &Path) -> bool {
+    let mut head = [0; 11];
+    let read = fs::File::open(at).and_then(|mut file| file.read_exact(&mut head));
+    read.is_ok() && head.starts_with(b"\x7fELF") && head.ends_with(b"AI\x02")
+}
+
+/// Ends what an interrupted [`put`] left next to `at`: the old copy goes back.
 fn tidy(at: &Path) {
     let Some(entries) = at.parent().and_then(|folder| fs::read_dir(folder).ok()) else {
         return;
@@ -287,11 +334,18 @@ fn tidy(at: &Path) {
     for entry in entries.flatten() {
         if entry.file_name().to_string_lossy().starts_with(WORK) {
             let work = entry.path();
-            if at.symlink_metadata().is_err() {
-                let _ = fs::rename(work.join("old"), at);
+            if is_missing(at) && work.join(OLD).is_file() {
+                let _ = move_file(&work.join(OLD), at);
             }
-            let _ = fs::remove_dir_all(work);
+            remove_work(&work, at);
         }
+    }
+}
+
+/// Removes a work folder, but never the only copy of the command.
+fn remove_work(work: &Path, at: &Path) {
+    if at.is_file() || is_missing(&work.join(OLD)) {
+        let _ = fs::remove_dir_all(work);
     }
 }
 
@@ -299,7 +353,8 @@ fn not_put(e: impl std::fmt::Display) -> String {
     format!("The command could not be installed: {e}.")
 }
 
-/// Puts a copy of `bundled` at `at`, keeping the old one until that has worked.
+/// Puts a copy of `bundled` at `at`, keeping the old one until that has worked. `rename` does the
+/// steps that change what is at `at`.
 pub fn put(
     places: &Places,
     at: &Path,
@@ -307,7 +362,7 @@ pub fn put(
 ) -> Result<(), String> {
     let folder = at.parent().ok_or_else(|| not_put("it has no folder"))?;
     let work = scratch_named(folder, WORK).map_err(not_put)?;
-    let (new, old) = (work.join(NAME), work.join("old"));
+    let (new, old) = (work.join(NAME), work.join(OLD));
     let result = (|| {
         copy_program(&places.bundled, &new).map_err(not_put)?;
         if (places.ask)(&new).as_ref() != Some(&places.version) {
@@ -319,16 +374,18 @@ pub fn put(
             rename(at, &old).map_err(not_put)?;
         }
         rename(&new, at).map_err(|e| {
-            if aside && fs::rename(&old, at).is_err() {
+            if aside && move_file(&old, at).is_err() {
                 return format!("{} The old one is {}.", not_put(e), old.display());
             }
             not_put(e)
-        })
+        })?;
+        if aside {
+            // It stays while it runs. Under this name no later start takes it for the only copy.
+            let _ = move_file(&old, &work.join("replaced"));
+        }
+        Ok(())
     })();
-    // Never delete the only copy.
-    if at.exists() || !old.exists() {
-        let _ = fs::remove_dir_all(&work);
-    }
+    remove_work(&work, at);
     result
 }
 
@@ -345,7 +402,7 @@ fn copy_program(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Tries for a second: a virus scanner may have the file open.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
+fn move_file(from: &Path, to: &Path) -> io::Result<()> {
     for _ in 0..if cfg!(windows) { 10 } else { 0 } {
         if fs::rename(from, to).is_ok() {
             return Ok(());

@@ -2,7 +2,7 @@ use super::*;
 use std::fs;
 
 /// Programs here are text files: `cboard 1.2.3`.
-fn read_version(program: &Path) -> Option<String> {
+pub(super) fn read_version(program: &Path) -> Option<String> {
     let text = fs::read_to_string(program).ok()?;
     text.strip_prefix("cboard ").map(str::to_owned)
 }
@@ -195,7 +195,8 @@ fn a_new_one_that_does_not_run_here_is_not_used() {
 
 #[test]
 fn a_replacement_that_fails_at_any_step_keeps_the_old_one() {
-    for failing in 0..2 {
+    // Elsewhere than on Windows there is one step.
+    for failing in 0..if cfg!(windows) { 2 } else { 1 } {
         let home = Home::new().with("a", "0.5.0");
         let mut step = 0;
         let result = put(&home.places, &home.tool("a"), |from, to| {
@@ -205,26 +206,128 @@ fn a_replacement_that_fails_at_any_step_keeps_the_old_one() {
             }
             fs::rename(from, to)
         });
-        if step > failing {
-            assert!(result.unwrap_err().contains("in use"));
-            assert_eq!(home.version("a").as_deref(), Some("0.5.0"), "{failing}");
-            assert_eq!(home.names("a"), [NAME], "{failing}");
-        }
+        assert!(result.unwrap_err().contains("in use"));
+        assert_eq!(home.version("a").as_deref(), Some("0.5.0"), "{failing}");
+        assert_eq!(home.names("a"), [NAME], "{failing}");
     }
+}
+
+/// Stops [`put`] as if the power went out just before the new copy is in place.
+fn cut_short(home: &Home, folder: &str) {
+    let at = home.tool(folder);
+    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        put(&home.places, &at, |from, to| {
+            assert_ne!(to, at, "the power goes out");
+            fs::rename(from, to)
+        })
+    }));
+    assert!(cut.is_err());
+    assert_eq!(at.exists(), !cfg!(windows));
 }
 
 #[test]
 fn a_replacement_that_was_cut_short_is_finished_at_the_next_start() {
     let home = Home::new().with("a", "0.5.0");
-    let cut = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        put(&home.places, &home.tool("a"), |from, to| {
-            assert_ne!(to, home.tool("a"), "the power goes out");
-            fs::rename(from, to)
-        })
-    }));
-    assert!(cut.is_err());
+    cut_short(&home, "a");
     let out = start(&home.places, Some(&home.tool("a")));
     assert_eq!(out, home.kept("a", "0.6.0", true));
+}
+
+#[test]
+fn one_that_was_moved_aside_comes_back_even_when_nothing_is_kept() {
+    let home = Home::new().with("b", "0.5.0");
+    cut_short(&home, "b");
+    let out = start(&home.places, None);
+    let status = Status::Found {
+        path: home.tool("b"),
+        version: "0.5.0".into(),
+    };
+    assert_eq!((out.status, out.kept), (status, None));
+    assert_eq!(home.names("b"), [NAME]);
+}
+
+/// Something in the way of the restore, as a virus scanner would be.
+#[cfg(windows)]
+#[test]
+fn the_only_copy_is_never_deleted() {
+    let home = Home::new().with("a", "0.5.0");
+    let at = home.tool("a");
+    let mut step = 0;
+    let result = put(&home.places, &at, |from, to| {
+        step += 1;
+        if step == 2 {
+            fs::create_dir(&at).unwrap();
+            return Err(io::Error::other("in use"));
+        }
+        fs::rename(from, to)
+    });
+    assert!(result.unwrap_err().contains("The old one is"));
+    tidy(&at);
+    fs::remove_dir(&at).unwrap();
+    start(&home.places, None);
+    assert_eq!(home.version("a").as_deref(), Some("0.5.0"));
+}
+
+/// A program that is running can be moved on Windows, but not deleted.
+#[cfg(windows)]
+#[test]
+fn a_copy_that_was_in_use_does_not_come_back_as_an_old_version() {
+    let home = Home::new();
+    let at = home.tool("a");
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join(r"System32\cmd.exe");
+    fs::copy(shell, &at).unwrap();
+    // It waits for its input.
+    let mut running = Command::new(&at)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    put(&home.places, &at, |from, to| fs::rename(from, to)).unwrap();
+    assert_eq!(home.version("a").as_deref(), Some("0.6.0"));
+    assert_eq!(home.names("a").len(), 2, "the old one is still there");
+    fs::remove_file(&at).unwrap();
+    let out = start(&home.places, Some(&at));
+    running.kill().unwrap();
+    running.wait().unwrap();
+    assert_eq!((out.status, out.kept), (Status::Missing, None));
+}
+
+#[test]
+fn a_problem_that_may_pass_does_not_turn_it_off() {
+    // A drive that is not there now.
+    let home = Home::new();
+    let away = home.dir.path().join("away").join(NAME);
+    let out = start(&home.places, Some(&away));
+    assert!(matches!(out.status, Status::Failed { .. }), "{out:?}");
+    assert_eq!(out.kept, Some(away));
+}
+
+#[test]
+fn the_path_is_seen_to_at_every_start() {
+    let mut home = Home::new();
+    let works = home.places.add_to_path;
+    home.places.add_to_path = |_| Err("no".into());
+    turn_on(&home.places);
+    let own = home.tool("own/bin");
+    let out = start(&home.places, Some(&own));
+    assert!(matches!(out.status, Status::Failed { .. }), "{out:?}");
+    home.places.add_to_path = works;
+    let out = start(&home.places, Some(&own));
+    assert_eq!(out, home.kept("own/bin", "0.6.0", false));
+    assert_eq!(home.names("own/bin"), [NAME, "on-path"]);
+}
+
+#[test]
+fn an_appimage_is_not_asked() {
+    let home = Home::new().with("b", "0.5.0");
+    let mut image = b"\x7fELF\x02\x01\x01\0AI\x02".to_vec();
+    image.extend([0; 64]);
+    fs::write(home.tool("a"), image).unwrap();
+    let out = start(&home.places, None);
+    assert!(matches!(&out.status, Status::Found { path, .. } if *path == home.tool("b")));
+    assert!(out.others.is_empty());
+    let out = start(&home.places, Some(&home.tool("a")));
+    assert!(matches!(&out.status, Status::Fixed { why, .. } if why.contains("app")));
 }
 
 #[cfg(unix)]
@@ -235,6 +338,10 @@ fn a_link_is_left_alone() {
     let out = turn_on(&home.places);
     assert!(matches!(&out.status, Status::Fixed { path, .. } if *path == home.tool("a")));
     assert_eq!(out.kept, None);
+    // One that was replaced by a link since: the choice stays the user's.
+    let out = start(&home.places, Some(&home.tool("a")));
+    assert!(matches!(out.status, Status::Fixed { .. }), "{out:?}");
+    assert_eq!(out.kept, Some(home.tool("a")));
     assert_eq!(home.version("b").as_deref(), Some("0.5.0"));
 }
 

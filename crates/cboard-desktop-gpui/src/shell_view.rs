@@ -1225,8 +1225,8 @@ impl CboardApp {
 
     /// Saves which `cboard` command to keep up to date, as the keeper has it.
     fn remember_cli_tool(&mut self, cx: &App) {
-        let keeper = self.cli_keeper.as_ref().map(|k| k.read(cx));
-        if let Some(kept) = keeper.and_then(Keeper::kept) {
+        if let Some(keeper) = &self.cli_keeper {
+            let kept = keeper.read(cx).kept();
             if self.prefs.cli_tool.as_deref() != kept {
                 self.prefs.cli_tool = kept.map(Path::to_owned);
                 self.persist_prefs();
@@ -1237,6 +1237,7 @@ impl CboardApp {
     pub(crate) fn set_cli_tool(&mut self, on: bool, cx: &mut Context<Self>) {
         if let Some(keeper) = &self.cli_keeper {
             keeper.update(cx, |k, cx| k.set_on(on, cx));
+            self.remember_cli_tool(cx);
         }
     }
 
