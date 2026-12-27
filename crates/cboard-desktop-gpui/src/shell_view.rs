@@ -7,7 +7,8 @@ use crate::{
     color_picker::{ColorPickerEvent, ColorPickerView},
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
     graph_view::{
-        GraphView, OpenBoardElement, OpenWorkspaceDoc, SavedGraphState, StartGraphSidebarResize,
+        GraphDisplayChanged, GraphView, OpenBoardElement, OpenWorkspaceDoc, SavedGraphState,
+        StartGraphSidebarResize,
     },
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
@@ -5017,13 +5018,20 @@ impl Render for CboardApp {
                     }
                     let graph = self.graph.get_or_insert_with(|| {
                         let saved = self.saved_graph_state.take();
+                        let display = self.prefs.graph_display;
                         let view = cx.new(|cx| {
                             let mut v = GraphView::new(api, project, self.theme_mode, window, cx);
+                            v.set_display(display, window, cx);
                             if let Some(st) = saved {
                                 v.restore_state(st, window, cx);
                             }
                             v
                         });
+                        cx.subscribe(&view, |this, _, ev: &GraphDisplayChanged, _| {
+                            this.prefs.graph_display = ev.0;
+                            this.persist_prefs();
+                        })
+                        .detach();
                         cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
                             this.open_doc_path = Some(ev.0.clone());
                             // A repo file is a workspace doc, not one of the user's documents.
@@ -6192,6 +6200,7 @@ fn render_brand_mark(size_px: f32) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefs::{load_prefs, GraphDisplay};
     use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
 
     /// On macOS Ctrl+A moves to the start of the line.
@@ -7035,5 +7044,85 @@ mod tests {
         cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
             .unwrap();
         assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn graph_display_settings_survive_a_restart_and_project_switches(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::prefs::GPUI_PREFS_FILE);
+        let saved = GraphDisplay {
+            show_arrows: true,
+            label_threshold: 0.25,
+            node_size_scale: 1.5,
+        };
+        let prefs = AppPrefs {
+            graph_display: saved,
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &prefs).unwrap();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_keybindings(cx);
+        });
+        let mut app = None;
+        let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+            let cfg = LaunchConfig {
+                server_url: "http://127.0.0.1:0".into(),
+                prefs_path: Some(path.clone()),
+                initial_prefs: load_prefs(&path),
+                ..LaunchConfig::default()
+            };
+            let view = cx.new(|cx| CboardApp::new(cfg, false, window, cx));
+            view.update(cx, |a, cx| {
+                let project = |id: &str| ProjectEntry {
+                    id: id.into(),
+                    title: id.into(),
+                    ..ProjectEntry::default()
+                };
+                a.seed_for_test(
+                    vec![project("p1"), project("p2")],
+                    Some("p1".into()),
+                    None,
+                    cx,
+                );
+                a.api = Some(Arc::new(ApiClient::unanswered()));
+                a.switch_surface(Surface::Graph, Some(window), cx);
+            });
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let shown = |cx: &mut TestAppContext| {
+            app.read_with(cx, |a, cx| {
+                a.graph.as_ref().unwrap().read(cx).display_for_test(cx)
+            })
+        };
+        frame(cx, window, |_, _| {});
+        assert_eq!(shown(cx), (saved, saved));
+
+        frame(cx, window, |window, cx| {
+            window.click("graph-sec-filters", cx);
+            window.click("graph-sec-groups", cx);
+            window.click("graph-flag-show-arrows", cx);
+        });
+        let toggled = GraphDisplay {
+            show_arrows: false,
+            ..saved
+        };
+        assert_eq!(load_prefs(&path).graph_display, toggled);
+
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| {});
+        app.update(cx, |a, cx| a.switch_surface(Surface::Graph, None, cx));
+        frame(cx, window, |_, _| {});
+        assert_eq!(shown(cx), (toggled, toggled));
+
+        app.update(cx, |a, cx| {
+            a.open_project("p2".into(), None, cx);
+            a.switch_surface(Surface::Graph, None, cx);
+        });
+        frame(cx, window, |_, _| {});
+        assert_eq!(shown(cx), (toggled, toggled));
     }
 }
