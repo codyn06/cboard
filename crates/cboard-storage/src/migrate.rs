@@ -34,6 +34,11 @@ const MIGRATIONS: &[Migration] = &[
         name: "project_workspaces",
         sql: include_str!("../migrations/0005_project_workspaces.sql"),
     },
+    Migration {
+        version: 6,
+        name: "merged_into_index",
+        sql: include_str!("../migrations/0006_merged_into_index.sql"),
+    },
 ];
 
 /// Work that must commit atomically with a migration's SQL (e.g. the scene layer's legacy
