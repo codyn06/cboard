@@ -29,3 +29,4 @@ pub mod shell_view;
 pub mod startup_error;
 pub mod theme;
 pub mod tray;
+pub mod update;

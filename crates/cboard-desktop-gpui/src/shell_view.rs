@@ -46,6 +46,7 @@ use crate::{
         RelayAction, ShareState,
     },
     theme::{apply_theme, hex, palette, AppThemeMode},
+    update::{CheckStatus, Updater},
 };
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
@@ -293,6 +294,8 @@ pub struct LaunchConfig {
     pub initial_theme_override: Option<ThemePreference>,
     pub bench_zoom_steps: Option<usize>,
     pub bench_out: Option<PathBuf>,
+    /// Where to ask for the latest release; None never asks.
+    pub update_url: Option<String>,
 }
 
 impl Default for LaunchConfig {
@@ -309,6 +312,7 @@ impl Default for LaunchConfig {
             initial_theme_override: None,
             bench_zoom_steps: None,
             bench_out: None,
+            update_url: None,
         }
     }
 }
@@ -454,6 +458,7 @@ pub struct CboardApp {
     ink_session: InkSession,
     annotate_ink_session: InkSession,
     prefs_path: Option<PathBuf>,
+    updater: Entity<Updater>,
     theme_pref: ThemePreference,
     theme_mode: AppThemeMode,
     surface: Surface,
@@ -690,6 +695,9 @@ impl CboardApp {
             }
         });
 
+        let updater = Updater::shared(config.update_url.clone(), prefs.check_for_updates, cx);
+        let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
+
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let api = if connect_live {
             ApiClient::new(config.server_url.clone()).ok().map(Arc::new)
@@ -804,6 +812,7 @@ impl CboardApp {
             ink_session: InkSession::default(),
             annotate_ink_session: InkSession::default(),
             prefs_path: config.prefs_path,
+            updater,
             theme_pref,
             theme_mode,
             surface: initial_surface,
@@ -921,6 +930,7 @@ impl CboardApp {
                 sub_viewport,
                 sub_inspector,
                 sub_picker,
+                sub_updater,
             ],
         };
 
@@ -1086,6 +1096,13 @@ impl CboardApp {
             project: self.active_project_id.clone(),
             surface: self.surface,
         }
+    }
+
+    pub(crate) fn set_check_for_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.check_for_updates = on;
+        self.persist_prefs();
+        self.updater.update(cx, |u, cx| u.set_auto(on, cx));
+        cx.notify();
     }
 
     pub fn set_close_to_tray(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -1377,6 +1394,10 @@ impl CboardApp {
             this.persist_prefs();
         })
         .detach();
+    }
+
+    pub fn updater(&self) -> &Entity<Updater> {
+        &self.updater
     }
 
     fn persist_prefs(&self) {
@@ -5342,6 +5363,9 @@ impl Render for CboardApp {
                     close_to_tray: self.prefs.close_to_tray,
                     tray_shown: lifecycle::tray_shown(cx),
                     mcp_copied: self.mcp_copied,
+                    update_line: self.updater.read(cx).status_line(),
+                    update_checking: self.updater.read(cx).status() == CheckStatus::Checking,
+                    check_for_updates: self.prefs.check_for_updates,
                     scroll_handle: &self.settings_scroll,
                 },
                 cx,
@@ -6131,7 +6155,9 @@ impl CboardApp {
                     .when(!self.surface.has_left_sidebar(), |this| {
                         // Keeps the cluster width constant so nothing shifts between surfaces.
                         this.child(div().size(px(28.0)).flex_none())
-                    }),
+                    })
+                    // Last here: the project name truncates to make room, and the tabs stay put.
+                    .children(self.updater.read(cx).button(narrow)),
             )
             .child(
                 div()

@@ -30,6 +30,7 @@ No `.env` file is needed or loaded by any Rust binary. Optional process environm
 - `crates/cboard-cli/` — `cboard` CLI binary (`serve`, `mcp`, `setup`, `init`, `sync` and more; see `cboard --help`)
 - `crates/cboard-desktop-gpui/` — the native desktop app (GPUI) with the local server inside
 - `crates/cboard-notes/`, `crates/cboard-canvas/`, `crates/cboard-graph-layout/` — the app's note rules, canvas geometry and graph layout, without UI code
+- `crates/cboard-release/` — the latest published release, for the app's update check and `cboard brief`
 - `crates/cboard-sync/` & `crates/cboard-relay/` — Loro CRDT sync engine and relay binary
 - `crates/cboard-context/` — code-layer indexing, docs/issues import and the connect kit (`cboard sync`, `cboard connect`, ...)
 

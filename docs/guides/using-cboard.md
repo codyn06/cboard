@@ -129,6 +129,17 @@ tray icon, or start cboard again, to bring the window back. The tray menu also h
 Turn off **Keep running in the tray** in Settings to make closing the window quit. Some Linux desktops
 show no tray icons; there, closing the window always quits.
 
+### Updates
+
+cboard asks GitHub for the latest release when it starts and once a day while it runs. When there is a
+newer one, an **Update** button with its version appears in the top bar. It opens the
+[download page](https://codyn06.github.io/cboard/); download the installer and run it. Pre-releases
+are not offered. If GitHub cannot be reached, nothing is shown.
+
+**Settings > General** shows the installed version and links to the release notes. **Check now** asks
+right away. Turn off **Check for updates automatically** to stop the automatic requests; **Check now**
+still works.
+
 ## Moving from v0.3.0
 
 - The browser app is gone, and so are `cboard serve --open`, `--web-dir` and `--web-dist`.
