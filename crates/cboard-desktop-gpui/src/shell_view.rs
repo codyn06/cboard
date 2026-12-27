@@ -27,9 +27,10 @@ use crate::{
         DocSelectHome, DocSelectLeft, DocSelectPageDown, DocSelectPageUp, DocSelectRight,
         DocSelectTop, DocSelectUp, DocSelectWordLeft, DocSelectWordRight, DocShiftTab, DocTab,
         DocTop, DocUndo, DocUp, DocWordBackspace, DocWordDelete, DocWordLeft, DocWordRight,
-        FindInDoc, InkPresetsChanged, NotebookSelectionChanged, NotebooksView, OpenCiteTarget,
-        ReplaceInDoc, StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic,
-        ToggleStats, ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
+        FindInDoc, InkPresetsChanged, InkSession, InkSessionChanged, NotebookSelectionChanged,
+        NotebooksView, OpenCiteTarget, ReplaceInDoc, StartNotebooksSidebarResize, ToggleBold,
+        ToggleCode, ToggleItalic, ToggleStats, ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT,
+        DOC_FIELD_CONTEXT,
     },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
@@ -443,6 +444,9 @@ pub struct CboardApp {
     focus_handle: FocusHandle,
     connect_live: bool,
     prefs: AppPrefs,
+    /// The custom ink of Notebooks and of Annotate.
+    ink_session: InkSession,
+    annotate_ink_session: InkSession,
     prefs_path: Option<PathBuf>,
     theme_pref: ThemePreference,
     theme_mode: AppThemeMode,
@@ -791,6 +795,8 @@ impl CboardApp {
             focus_handle,
             connect_live,
             prefs,
+            ink_session: InkSession::default(),
+            annotate_ink_session: InkSession::default(),
             prefs_path: config.prefs_path,
             theme_pref,
             theme_mode,
@@ -1349,8 +1355,15 @@ impl CboardApp {
         &mut self,
         view: &Entity<NotebooksView>,
         sizes: fn(&mut AppPrefs) -> &mut InkPresets,
+        session: fn(&mut Self) -> &mut InkSession,
         cx: &mut Context<Self>,
     ) {
+        let left = session(self).clone();
+        view.update(cx, |v, cx| v.set_ink_session(left, cx));
+        cx.subscribe(view, move |this, _, ev: &InkSessionChanged, _| {
+            *session(this) = ev.0.clone();
+        })
+        .detach();
         let saved = *sizes(&mut self.prefs);
         view.update(cx, |v, cx| v.set_ink_presets(saved, cx));
         cx.subscribe(view, move |this, _, ev: &InkPresetsChanged, _| {
@@ -5041,7 +5054,12 @@ impl Render for CboardApp {
                     let view = cx.new(|cx| {
                         NotebooksView::new_documents(api, project, selection, seed, window, cx)
                     });
-                    self.give_ink_presets(&view, |p| &mut p.annotate_ink_presets, cx);
+                    self.give_ink_presets(
+                        &view,
+                        |p| &mut p.annotate_ink_presets,
+                        |a| &mut a.annotate_ink_session,
+                        cx,
+                    );
                     cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
                         this.user_doc_selection = ev.0.clone();
                     })
@@ -5088,7 +5106,7 @@ impl Render for CboardApp {
                 let seed = self.notebooks_seed.clone();
                 let view =
                     cx.new(|cx| NotebooksView::new(api, project, selection, seed, window, cx));
-                self.give_ink_presets(&view, |p| &mut p.ink_presets, cx);
+                self.give_ink_presets(&view, |p| &mut p.ink_presets, |a| &mut a.ink_session, cx);
                 // The view may have picked a notebook before this subscription existed.
                 self.notebook_selection = view.read(cx).state().selection.clone();
                 cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
@@ -6835,6 +6853,29 @@ mod tests {
             a.execute_command_with_window(to.clone(), None, cx)
         });
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_custom_ink_and_text_size_outlive_the_notebooks_tab(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        frame(cx, window, |window, cx| window.click("nb-tool-text", cx));
+        frame(cx, window, |window, cx| window.click("nb-size-up", cx));
+        frame(cx, window, |window, cx| window.click("nb-color-custom", cx));
+        frame(cx, window, |window, cx| window.click("color-picker-sv", cx));
+        let left = cx.read(|cx| notes(&app, cx).read(cx).ink_session());
+        assert_eq!(left.text_pt, Some(13));
+        assert!(left.custom.is_some());
+
+        go(cx, &app, &CommandKind::GoSurface(Surface::Canvas));
+        frame(cx, window, |_, _| ());
+        app.read_with(cx, |a, _| assert!(a.notebooks.is_none()));
+        go(cx, &app, &CommandKind::GoSurface(Surface::Notebooks));
+        frame(cx, window, |_, _| ());
+        let back = cx.read(|cx| notes(&app, cx).read(cx).ink_session());
+        assert_eq!(back, left);
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.annotate_ink_session, InkSession::default());
+        });
     }
 
     #[gpui_kit::test]
