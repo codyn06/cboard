@@ -226,7 +226,15 @@ struct Expander<'a> {
 type Overrides<'m> = HashMap<&'m str, Vec<(&'m str, Prop, &'m Value)>>;
 
 impl<'a> Expander<'a> {
-    fn copy(&mut self, id: &str, meta: &Value) {
+    /// Whether layers right under `parent` are not placed by a stack.
+    fn is_free(&self, parent: Option<&str>) -> bool {
+        parent
+            .and_then(|p| self.index.nodes.get(p))
+            .is_some_and(|p| layout::stack_axis(p.kind, p.meta).is_none())
+    }
+
+    /// `free` as [`Self::is_free`] says of the copy.
+    fn copy(&mut self, id: &str, meta: &Value, free: bool) {
         let main_id = meta.get(COMPONENT).and_then(Value::as_str).unwrap_or("");
         let main = self.index.main(main_id);
         let looped =
@@ -260,9 +268,10 @@ impl<'a> Expander<'a> {
             for key in STACK {
                 shown.extend(main.meta.get(key).map(|v| (key.to_owned(), v.clone())));
             }
-            // It fits its contents as the main does, until it is given a size.
+            // It fits its contents as the main does, until it is given a size. Outside a stack
+            // there is nothing to fill, and the main's own size may come from this copy.
             for (mode, side) in [(layout::WIDTH_MODE, "w"), (layout::HEIGHT_MODE, "h")] {
-                if layout::size_mode(meta, mode) == SizeMode::Fixed
+                if (free || layout::size_mode(meta, mode) == SizeMode::Fixed)
                     && layout::size_mode(main.meta, mode) == SizeMode::Fit
                     && num(meta, side).is_none()
                 {
@@ -378,6 +387,7 @@ impl<'a> Expander<'a> {
             return;
         }
         self.nesting += 1;
+        let free = self.is_free(Some(from));
         let list = self.index.children.get(from).cloned().unwrap_or_default();
         for node in list {
             let Some(kind) = node.kind else { continue };
@@ -445,7 +455,7 @@ impl<'a> Expander<'a> {
                 text,
             });
             if kind == SceneNodeKind::ComponentInstance {
-                self.copy(&id, &meta);
+                self.copy(&id, &meta, free);
             } else {
                 let inner = if kind == SceneNodeKind::Group {
                     scale
@@ -461,7 +471,7 @@ impl<'a> Expander<'a> {
     fn whole(&mut self, node: Source<'a>) {
         let from = self.out.layers.len();
         self.stacks = false;
-        self.copy(node.id, node.meta);
+        self.copy(node.id, node.meta, self.is_free(node.parent));
         if self.stacks {
             self.lay_out(node.id, from);
         }
@@ -489,40 +499,51 @@ pub fn expand(nodes: &[Source<'_>], copies: &[&str]) -> Expansion {
     expander.out
 }
 
-/// The size each of `copies` shows, without keeping their layers. Copies that differ in nothing
-/// that sizes them are worked out once.
-pub fn measure<'a>(nodes: &[Source<'a>], copies: &[&'a str]) -> HashMap<&'a str, (f64, f64)> {
+/// The size each copy in `groups` shows, without keeping its layers. Copies that differ in nothing
+/// that sizes them are worked out once. Each group stops at [`MAX_COPIED_LAYERS`], where the rest
+/// get the size they store; other groups do not count, so the sizes in one never depend on them.
+pub fn measure<'a>(nodes: &[Source<'a>], groups: &[Vec<&'a str>]) -> HashMap<&'a str, (f64, f64)> {
     let mut expander = expander(nodes);
-    let mut known: HashMap<String, (f64, f64)> = HashMap::new();
-    let mut sizes = HashMap::with_capacity(copies.len());
-    for &id in copies {
-        let Some(node) = expander.index.nodes.get(id).copied() else {
-            continue;
-        };
-        let sizing: Vec<(&String, &Value)> = node
-            .meta
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(key, _)| {
-                [COMPONENT, "w", "h", layout::WIDTH_MODE, layout::HEIGHT_MODE]
-                    .contains(&key.as_str())
-                    || is_override_key(key)
-            })
-            .collect();
-        let key = json!(sizing).to_string();
-        let size = match known.get(&key) {
-            Some(size) => *size,
-            None => {
+    // The size and the number of layers it took.
+    let mut known: HashMap<String, ((f64, f64), usize)> = HashMap::new();
+    let mut sizes = HashMap::new();
+    for group in groups {
+        let mut layers = 0;
+        let mut counted = HashSet::new();
+        for &id in group {
+            let Some(node) = expander.index.nodes.get(id).copied() else {
+                continue;
+            };
+            let sizing: Vec<(&String, &Value)> = node
+                .meta
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(key, _)| {
+                    [COMPONENT, "w", "h", layout::WIDTH_MODE, layout::HEIGHT_MODE]
+                        .contains(&key.as_str())
+                        || is_override_key(key)
+                })
+                .collect();
+            let key = json!([sizing, expander.is_free(node.parent)]).to_string();
+            if !counted.contains(&key) && layers >= MAX_COPIED_LAYERS {
+                sizes.insert(id, size_of(node.meta));
+                continue;
+            }
+            let (size, took) = *known.entry(key.clone()).or_insert_with(|| {
                 expander.out = Expansion::default();
                 expander.whole(node);
                 let shown = expander.out.copies.get(id).map(|c| size_of(&c.shown));
-                let size = shown.unwrap_or(DEFAULT_SIZE);
-                known.insert(key, size);
-                size
+                (
+                    shown.unwrap_or(DEFAULT_SIZE),
+                    expander.out.layers.len().max(1),
+                )
+            });
+            if counted.insert(key) {
+                layers += took;
             }
-        };
-        sizes.insert(id, size);
+            sizes.insert(id, size);
+        }
     }
     sizes
 }

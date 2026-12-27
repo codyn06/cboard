@@ -296,6 +296,64 @@ fn components_put_into_each_other_at_once_stop_growing_and_stop_answering() {
 }
 
 #[test]
+fn filling_copies_in_groups_of_each_others_mains_stop_answering() {
+    let a = LoroDoc::new();
+    crate::scene::prepare_doc(&a);
+    let hug = json!({"layout":"row","layout_padding":10,"layout_w":"fit","layout_h":"fit"});
+    let made = apply_ops(
+        &a,
+        &ops(json!([
+            {"op":"create","kind":"SpatialCanvas","client_id":"p"},
+            {"op":"create","kind":"ComponentMaster","parent":"$p","client_id":"m","meta":hug},
+            {"op":"create","kind":"ComponentMaster","parent":"$p","client_id":"n","meta":hug},
+            {"op":"create","kind":"Group","parent":"$m"},
+            {"op":"create","kind":"Group","parent":"$n"},
+        ])),
+    )
+    .unwrap();
+    let ids: Vec<String> = made.into_iter().map(|c| c.node_id).collect();
+    let b = a.fork();
+    for (doc, into, of) in [(&a, &ids[3], &ids[2]), (&b, &ids[4], &ids[1])] {
+        let copy = json!([{"op":"create","kind":"ComponentInstance","parent":into,
+            "meta":{"component":of,"x":0,"y":0,"layout_w":"fill"}}]);
+        apply_ops(doc, &ops(copy)).unwrap();
+    }
+    let mut rounds = 0;
+    while deliver(&a, &b) | deliver(&b, &a) {
+        rounds += 1;
+        assert!(rounds < 4, "they go on answering each other");
+    }
+    assert_eq!(boxes(&a), boxes(&b));
+}
+
+#[test]
+fn a_main_inside_another_main_counts_in_the_size_of_its_copies() {
+    let doc = LoroDoc::new();
+    crate::scene::prepare_doc(&doc);
+    let hug = json!({"x":0,"y":0,"layout":"row","layout_padding":10,
+        "layout_w":"fit","layout_h":"fit"});
+    let made = apply_ops(
+        &doc,
+        &ops(json!([
+            {"op":"create","kind":"SpatialCanvas","client_id":"p"},
+            {"op":"create","kind":"ComponentMaster","parent":"$p","client_id":"a","meta":hug},
+            {"op":"create","kind":"Frame","parent":"$a","client_id":"f","meta":hug},
+            {"op":"create","kind":"ComponentMaster","parent":"$f","client_id":"b",
+             "meta":{"w":120,"h":30}},
+            {"op":"create","kind":"VectorPath","parent":"$f","meta":{"w":30,"h":30}},
+            {"op":"create","kind":"Frame","parent":"$p","client_id":"s",
+             "meta":{"x":0,"y":0,"w":900,"h":100,"layout":"row"}},
+            {"op":"create","kind":"ComponentInstance","parent":"$s","meta":{"component":"$a"}},
+            {"op":"create","kind":"VectorPath","parent":"$s","meta":{"w":20,"h":20}},
+            {"op":"create","kind":"ComponentInstance","parent":"$s","meta":{"component":"$b"}},
+        ])),
+    )
+    .unwrap();
+    assert_eq!(box_of(&doc, &made[1].node_id)[2], Some(190.0));
+    assert_eq!(box_of(&doc, &made[7].node_id)[0], Some(190.0));
+}
+
+#[test]
 fn a_text_style_changed_while_a_layer_was_linked_to_it_sizes_the_layer() {
     let a = LoroDoc::new();
     let [_, _, label, _, _, rect] = copy_in_a_row(&a);

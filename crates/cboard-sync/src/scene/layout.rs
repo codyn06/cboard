@@ -138,13 +138,16 @@ fn copy_sizes(
     styles: &Styles,
     stacks: &[Vec<Read>],
 ) -> HashMap<TreeID, (f64, f64)> {
-    let copies: Vec<(TreeID, String)> = stacks
+    let copies: Vec<Vec<(TreeID, String)>> = stacks
         .iter()
-        .flatten()
-        .filter(|n| n.kind == Some(SceneNodeKind::ComponentInstance))
-        .map(|n| (n.id, n.id.to_string()))
+        .map(|list| {
+            list.iter()
+                .filter(|n| n.kind == Some(SceneNodeKind::ComponentInstance))
+                .map(|n| (n.id, n.id.to_string()))
+                .collect()
+        })
         .collect();
-    if copies.is_empty() {
+    if copies.iter().all(Vec::is_empty) {
         return HashMap::new();
     }
     // Every main they need, each read once.
@@ -158,6 +161,14 @@ fn copy_sizes(
             mains.push(list);
         }
     }
+    // A main inside another is in two lists; the one that knows its parent counts.
+    let inner: HashSet<TreeID> = mains
+        .iter()
+        .chain(stacks)
+        .flatten()
+        .filter(|n| n.parent.is_some())
+        .map(|n| n.id)
+        .collect();
     let mut known = HashSet::new();
     let named: Vec<(&Read, String, Option<String>, i64)> = mains
         .iter()
@@ -168,7 +179,7 @@ fn copy_sizes(
                 (n, n.parent.map(|p| list[p].id.to_string()), i as i64)
             })
         })
-        .filter(|(n, ..)| known.insert(n.id))
+        .filter(|(n, ..)| (n.parent.is_some() || !inner.contains(&n.id)) && known.insert(n.id))
         .map(|(n, parent, position)| (n, n.id.to_string(), parent, position))
         .collect();
     let sources: Vec<Source> = named
@@ -182,10 +193,14 @@ fn copy_sizes(
             text: &n.text,
         })
         .collect();
-    let ids: Vec<&str> = copies.iter().map(|c| c.1.as_str()).collect();
-    let sizes = measure(&sources, &ids);
+    let groups: Vec<Vec<&str>> = copies
+        .iter()
+        .map(|list| list.iter().map(|c| c.1.as_str()).collect())
+        .collect();
+    let sizes = measure(&sources, &groups);
     copies
         .iter()
+        .flatten()
         .filter_map(|(id, name)| Some((*id, *sizes.get(name.as_str())?)))
         .collect()
 }

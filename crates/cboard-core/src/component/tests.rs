@@ -7,8 +7,8 @@ fn node(id: &str, kind: &'static str, parent: &str, position: i64, meta: Value) 
     Node(id.into(), kind, parent, position, meta, String::new())
 }
 
-fn expand_all(nodes: &[Node], copies: &[&str]) -> Expansion {
-    let source: Vec<Source> = nodes
+fn sources(nodes: &[Node]) -> Vec<Source<'_>> {
+    nodes
         .iter()
         .map(|n| Source {
             id: &n.0,
@@ -18,8 +18,11 @@ fn expand_all(nodes: &[Node], copies: &[&str]) -> Expansion {
             meta: &n.4,
             text: &n.5,
         })
-        .collect();
-    expand(&source, copies)
+        .collect()
+}
+
+fn expand_all(nodes: &[Node], copies: &[&str]) -> Expansion {
+    expand(&sources(nodes), copies)
 }
 
 fn at(x: f64, y: f64, w: f64, h: f64) -> Value {
@@ -330,6 +333,55 @@ fn copies_that_hold_each_other_have_a_size_that_does_not_feed_on_itself() {
         wh(&expand_all(&nodes, &["3@1"]).copies["3@1"].shown).0
     };
     assert_eq!(width(50.0), width(5000.0));
+}
+
+#[test]
+fn a_filling_copy_outside_a_stack_is_measured_by_its_contents() {
+    let width = |stored: f64| {
+        let mut nodes = hugging_button();
+        nodes[0].4["w"] = json!(stored);
+        nodes.push(node("8@1", "Group", "", 0, json!({"x": 0, "y": 0})));
+        let mut copy = copy_of("9@1", "1@1", json!({"layout_w": "fill"}));
+        copy.2 = Some("8@1".into());
+        nodes.push(copy);
+        measure(&sources(&nodes), &[vec!["9@1"]])["9@1"].0
+    };
+    assert_eq!(width(50.0), 68.0);
+    assert_eq!(width(5000.0), 68.0);
+}
+
+#[test]
+fn measuring_stops_at_the_layer_limit_of_each_group() {
+    let mut nodes = vec![node(
+        "1@1",
+        "ComponentMaster",
+        "",
+        0,
+        at(0.0, 0.0, 9.0, 9.0),
+    )];
+    for i in 0..5_000 {
+        nodes.push(node(
+            &format!("2@{i}"),
+            "VectorPath",
+            "1@1",
+            i,
+            at(0.0, 0.0, 9.0, 9.0),
+        ));
+    }
+    let ids: Vec<String> = (0..10).map(|i| format!("3@{i}")).collect();
+    for (i, id) in ids.iter().enumerate() {
+        nodes.push(copy_of(id, "1@1", json!({"h": i})));
+    }
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let all = sources(&nodes);
+    let sizes = measure(&all, std::slice::from_ref(&ids));
+    assert_eq!(sizes["3@3"], (9.0, 3.0));
+    assert_eq!(sizes["3@4"], (DEFAULT_SIZE.0, 4.0), "past the limit");
+    // What other groups hold changes nothing, so every computer gets the same.
+    let more = measure(&all, &[ids[5..].to_vec(), ids[..5].to_vec()]);
+    assert_eq!(more["3@8"], (9.0, 8.0));
+    assert_eq!(more["3@9"], (DEFAULT_SIZE.0, 9.0));
+    assert_eq!(more["3@4"], (DEFAULT_SIZE.0, 4.0));
 }
 
 #[test]
