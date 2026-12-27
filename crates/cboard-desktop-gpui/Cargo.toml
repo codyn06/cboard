@@ -19,6 +19,8 @@ test-seams = []
 
 [dependencies]
 gpui-kit = "1"
+# Pasted bitmaps become PNG, and WebP does for Word. Already in the tree through gpui.
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "tiff", "webp"] }
 cboard-core.workspace = true
 cboard-graph-layout.workspace = true
 cboard-canvas.workspace = true
@@ -56,4 +58,5 @@ cboard-desktop-gpui = { path = ".", features = ["test-seams"] }
 cboard-relay = { path = "../cboard-relay" }
 gpui-kit = { version = "1", features = ["test-support"] }
 png = "0.18"
+sha2.workspace = true
 tempfile.workspace = true

@@ -3,20 +3,25 @@
 //! Markdown has no underline, text colour, highlight, font, size, alignment or indent outside
 //! lists: the text is kept and the look is left out.
 
-use super::{blocks, encode_url, runs, Label, Run};
-use crate::notes::{Block, ListMarker, Page};
+use super::{blocks, encode_url, mime, runs, Label, Run};
+use crate::notes::{Block, ListMarker, Page, Picture};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use cboard_core::scene::RichBlockKind;
 
 pub fn to_markdown(pages: &[Page], label: Label) -> String {
     let mut out = String::new();
     // The open list items: their depth and the column their text starts at.
     let mut nest: Vec<(u8, usize)> = Vec::new();
+    // The data of the pictures, written after the text so that the text stays readable.
+    let mut pictures: Vec<String> = Vec::new();
     // An empty paragraph was left out since the last block written.
     let mut gap = false;
     for (block, marker) in blocks(pages) {
         let list = marker != ListMarker::None;
         let after_item = !nest.is_empty();
-        let text = if block.look.divider {
+        let text = if let Some(picture) = &block.picture {
+            picture_block(picture, &mut pictures)
+        } else if block.look.divider {
             "---".to_owned()
         } else if list {
             list_item(block, marker, &mut nest, label)
@@ -46,6 +51,34 @@ pub fn to_markdown(pages: &[Page], label: Label) -> String {
     }
     if !out.is_empty() {
         out.push('\n');
+    }
+    if !pictures.is_empty() {
+        out.push('\n');
+        for (i, data) in pictures.iter().enumerate() {
+            out.push_str(&format!("[picture-{}]: {data}\n", i + 1));
+        }
+    }
+    out
+}
+
+/// A picture and its caption; `pictures` takes the data it points at.
+fn picture_block(picture: &Picture, pictures: &mut Vec<String>) -> String {
+    let plain = |text: &str| {
+        let mut out = String::new();
+        escape(&text.replace(|c: char| c.is_control(), " "), &mut out);
+        out
+    };
+    let alt = plain(&picture.alt);
+    let mut out = match picture.data.as_deref().and_then(|d| Some((mime(d)?, d))) {
+        Some((mime, data)) => {
+            pictures.push(format!("data:{mime};base64,{}", STANDARD.encode(data)));
+            format!("![{alt}][picture-{}]", pictures.len())
+        }
+        None => format!("*\\[Picture not available: {alt}\\]*"),
+    };
+    let caption = plain(&picture.caption);
+    if !caption.trim().is_empty() {
+        out.push_str(&format!("\n\n*{}*", caption.trim()));
     }
     out
 }

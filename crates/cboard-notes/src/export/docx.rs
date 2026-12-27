@@ -1,7 +1,7 @@
 //! Word (`.docx`): a zip of a few WordprocessingML parts.
 
-use super::{blocks, encode_url, runs, Label, Run};
-use crate::notes::{Align, Block, DocFont, ListMarker, Page, MAX_INDENT};
+use super::{blocks, encode_url, mime, runs, Label, Run};
+use crate::notes::{Align, Block, DocFont, ListMarker, Page, Picture, MAX_INDENT};
 use cboard_core::scene::RichBlockKind;
 use std::io::{Cursor, Write};
 
@@ -16,8 +16,12 @@ pub fn to_docx(pages: &[Page], label: Label) -> Result<Vec<u8>, String> {
     let mut lists = Lists::default();
     let mut links: Vec<String> = Vec::new();
     let mut body = String::new();
+    let mut media: Vec<Media> = Vec::new();
     for (block, marker) in blocks(pages) {
-        paragraph(block, marker, &mut lists, &mut links, label, &mut body);
+        match &block.picture {
+            Some(p) => picture(block, p, &mut media, &mut body),
+            None => paragraph(block, marker, &mut lists, &mut links, label, &mut body),
+        }
     }
     if body.is_empty() {
         body.push_str("<w:p/>");
@@ -36,21 +40,38 @@ pub fn to_docx(pages: &[Page], label: Label) -> Result<Vec<u8>, String> {
             escape(url)
         ));
     }
+    for (i, m) in media.iter().enumerate() {
+        rels.push_str(&format!(
+            r#"<Relationship Id="rIdPic{}" Type="{R}/image" Target="{}"/>"#,
+            i + 1,
+            m.name
+        ));
+    }
     rels.push_str("</Relationships>");
     let package = format!(
         r#"{XML}<Relationships xmlns="{RELS}"><Relationship Id="rId1" Type="{R}/officeDocument" Target="word/document.xml"/></Relationships>"#
     );
-    zip_parts(&[
+    let parts = [
         ("[Content_Types].xml", content_types()),
         ("_rels/.rels", package),
         ("word/document.xml", document),
         ("word/styles.xml", styles()),
         ("word/numbering.xml", lists.xml()),
         ("word/_rels/document.xml.rels", rels),
-    ])
+    ];
+    let media: Vec<(String, &[u8])> = media
+        .iter()
+        .map(|m| (format!("word/{}", m.name), m.data))
+        .collect();
+    let all: Vec<(&str, &[u8])> = parts
+        .iter()
+        .map(|(name, text)| (*name, text.as_bytes()))
+        .chain(media.iter().map(|(name, data)| (name.as_str(), *data)))
+        .collect();
+    zip_parts(&all)
 }
 
-fn zip_parts(parts: &[(&str, String)]) -> Result<Vec<u8>, String> {
+fn zip_parts(parts: &[(&str, &[u8])]) -> Result<Vec<u8>, String> {
     let fail = |e: &dyn std::fmt::Display| format!("could not build the Word file: {e}");
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     // Stored, not compressed: text documents are small, and it needs no compressor.
@@ -58,9 +79,80 @@ fn zip_parts(parts: &[(&str, String)]) -> Result<Vec<u8>, String> {
         zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for (name, text) in parts {
         zip.start_file(*name, options).map_err(|e| fail(&e))?;
-        zip.write_all(text.as_bytes()).map_err(|e| fail(&e))?;
+        zip.write_all(text).map_err(|e| fail(&e))?;
     }
     Ok(zip.finish().map_err(|e| fail(&e))?.into_inner())
+}
+
+/// A picture's file in the package.
+struct Media<'a> {
+    name: String,
+    data: &'a [u8],
+}
+
+/// English Metric Units: to a screen pixel, to a twentieth of a point, and the text area of the
+/// page (6.5 by 9 inches).
+const EMU_PX: u64 = 9525;
+const EMU_TWIP: u64 = 635;
+const PAGE_W: u64 = 5_943_600;
+const PAGE_H: u64 = 8_229_600;
+
+/// A picture in a paragraph of its own, with its caption under it; a note where the file is
+/// missing.
+fn picture<'a>(block: &Block, picture: &'a Picture, media: &mut Vec<Media<'a>>, out: &mut String) {
+    let indent = u64::from(STEP * u32::from(block.look.indent.min(MAX_INDENT)));
+    let mut props = String::new();
+    if indent > 0 {
+        props.push_str(&format!(r#"<w:ind w:left="{indent}"/>"#));
+    }
+    // Control characters are not allowed in XML.
+    let clean = |text: &str| escape(&text.replace(|c: char| c.is_control(), " "));
+    let line = |out: &mut String, style: &str, text: &str| {
+        out.push_str(&format!(
+            r#"<w:p><w:pPr><w:pStyle w:val="{style}"/>{props}</w:pPr><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#
+        ));
+    };
+    let held = picture
+        .data
+        .as_deref()
+        .and_then(|d| Some((mime(d)?.strip_prefix("image/")?, d.as_slice())));
+    match held.zip(picture.size) {
+        Some(((kind, data), (w, h))) => {
+            let n = media.len() + 1;
+            media.push(Media {
+                name: format!("media/image{n}.{kind}"),
+                data,
+            });
+            let (w, h) = (u64::from(w.max(1)), u64::from(h.max(1)));
+            // No wider than the text, no taller than the page, never enlarged.
+            let mut cx = (w * EMU_PX).min(PAGE_W.saturating_sub(indent * EMU_TWIP).max(EMU_PX));
+            let mut cy = cx * h / w;
+            if cy > PAGE_H {
+                cy = PAGE_H;
+                cx = cy * w / h;
+            }
+            let (cx, cy) = (cx.max(1), cy.max(1));
+            let alt = clean(&picture.alt);
+            let pic = "http://schemas.openxmlformats.org/drawingml/2006/picture";
+            let main = "http://schemas.openxmlformats.org/drawingml/2006/main";
+            let wp = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
+            out.push_str("<w:p>");
+            if !props.is_empty() {
+                out.push_str(&format!("<w:pPr>{props}</w:pPr>"));
+            }
+            out.push_str(&format!(
+                r#"<w:r><w:drawing><wp:inline xmlns:wp="{wp}" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="{cx}" cy="{cy}"/><wp:docPr id="{n}" name="Picture {n}" descr="{alt}"/><a:graphic xmlns:a="{main}"><a:graphicData uri="{pic}"><pic:pic xmlns:pic="{pic}"><pic:nvPicPr><pic:cNvPr id="{n}" name="image{n}.{kind}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="rIdPic{n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"#
+            ));
+        }
+        None => line(
+            out,
+            "Caption",
+            &format!("[Picture not available: {}]", clean(&picture.alt)),
+        ),
+    }
+    if !picture.caption.trim().is_empty() {
+        line(out, "Caption", &clean(picture.caption.trim()));
+    }
 }
 
 fn escape(text: &str) -> String {
@@ -314,7 +406,7 @@ impl Lists {
 fn content_types() -> String {
     let main = "application/vnd.openxmlformats-officedocument.wordprocessingml";
     format!(
-        r#"{XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="{main}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{main}.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="{main}.numbering+xml"/></Types>"#
+        r#"{XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Default Extension="webp" ContentType="image/webp"/><Override PartName="/word/document.xml" ContentType="{main}.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="{main}.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="{main}.numbering+xml"/></Types>"#
     )
 }
 
@@ -333,6 +425,7 @@ fn styles() -> String {
     out.push_str(concat!(
         r#"<w:style w:type="paragraph" w:styleId="Quote"><w:name w:val="Quote"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:ind w:left="720"/></w:pPr><w:rPr><w:i/><w:iCs/><w:color w:val="595959"/></w:rPr></w:style>"#,
         r#"<w:style w:type="paragraph" w:styleId="Code"><w:name w:val="Code"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:pPr><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:sz w:val="20"/><w:szCs w:val="20"/></w:rPr></w:style>"#,
+        r#"<w:style w:type="paragraph" w:styleId="Caption"><w:name w:val="caption"/><w:basedOn w:val="Normal"/><w:qFormat/><w:rPr><w:i/><w:iCs/><w:color w:val="595959"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr></w:style>"#,
         r#"<w:style w:type="paragraph" w:styleId="ListParagraph"><w:name w:val="List Paragraph"/><w:basedOn w:val="Normal"/><w:qFormat/><w:pPr><w:spacing w:after="40"/></w:pPr></w:style>"#,
         r#"<w:style w:type="character" w:styleId="InlineCode"><w:name w:val="Inline Code"/><w:rPr><w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/><w:shd w:val="clear" w:color="auto" w:fill="F2F2F2"/></w:rPr></w:style>"#,
         r#"<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>"#,

@@ -3,6 +3,7 @@
 use super::{DocMenu, NotebooksView};
 use crate::{export_file::replace_file, notebooks_model::LoadState, theme::Palette};
 use cboard_notes::export::{export_document, file_name, ExportFormat};
+use cboard_notes::notes::Page;
 use gpui_kit::{
     div, px, AnyElement, AppContext as _, Context, InteractiveElement as _, IntoElement as _,
     MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled as _,
@@ -41,17 +42,24 @@ impl NotebooksView {
         }
     }
 
-    /// Asks where to save, then writes the document as it is now, typed text included. Reading is
-    /// all it does, so a read-only project can export too.
+    /// Fetches the files of the document's pictures, then saves it.
     fn export(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
         self.doc_menu = None;
         cx.notify();
+        self.with_picture_files(format, cx, move |view, pages, cx| {
+            view.save_export(format, &pages, cx)
+        });
+    }
+
+    /// Asks where to save, then writes the document as it is now, typed text included. Reading is
+    /// all it does, so a read-only project can export too.
+    fn save_export(&mut self, format: ExportFormat, pages: &[Page], cx: &mut Context<Self>) {
         let bytes = if self.state.pages.is_empty() {
             Err("there is no open document".to_owned())
         } else if self.state.pages_truncated {
             Err("the document is too large to load in full".to_owned())
         } else {
-            export_document(format, &self.state.pages, &|t| self.cite_label(t))
+            export_document(format, pages, &|t| self.cite_label(t))
         };
         let bytes = match bytes {
             Ok(bytes) => bytes,

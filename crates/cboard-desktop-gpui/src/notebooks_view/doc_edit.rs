@@ -1024,6 +1024,9 @@ impl NotebooksView {
     }
 
     pub(super) fn ed_paste(&mut self, cx: &mut Context<Self>) {
+        if self.paste_pictures(cx) {
+            return;
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
             self.ed.pending = None;
             // A pasted line break is a new block: its own step, never merged into typing.
@@ -1228,6 +1231,7 @@ impl NotebooksView {
         }
         self.ed.focus.focus(window, cx);
         self.doc_menu = None;
+        self.pictures.describing = None;
         if self.ed_blocks().is_empty() && !self.state.pages.is_empty() {
             // A new document has no block yet: the first click makes the paragraph to write in.
             self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
@@ -1293,7 +1297,7 @@ impl NotebooksView {
             && ev.click_count <= 1
             && blocks
                 .last()
-                .is_some_and(|b| de::is_divider(b) || !de::text_of(b).is_empty())
+                .is_some_and(|b| de::is_object(b) || !de::text_of(b).is_empty())
         {
             self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
                 blocks.push(de::blank(ids.next()));
@@ -1632,7 +1636,7 @@ impl NotebooksView {
             let ix = ix.min(blocks.len() - 1);
             let empty = de::text_of(&blocks[ix]).is_empty()
                 && DocBlock::of(&blocks[ix]) == DocBlock::Paragraph
-                && !de::is_divider(&blocks[ix]);
+                && !de::is_object(&blocks[ix]);
             let rule = if empty {
                 blocks[ix].look.divider = true;
                 ix

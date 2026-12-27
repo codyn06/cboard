@@ -6,7 +6,9 @@
 
 mod doc_edit;
 mod export;
+mod images;
 mod pdf;
+mod pictures;
 
 use crate::context_menu::{self, PendingPress};
 use crate::{
@@ -538,6 +540,7 @@ pub struct NotebooksView {
     pending_export: Option<cboard_notes::export::ExportFormat>,
     /// The editor of a document: selection, undo and the save queue.
     ed: doc_edit::DocEd,
+    pictures: pictures::PictureUi,
     emitted: NotebookSelection,
     select_last_page: bool,
     /// A notebook was asked for before the list was read: its title depends on the others'.
@@ -787,6 +790,7 @@ impl NotebooksView {
             pending_edit_text: None,
             pending_export: None,
             ed: doc_edit::DocEd::new(cx.focus_handle()),
+            pictures: pictures::PictureUi::new(window, cx),
             renaming: None,
             rename_input,
             pending_rename_text: None,
@@ -3037,6 +3041,7 @@ impl Render for NotebooksView {
         }
         self.run_pending_export(cx);
         self.pdf.cache.begin();
+        self.want_pictures();
         let sidebar = self.render_sidebar(p, cx);
         let strip = if self.documents {
             None
@@ -3051,7 +3056,7 @@ impl Render for NotebooksView {
             open.view.update(cx, |v, cx| v.set_theme_mode(mode, cx));
         }
         let ink_picker = self.render_ink_picker(cx);
-        self.load_page_images(cx);
+        self.load_images(cx);
         div()
             .id("notebooks-surface")
             .test_support()
@@ -3117,11 +3122,13 @@ impl Render for NotebooksView {
                         view.set_align(Align::Justify, window, cx)
                     }))
             })
-            .when(!self.documents, |this| {
-                this.on_drop(cx.listener(|view, files: &ExternalPaths, _, cx| {
+            .on_drop(cx.listener(|view, files: &ExternalPaths, window, cx| {
+                if view.documents {
+                    view.drop_pictures(files.paths(), Some(window.mouse_position()), cx)
+                } else {
                     view.drop_files(files.paths(), cx)
-                }))
-            })
+                }
+            }))
             .size_full()
             .flex()
             .overflow_hidden()
@@ -5054,6 +5061,16 @@ impl NotebooksView {
                     column = column.child(self.render_divider(b, p, cx));
                     continue;
                 }
+                if b.picture.is_some() {
+                    let selected = page_active
+                        && if sel.is_empty() {
+                            sel.head.block == ix
+                        } else {
+                            (lo.block..=hi.block).contains(&ix)
+                        };
+                    column = column.child(self.render_picture(b, selected, p, cx));
+                    continue;
+                }
                 let kind = DocBlock::of(b);
                 let (own_size, bold, code) = doc_block_style(kind);
                 // The size is in points, as in Google Docs; the screen takes pixels.
@@ -5691,6 +5708,9 @@ impl NotebooksView {
                     })
                     .when(!self.editable, |this| {
                         this.child(div().text_color(p.warn).child("Read only"))
+                    })
+                    .when(self.docs_live() && page_count > 0, |this| {
+                        this.child(self.picture_button(p, cx))
                     })
                     .when(self.documents && page_count > 0, |this| {
                         this.child(self.export_button(p, cx))

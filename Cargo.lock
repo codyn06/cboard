@@ -1242,11 +1242,13 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "gpui-kit",
+ "image",
  "ksni",
  "png",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tokio-tungstenite",
@@ -1270,6 +1272,7 @@ dependencies = [
 name = "cboard-notes"
 version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "cboard-canvas",
  "cboard-core",
  "markdown",
@@ -1323,6 +1326,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hayro",
  "hmac 0.12.1",
+ "image",
  "loro",
  "percent-encoding",
  "rusqlite",

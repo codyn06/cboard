@@ -29,6 +29,7 @@ fn rich(kind: RichBlockKind, spans: Vec<Span>) -> Block {
         y: None,
         w: None,
         look: BlockLook::default(),
+        picture: None,
     }
 }
 
@@ -794,4 +795,94 @@ fn a_very_long_document_keeps_every_block_in_order() {
     assert_eq!(p[5000].text().len(), 200_000);
     let out = md(blocks);
     assert!(out.contains("\n5000. item 4999 "));
+}
+
+fn picture(size: Option<(u32, u32)>, alt: &str, caption: &str, data: Option<&[u8]>) -> Block {
+    let mut b = para("");
+    b.picture = Some(Box::new(crate::notes::Picture {
+        asset: Some("a".repeat(64)),
+        size,
+        alt: alt.into(),
+        caption: caption.into(),
+        data: data.map(|d| std::sync::Arc::new(d.to_vec())),
+    }));
+    b
+}
+
+const PNG: &[u8] = b"\x89PNG\r\n\x1a\nrest";
+const JPEG: &[u8] = &[0xff, 0xd8, 0xff, 0xe0, 1, 2];
+
+#[test]
+fn pictures_are_data_links_in_markdown_with_the_data_at_the_end() {
+    let text = md(vec![
+        para("Before"),
+        picture(Some((4, 2)), "A [cat] *here*", "Tom_1", Some(PNG)),
+        picture(Some((4, 2)), "", "", Some(JPEG)),
+        picture(None, "Gone", "", None),
+        para("After"),
+    ]);
+    assert_eq!(
+        text,
+        "Before\n\n![A \\[cat\\] \\*here\\*][picture-1]\n\n*Tom\\_1*\n\n![][picture-2]\n\n\
+         *\\[Picture not available: Gone\\]*\n\nAfter\n\n\
+         [picture-1]: data:image/png;base64,iVBORw0KGgpyZXN0\n\
+         [picture-2]: data:image/jpeg;base64,/9j/4AEC\n"
+    );
+    // A reader takes them as two images.
+    let tree = ::markdown::to_mdast(&text, &::markdown::ParseOptions::gfm()).unwrap();
+    let seen = format!("{tree:?}");
+    assert_eq!(seen.matches("ImageReference").count(), 2, "{seen}");
+}
+
+#[test]
+fn pictures_are_embedded_in_the_word_file_in_proportion_and_within_the_page() {
+    let mut narrow = picture(Some((2000, 1000)), "Wide & <tall>", "A caption", Some(PNG));
+    narrow.look.indent = 2;
+    let bytes = to_docx(
+        &doc(vec![
+            picture(Some((100, 50)), "Small", "", Some(JPEG)),
+            narrow,
+            picture(Some((10, 4000)), "Tall", "", Some(PNG)),
+            picture(None, "Gone", "", None),
+        ]),
+        &label,
+    )
+    .unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut part = |name: &str| {
+        let mut out = Vec::new();
+        zip.by_name(name).unwrap().read_to_end(&mut out).unwrap();
+        out
+    };
+    assert_eq!(part("word/media/image1.jpeg"), JPEG);
+    assert_eq!(part("word/media/image2.png"), PNG);
+    let types = String::from_utf8(part("[Content_Types].xml")).unwrap();
+    assert!(types.contains(r#"Extension="png" ContentType="image/png""#));
+    assert!(types.contains(r#"Extension="jpeg" ContentType="image/jpeg""#));
+    let rels = String::from_utf8(part("word/_rels/document.xml.rels")).unwrap();
+    assert!(rels.contains(r#"Id="rIdPic1""#) && rels.contains(r#"Target="media/image1.jpeg""#));
+    let document = String::from_utf8(part("word/document.xml")).unwrap();
+    let xml = roxmltree::Document::parse(&document).unwrap();
+    let all = |tag: &str, attr: &str| -> Vec<String> {
+        xml.descendants()
+            .filter(|n| n.tag_name().name() == tag)
+            .filter_map(|n| {
+                n.attributes()
+                    .find(|a| a.name() == attr)
+                    .map(|a| a.value().to_owned())
+            })
+            .collect()
+    };
+    // 9525 EMU to a pixel; the text area is 6.5 by 9 inches, less the indent.
+    assert_eq!(all("extent", "cx"), ["952500", "5029200", "20574"]);
+    assert_eq!(all("extent", "cy"), ["476250", "2514600", "8229600"]);
+    assert_eq!(all("docPr", "descr"), ["Small", "Wide & <tall>", "Tall"]);
+    assert_eq!(all("blip", "embed"), ["rIdPic1", "rIdPic2", "rIdPic3"]);
+    let words: String = xml
+        .descendants()
+        .filter(|n| n.tag_name().name() == "t")
+        .filter_map(|n| n.text())
+        .collect::<Vec<_>>()
+        .join("|");
+    assert_eq!(words, "A caption|[Picture not available: Gone]");
 }
