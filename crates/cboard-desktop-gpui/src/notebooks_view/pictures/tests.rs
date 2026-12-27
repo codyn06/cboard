@@ -230,6 +230,8 @@ fn pictures_are_inserted_shown_described_deleted_and_brought_back(cx: &mut TestA
         shows(window, v, 0) && shows(window, v, 1)
     });
     assert_eq!(open.shape(cx), ["<Wide>", "<Small>", ""]);
+    // The server's reply replaces the ids that new blocks start with.
+    open.saved(cx);
     // As wide as the page at most, and never enlarged.
     let ids: Vec<String> = open.blocks(cx).iter().map(|b| b.id.clone()).collect();
     let size_of = |cx: &mut TestAppContext, id: &str| {
@@ -240,7 +242,6 @@ fn pictures_are_inserted_shown_described_deleted_and_brought_back(cx: &mut TestA
     };
     assert_eq!(size_of(cx, &ids[0]), (680.0, 340.0));
     assert_eq!(size_of(cx, &ids[1]), (40.0, 20.0));
-    open.saved(cx);
     assert_eq!(shape(&live.saved()), ["<Wide>", "<Small>", ""]);
 
     // A click selects; the button opens the two fields.
