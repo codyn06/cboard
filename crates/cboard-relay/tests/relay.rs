@@ -115,6 +115,24 @@ async fn relay_auth_large_blobs_and_restart_recovery() {
             .status(),
         200
     );
+    for (hash, token, expected) in [
+        (&sha, token.as_str(), 200),
+        (&"0".repeat(64), token.as_str(), 404),
+        (&sha, "wrong", 401),
+    ] {
+        let asked = http
+            .head(format!("{base}/rooms/{room_id}/blobs/{hash}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(asked.status(), expected);
+        // The file itself is not read to answer.
+        assert_ne!(
+            asked.headers().get("content-type").map(|v| v.as_bytes()),
+            Some(&b"image/png"[..])
+        );
+    }
     let downloaded = http
         .get(format!("{base}/rooms/{room_id}/blobs/{sha}"))
         .header("Authorization", format!("Bearer {token}"))
