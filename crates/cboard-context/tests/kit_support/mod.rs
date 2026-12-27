@@ -218,12 +218,5 @@ pub fn write(root: &Path, rel: &str, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// A port that refuses connections until this test process exits: bound, never listening, so no
-/// other process can take it.
-pub fn closed_port() -> u16 {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    std::mem::forget(socket);
-    port
-}
+/// Refuses connections: nothing listens on port 1, and the system never gives it to another test.
+pub const CLOSED_PORT: u16 = 1;

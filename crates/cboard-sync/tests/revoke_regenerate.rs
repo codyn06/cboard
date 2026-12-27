@@ -63,12 +63,8 @@ fn relay_room_count(db_path: &PathBuf) -> i64 {
         .unwrap()
 }
 
-async fn closed_port_url() -> String {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    format!("http://{addr}")
-}
+/// Refuses connections: nothing listens on port 1, and the system never gives it to another test.
+const CLOSED_URL: &str = "http://127.0.0.1:1";
 
 #[tokio::test]
 async fn revoke_handles_missing_unshared_shared_and_idempotency() {
@@ -152,7 +148,7 @@ async fn revoke_against_closed_port_cleans_local_with_warning() {
     let _ = a.mgr.share(&pid, &relay.url, None).await.unwrap();
 
     // Point stored relay_url at a closed port to simulate an unreachable relay.
-    let dead_url = closed_port_url().await;
+    let dead_url = CLOSED_URL;
     a.db.write(|conn| {
         conn.execute(
             "UPDATE project_sync_rooms SET relay_url = ?2 WHERE project_id = ?1",
@@ -289,10 +285,10 @@ async fn regenerate_rotates_rooms_and_enforces_create_before_revoke() {
     assert_eq!(relay_room_count(&relay_db), 2);
 
     // 5. CREATE-BEFORE-REVOKE: unreachable relay URL must also preserve existing working rooms
-    let dead_url = closed_port_url().await;
+    let dead_url = CLOSED_URL;
     let err = a
         .mgr
-        .regenerate(&pid, Some(&dead_url), Some("good-key"))
+        .regenerate(&pid, Some(dead_url), Some("good-key"))
         .await
         .expect_err("unreachable relay must fail regenerate");
     assert!(matches!(err, SyncError::Http(_)), "got {err:?}");
@@ -478,7 +474,7 @@ async fn regenerate_reports_warning_when_old_room_delete_fails() {
     let _old = a.mgr.share(&pid, &relay_1.url, None).await.unwrap();
 
     // Point old relay_url at a closed port so deleting the old rooms fails while creating on relay_2 succeeds.
-    let dead_url = closed_port_url().await;
+    let dead_url = CLOSED_URL;
     a.db.write(|conn| {
         conn.execute(
             "UPDATE project_sync_rooms SET relay_url = ?2 WHERE project_id = ?1",

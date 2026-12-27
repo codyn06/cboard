@@ -38,15 +38,8 @@ fn repo(config: Option<Value>) -> tempfile::TempDir {
     dir
 }
 
-/// A port that refuses connections until this test process exits: bound, never listening, so no
-/// other process can take it.
-fn closed_port() -> u16 {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    std::mem::forget(socket);
-    port
-}
+/// Refuses connections: nothing listens on port 1, and the system never gives it to another test.
+const CLOSED_PORT: u16 = 1;
 
 // --- headers ---
 
@@ -147,7 +140,7 @@ async fn brief_is_silent_outside_a_bound_repository() {
 
 #[tokio::test]
 async fn brief_fails_fast_when_the_local_server_is_down_and_formats_the_fallback() {
-    let port = closed_port();
+    let port = CLOSED_PORT;
     let dir = repo(Some(json!({
         "server": format!("http://127.0.0.1:{port}"),
         "projectId": PROJECT,

@@ -12,7 +12,7 @@ use cboard_context::kit::check::{connect_check, CheckOptions};
 use cboard_context::kit::drift::{is_older, latest_version};
 use cboard_context::kit::wait::{WakeOptions, WAKE_MESSAGE};
 use kit_support::{
-    closed_port, env, folder, mcp_ok, mcp_tool_error, repo, tool_name, write, Mock, Resp, PROJECT,
+    env, folder, mcp_ok, mcp_tool_error, repo, tool_name, write, Mock, Resp, CLOSED_PORT, PROJECT,
 };
 use serde_json::{json, Value};
 
@@ -964,7 +964,7 @@ async fn local_check_reports_unhealthy_unreachable_and_unconfigured() {
     assert_eq!(code, 1);
     assert!(message.contains("unhealthy (HTTP 503)"), "{message}");
 
-    let closed = closed_port();
+    let closed = CLOSED_PORT;
     let dir = repo(Some(config(&format!("http://127.0.0.1:{closed}"))));
     let r = connect_check(&env(&[]), dir.path(), &CheckOptions::default()).await;
     assert_eq!(r.code, 1);
@@ -1091,7 +1091,7 @@ async fn a_local_server_that_ignores_the_binding_gives_no_fresh_brief() {
 
 #[tokio::test]
 async fn a_down_local_server_is_unavailable_within_the_wait_limit() {
-    let port = closed_port();
+    let port = CLOSED_PORT;
     let (brief, took) = local_brief(
         &format!("http://127.0.0.1:{port}"),
         std::time::Duration::from_secs(1),
@@ -1131,7 +1131,7 @@ async fn a_stalled_healthz_cannot_outlast_the_wait_limit() {
 
 #[tokio::test]
 async fn a_down_local_server_falls_back_to_a_stale_cache_named_local() {
-    let port = closed_port();
+    let port = CLOSED_PORT;
     let url = format!("http://127.0.0.1:{port}");
     let dir = folder(Some(json!({"server": url, "projectId": PROJECT})));
     write(

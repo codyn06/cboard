@@ -33,15 +33,8 @@ fn command(cwd: &Path) -> Command {
     c
 }
 
-/// A port that refuses connections until this test process exits: bound, never listening, so no
-/// other process can take it.
-fn closed_port() -> u16 {
-    let socket = tokio::net::TcpSocket::new_v4().unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let port = socket.local_addr().unwrap().port();
-    std::mem::forget(socket);
-    port
-}
+/// Refuses connections: nothing listens on port 1, and the system never gives it to another test.
+const CLOSED_PORT: u16 = 1;
 
 /// A database with one project; returns (data dir, project id).
 fn database(title: &str) -> (tempfile::TempDir, String) {
@@ -162,10 +155,7 @@ impl Drop for Mcp {
 #[test]
 fn mcp_answers_offline_from_the_database_of_a_local_project() {
     let (data, project) = database("Offline project");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let mut mcp = Mcp::start(repo.path(), data.path(), &[]);
 
     let init = mcp.initialize();
@@ -195,10 +185,7 @@ fn mcp_answers_offline_from_the_database_of_a_local_project() {
 #[test]
 fn mcp_keeps_stdout_clean_for_bad_input() {
     let (data, project) = database("Noise");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let mut mcp = Mcp::start(repo.path(), data.path(), &[]);
     mcp.initialize();
     writeln!(mcp.stdin, "this is not json").unwrap();
@@ -302,10 +289,7 @@ fn mcp_hosted_without_a_token_is_an_error_not_a_fallback() {
 #[test]
 fn mcp_finds_the_repository_from_the_clients_workspace_roots() {
     let (data, project) = database("Rooted");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let sub = repo.path().join("src");
     std::fs::create_dir(&sub).unwrap();
     // The server runs in a folder with no .cboard.json; only the roots point at the repository.
@@ -516,7 +500,7 @@ fn mcp_rebinds_dynamically_on_roots_list_changed() {
             .unwrap()
             .to_owned()
     };
-    let server = format!("http://127.0.0.1:{}", closed_port());
+    let server = format!("http://127.0.0.1:{}", CLOSED_PORT);
     let repo_a = repo(&server, Some(&project_a));
     let repo_b = repo(&server, Some(&project_b));
     let elsewhere = tempfile::tempdir().unwrap();
@@ -598,10 +582,7 @@ fn titles(data_dir: &Path) -> Vec<String> {
 #[test]
 fn init_is_a_no_op_when_the_repository_is_already_bound() {
     let (data, project) = database("Bound");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let before = std::fs::read_to_string(repo.path().join(".cboard.json")).unwrap();
     let (code, out, err) = init(repo.path(), data.path(), &[]);
     assert_eq!(code, 0, "{err}");
@@ -627,7 +608,7 @@ fn init_is_a_no_op_when_the_repository_is_already_bound() {
 #[test]
 fn init_matches_a_project_by_title_ignoring_case_or_creates_one() {
     let (data, existing) = database("My App");
-    let server = format!("http://127.0.0.1:{}", closed_port());
+    let server = format!("http://127.0.0.1:{}", CLOSED_PORT);
 
     let repo_a = repo(&server, None);
     let (code, out, err) = init(repo_a.path(), data.path(), &["--name", "my app"]);
@@ -669,7 +650,7 @@ fn init_refuses_an_ambiguous_title_and_writes_nothing() {
         let user = ensure_local_user(&db, &SystemIdGen, now).unwrap();
         projects::create(&db, &SystemIdGen, now, &user, "dup title", "private").unwrap();
     }
-    let repo = repo(&format!("http://127.0.0.1:{}", closed_port()), None);
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), None);
     let before = std::fs::read_to_string(repo.path().join(".cboard.json")).unwrap();
     let (code, _, err) = init(repo.path(), data.path(), &["--name", "DUP TITLE"]);
     assert_eq!(code, 2);
