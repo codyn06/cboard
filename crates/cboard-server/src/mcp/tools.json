@@ -1606,7 +1606,7 @@
   },
   {
     "name": "graph_health",
-    "description": "Read-only gap report for a project: orphan knowledge nodes, stale open work (older than 7 days), active status/handoff notes (more than one means supersede), statuses outside the vocabulary, and stale document pages (cited nodes changed since the page was written; refresh them by revising the page). Counts plus up to 5 examples each.",
+    "description": "Read-only gap report for a project: orphan knowledge nodes, stale open work (older than 7 days), active status/handoff notes (more than one means supersede), statuses outside the vocabulary, stale document pages (cited nodes changed since the page was written; refresh them by revising the page), bodies over 6,000 characters (tooLarge: split them), bodies under 40 characters (tooThin: questions, sources and milestones are exempt), and near-duplicates (nearDuplicates: nodes of the same type that the duplicate check would refuse today, each with one earlier match; status updates, handoff notes and pairs joined by contradicts or supersedes are left out). These three skip code, document pages and nodes mirrored from repository docs or GitHub issues. Report only. Counts plus up to 5 examples each.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",

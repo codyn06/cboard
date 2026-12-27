@@ -4853,6 +4853,49 @@
             "status": "bogus-status"
           }
         ]
+      },
+      "tooLarge": {
+        "count": 0,
+        "examples": []
+      },
+      "tooThin": {
+        "count": 7,
+        "examples": [
+          {
+            "id": "<uuid#16>",
+            "type": "claim",
+            "title": "Pelicans migrate along coastlines",
+            "status": null
+          },
+          {
+            "id": "<uuid#18>",
+            "type": "decision",
+            "title": "Capture goldens from Node",
+            "status": "accepted"
+          },
+          {
+            "id": "<uuid#19>",
+            "type": "requirement",
+            "title": "Rust port matches the contract",
+            "status": null
+          },
+          {
+            "id": "<uuid#24>",
+            "type": "task",
+            "title": "Lonely task node",
+            "status": "bogus-status"
+          },
+          {
+            "id": "<uuid#27>",
+            "type": "claim",
+            "title": "A public-flagged claim",
+            "status": null
+          }
+        ]
+      },
+      "nearDuplicates": {
+        "count": 0,
+        "examples": []
       }
     },
     "status": 200
