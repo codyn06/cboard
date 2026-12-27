@@ -687,6 +687,53 @@ fn text_styles_colours_and_links_are_run_properties_and_relationships() {
     assert_eq!(targets, ["https://e.com/?a=1&b=%22%3C2%3E%22"]);
 }
 
+/// The words of a one-link paragraph and the link targets written for it.
+fn linked(address: &str) -> (String, Vec<String>) {
+    let docx = Docx::open(vec![rich(
+        RichBlockKind::Paragraph,
+        spans(json!([{"insert": "words", "attributes": {"link": address}}])),
+    )]);
+    let text = docx.paragraphs()[0].text();
+    let rels = docx.xml("word/_rels/document.xml.rels");
+    let targets = rels
+        .descendants()
+        .filter(|n| n.attribute("TargetMode") == Some("External"))
+        .map(|n| n.attribute("Target").unwrap().to_owned())
+        .collect();
+    (text, targets)
+}
+
+#[test]
+fn a_link_that_is_not_a_uri_is_written_as_plain_text() {
+    for bad in [
+        "http://[",
+        "http://a/%zz",
+        "http://a/100%",
+        "https://[::1/x",
+        "http://a:port/",
+        "http://a/#one#two",
+    ] {
+        assert_eq!(linked(bad), ("words".to_owned(), vec![]), "{bad}");
+    }
+}
+
+#[test]
+fn a_valid_address_stays_as_it_is() {
+    for good in [
+        "http://[::1]:8080/a?q=1#frag",
+        "https://e.com/a%20b%C3%A9",
+        "https://bücher.example/straße?q=ü#ö",
+        "mailto:a@e.com?subject=Hi",
+    ] {
+        assert_eq!(linked(good).1, [good]);
+    }
+    // Brackets after the host are common in query strings; escaped, the link still works.
+    assert_eq!(
+        linked("https://e.com/?a[0]=1").1,
+        ["https://e.com/?a%5B0%5D=1"]
+    );
+}
+
 #[test]
 fn each_numbered_list_restarts_and_nesting_keeps_its_level() {
     use ListStyle::{Bullet, Numbered, Task};

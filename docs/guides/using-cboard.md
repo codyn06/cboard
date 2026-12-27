@@ -101,11 +101,17 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
-## Export a document
+## Export
+
+Export works in a read-only project and includes text you are still typing. If you type a file name
+without its extension, cboard adds it; if a file with that longer name already exists, cboard does not
+replace it and says so.
+
+### A document
 
 In **Documents**, open a document and choose **Export** beside its title, or run **Export Document as
 Word** or **Export Document as Markdown** from the command palette (Ctrl+K). The save dialog suggests
-the title as the file name. Export works in a read-only project.
+the title as the file name.
 
 - **Word (`.docx`)** keeps headings, paragraphs, quotes, lists, code, dividers, text styles and
   colours, fonts, sizes, alignment, indents and links. Open it in Word, LibreOffice or Google Docs.
@@ -114,6 +120,26 @@ the title as the file name. Export works in a read-only project.
   indent outside lists, so that text is written plain.
 
 Ink drawn on a document is not exported.
+
+A link whose address is not a valid URI is written to Word as plain text.
+
+### A canvas
+
+Choose **Export** in the canvas toolbar, or run **Export Canvas as SVG**, **PNG** or **PDF** from the
+command palette. With one frame selected you get that frame and what is in it, at exactly its size.
+Otherwise you get the open page, cropped to its content with a margin. Colours are those of the light
+theme; selection, guides and the grid are left out.
+
+- **PNG** is twice the size on screen. A very large page is refused: export it as SVG or PDF.
+- **PDF** keeps text you can select and search, with its fonts embedded.
+- **SVG** keeps text as text and names the fonts without embedding them, so it can look different on a
+  computer without those fonts.
+
+### A notebook
+
+Choose **Export** beside the notebook's title, or run **Export Notebook as PDF** (every page, in order)
+or **Export Notebook Page as PNG** (the open page) from the command palette. Pages keep their paper,
+ink, highlighter and text boxes. An imported PDF's page picture is not exported.
 
 ## PDF files
 

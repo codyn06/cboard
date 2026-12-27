@@ -146,8 +146,9 @@ fn paragraph(
         let n = rest.iter().take_while(|r| r.style.href == *href).count();
         let (group, tail) = rest.split_at(n);
         rest = tail;
-        if let Some(href) = href {
-            let url = encode_url(href, " \"<>\\^`{|}");
+        let url = href.as_deref().and_then(target);
+        let linked = url.is_some();
+        if let Some(url) = url {
             let at = links.iter().position(|l| *l == url).unwrap_or_else(|| {
                 links.push(url);
                 links.len() - 1
@@ -155,27 +156,47 @@ fn paragraph(
             out.push_str(&format!(r#"<w:hyperlink r:id="rId{}">"#, at + 3));
         }
         for run in group {
-            text_run(block, run, out);
+            text_run(block, run, linked, out);
         }
-        if href.is_some() {
+        if linked {
             out.push_str("</w:hyperlink>");
         }
     }
     out.push_str("</w:p>");
 }
 
+/// The relationship target of a link to `href`; `None` when it is not a URI even once escaped,
+/// because Word then refuses to open the whole file.
+fn target(href: &str) -> Option<String> {
+    let url = encode_url(href, " \"<>\\^`{|}");
+    // Brackets belong around an IPv6 host; further on, as in `?a[0]=1`, they are escaped.
+    let host = url.find("://").map_or(0, |i| i + 3);
+    let tail = url[host..]
+        .find(['/', '?', '#'])
+        .map_or(url.len(), |i| host + i);
+    let url = format!("{}{}", &url[..tail], encode_url(&url[tail..], "[]"));
+    // Word takes other scripts as they are; the parser knows ASCII only.
+    let ascii: String = url
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { 'a' })
+        .collect();
+    fluent_uri::Uri::parse(ascii.as_str())
+        .is_ok()
+        .then_some(url)
+}
+
 fn heading(block: &Block) -> usize {
     usize::from(block.level.clamp(1, 3) - 1)
 }
 
-fn text_run(block: &Block, run: &Run, out: &mut String) {
+fn text_run(block: &Block, run: &Run, linked: bool, out: &mut String) {
     let style = &run.style;
     let rtl = run.text.chars().any(is_rtl);
     // In the order the schema asks for.
     let mut props = String::new();
     if style.code {
         props.push_str(r#"<w:rStyle w:val="InlineCode"/>"#);
-    } else if style.href.is_some() {
+    } else if linked {
         props.push_str(r#"<w:rStyle w:val="Hyperlink"/>"#);
     }
     let font = match block.look.font {

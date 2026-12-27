@@ -1,3 +1,5 @@
+mod export;
+
 use crate::{
     api::{is_loopback_base_url, ApiClient, SessionInfo, WsEvent},
     canvas_view::{
@@ -491,8 +493,8 @@ pub struct CboardApp {
     docs_mine: bool,
     /// A notebook (false) or document (true) to create once its view exists.
     pending_create: Option<bool>,
-    /// A document export chosen in the palette, for the Documents view once it exists.
-    pending_export: Option<cboard_notes::export::ExportFormat>,
+    /// An export chosen in the palette, for its tab once that can read what is exported.
+    pending_export: Option<CommandKind>,
     user_doc_selection: NotebookSelection,
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
@@ -4793,10 +4795,10 @@ impl CboardApp {
             CommandKind::Share => self.open_share(cx),
             CommandKind::NewNotebook => self.create_notes(false, window_opt.as_deref_mut(), cx),
             CommandKind::NewDocument => self.create_notes(true, window_opt.as_deref_mut(), cx),
-            CommandKind::ExportDocument(format) => {
-                self.docs_mine = true;
-                self.pending_export = Some(format);
-                self.switch_surface(Surface::Documents, window_opt.as_deref_mut(), cx);
+            what @ (CommandKind::ExportDocument(_)
+            | CommandKind::ExportCanvas(_)
+            | CommandKind::ExportNotebook(_)) => {
+                self.start_export(what, window_opt.as_deref_mut(), cx)
             }
             CommandKind::ToggleTheme => {
                 let next = match self.theme_mode {
@@ -4959,6 +4961,7 @@ impl CboardApp {
                 self.maybe_flush_ws_refetch(cx);
             }
             CanvasViewportEvent::UserNavigated => self.stop_following(cx),
+            CanvasViewportEvent::RequestExport(format) => self.export_canvas(format, cx),
             CanvasViewportEvent::RequestUndo => {
                 self.trigger_undo(cx);
             }
@@ -5379,12 +5382,7 @@ impl Render for CboardApp {
                 view.update(cx, |n, cx| n.create_notebook(cx));
             }
         }
-        if let Some(format) = self.pending_export {
-            if let Some(view) = self.user_docs.clone() {
-                self.pending_export = None;
-                view.update(cx, |n, cx| n.request_export(format, cx));
-            }
-        }
+        self.run_pending_export(cx);
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
                 p,

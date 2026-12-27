@@ -9643,3 +9643,220 @@ fn a_document_that_did_not_load_in_full_is_not_exported_in_part(cx: &mut TestApp
         );
     });
 }
+
+fn click_export(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    button: &'static str,
+    choice: &'static str,
+) {
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(button, cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(choice, cx);
+    });
+}
+
+fn files_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn mount_canvas(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    (window, app)
+}
+
+#[gpui_kit::test]
+fn the_canvas_page_and_one_selected_frame_are_exported(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, _app) = mount_canvas(cx);
+    // The name typed has no extension: it gets the one of the format.
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("page")));
+    let svg = std::fs::read_to_string(dir.path().join("page.svg")).unwrap();
+    assert!(
+        svg.contains(">Native GPU</text>") && svg.contains(">Hero Frame</text>"),
+        "{svg}"
+    );
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-row-frame-hero", cx);
+    });
+    step(cx, window, |_, cx| {
+        assert_eq!(_app.read(cx).selected_layer_id(), Some("frame-hero"));
+    });
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("frame.svg")));
+    let svg = std::fs::read_to_string(dir.path().join("frame.svg")).unwrap();
+    assert!(
+        svg.contains(r#"width="420" height="280" viewBox="40 40 420 280""#),
+        "{svg}"
+    );
+    assert!(!svg.contains("Hero Frame"), "its own title is outside it");
+    assert_eq!(files_in(dir.path()), ["frame.svg", "page.svg"]);
+}
+
+#[gpui_kit::test]
+fn a_file_the_dialog_did_not_ask_about_is_left_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("page.png"), "mine").unwrap();
+    let (window, _app) = mount_canvas(cx);
+    click_export(cx, window, "canvas-export", "canvas-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("page")));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("page.png")).unwrap(),
+        "mine"
+    );
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-notice").is_some());
+    });
+
+    // Chosen by its full name, the dialog asked: it is replaced.
+    click_export(cx, window, "canvas-export", "canvas-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("page.png")));
+    let png = std::fs::read(dir.path().join("page.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-notice").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn a_read_only_canvas_exports_the_text_still_in_the_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_canvas(cx);
+    let vp = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let vp = app.read(cx).viewport().clone();
+        vp.update(cx, |v, cx| {
+            v.request_inline_text_edit("text-title".into(), cx)
+        });
+        vp
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Still typing", cx);
+    });
+    cx.update(|cx| vp.update(cx, |v, cx| v.set_editable(false, cx)));
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("a.svg")));
+    let svg = std::fs::read_to_string(dir.path().join("a.svg")).unwrap();
+    assert!(svg.contains(">Still typing</text>"), "{svg}");
+}
+
+#[gpui_kit::test]
+fn the_palette_exports_the_canvas_from_another_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_canvas(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export canvas pdf", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
+    });
+    answer_save_dialog(cx, Some(dir.path().join("c.pdf")));
+    let pdf = std::fs::read(dir.path().join("c.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+}
+
+#[gpui_kit::test]
+fn a_notebook_is_exported_as_pdf_and_its_open_page_as_png(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.click("nb-row-2@1", cx);
+    });
+    step(cx, window, |window, cx| window.render_frame(cx));
+    click_export(cx, window, "doc-export", "nb-export-pdf");
+    answer_save_dialog(cx, Some(dir.path().join("beta")));
+    let pdf = std::fs::read(dir.path().join("beta.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let pages = String::from_utf8_lossy(&pdf);
+    assert!(pages.contains("/Count 2"), "both pages, in one file");
+
+    click_export(cx, window, "doc-export", "nb-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("p.png")));
+    let png = std::fs::read(dir.path().join("p.png")).unwrap();
+    // The IHDR width and height: the page at 2x.
+    assert_eq!(&png[16..24], [0, 0, 6, 0x60, 0, 0, 8, 0x40]);
+    cx.update(|cx| {
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert_eq!(view.last_error(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn a_notebook_export_has_the_box_still_being_typed_and_works_from_the_palette(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.click("nb-row-2@1", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("unsaved words", cx);
+    });
+    let sheets = cx.update(|cx| {
+        let view = app.read(cx).notebooks_view().unwrap().clone();
+        view.read(cx).export_pages(cx)
+    });
+    assert_eq!(sheets.len(), 2);
+    assert!(sheets[0]
+        .blocks
+        .iter()
+        .any(|b| b.spans[0].text == "unsaved words"));
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export notebook pdf", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+    });
+    answer_save_dialog(cx, Some(dir.path().join("n.pdf")));
+    assert!(std::fs::read(dir.path().join("n.pdf"))
+        .unwrap()
+        .starts_with(b"%PDF"));
+}

@@ -13,6 +13,7 @@ members = [
     "crates/cboard-graph-layout",
     "crates/cboard-notes",
     "crates/cboard-release",
+    "crates/cboard-export",
 ]
 
 [workspace.package]
@@ -37,6 +38,7 @@ cboard-canvas = { path = "crates/cboard-canvas" }
 cboard-graph-layout = { path = "crates/cboard-graph-layout" }
 cboard-notes = { path = "crates/cboard-notes" }
 cboard-release = { path = "crates/cboard-release" }
+cboard-export = { path = "crates/cboard-export" }
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }

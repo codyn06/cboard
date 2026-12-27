@@ -441,6 +441,8 @@ pub enum CommandKind {
     NewNotebook,
     NewDocument,
     ExportDocument(ExportFormat),
+    ExportCanvas(cboard_export::Format),
+    ExportNotebook(cboard_export::Format),
     NewProject,
     NewPage,
     ToggleTheme,
@@ -624,6 +626,30 @@ pub fn build_commands(
                 title: format!("Export Document as {name} (.{})…", format.extension()),
                 hint: "Export",
                 kind: CommandKind::ExportDocument(format),
+            });
+        }
+        use cboard_export::Format;
+        for format in [Format::Svg, Format::Png, Format::Pdf] {
+            let ext = format.extension();
+            cmds.push(PaletteCommand {
+                id: format!("action:export-canvas-{ext}"),
+                group: "Canvas",
+                title: format!("Export Canvas as {} (.{ext})…", ext.to_uppercase()),
+                hint: "Export",
+                kind: CommandKind::ExportCanvas(format),
+            });
+        }
+        for (format, what) in [
+            (Format::Pdf, "Notebook as PDF"),
+            (Format::Png, "Notebook Page as PNG"),
+        ] {
+            let ext = format.extension();
+            cmds.push(PaletteCommand {
+                id: format!("action:export-notebook-{ext}"),
+                group: "Notebooks",
+                title: format!("Export {what} (.{ext})…"),
+                hint: "Export",
+                kind: CommandKind::ExportNotebook(format),
             });
         }
     }
