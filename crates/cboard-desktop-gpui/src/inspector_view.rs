@@ -5,6 +5,7 @@ use crate::{
     scene::{field_value, parse_css_color, DesignScene, Layer, Shape},
     theme::{palette, AppThemeMode, Palette},
 };
+use cboard_core::scene::SceneNodeKind;
 use gpui_kit::{
     assets::IconName as AssetIcon,
     component::{
@@ -387,6 +388,8 @@ impl InspectorView {
         let fill_swatch = parse_css_color(&fill_disp);
         let stroke_swatch = parse_css_color(&stroke_disp);
         let has_box = layer.local.is_some();
+        // A group paints nothing of its own.
+        let is_group = layer.kind == Some(SceneNodeKind::Group);
 
         div()
             .id("inspector-fields")
@@ -443,7 +446,11 @@ impl InspectorView {
                                     .truncate()
                                     .child(format!(
                                         "{} · {}",
-                                        shape_display_name(layer.shape),
+                                        if is_group {
+                                            "Group"
+                                        } else {
+                                            shape_display_name(layer.shape)
+                                        },
                                         layer.node.id
                                     )),
                             ),
@@ -493,64 +500,66 @@ impl InspectorView {
                     ))
                     .into_any_element(),
             ))
-            .child(prop_section(
-                p,
-                "APPEARANCE",
-                div()
-                    .flex()
-                    .gap(px(8.0))
-                    .child(labeled_input(
-                        p,
-                        "inspector-radius",
-                        "R",
-                        &self.radius_input,
-                        editable,
-                    ))
-                    .child(labeled_input(
-                        p,
-                        "inspector-opacity",
-                        "Op",
-                        &self.opacity_input,
-                        editable,
-                    ))
-                    .into_any_element(),
-            ))
-            .child(prop_section(
-                p,
-                "FILL & STROKE",
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(7.0))
-                    .child(self.color_row(
-                        p,
-                        &node_id,
-                        ColorTarget::Fill,
-                        "Fill",
-                        &fill_disp,
-                        fill_raw,
-                        fill_swatch,
-                        cx,
-                    ))
-                    .child(self.color_row(
-                        p,
-                        &node_id,
-                        ColorTarget::Stroke,
-                        "Stroke",
-                        &stroke_disp,
-                        stroke_raw,
-                        stroke_swatch,
-                        cx,
-                    ))
-                    .child(labeled_input(
-                        p,
-                        "inspector-stroke-width",
-                        "Width",
-                        &self.stroke_width_input,
-                        editable,
-                    ))
-                    .into_any_element(),
-            ))
+            .when(!is_group, |this| {
+                this.child(prop_section(
+                    p,
+                    "APPEARANCE",
+                    div()
+                        .flex()
+                        .gap(px(8.0))
+                        .child(labeled_input(
+                            p,
+                            "inspector-radius",
+                            "R",
+                            &self.radius_input,
+                            editable,
+                        ))
+                        .child(labeled_input(
+                            p,
+                            "inspector-opacity",
+                            "Op",
+                            &self.opacity_input,
+                            editable,
+                        ))
+                        .into_any_element(),
+                ))
+                .child(prop_section(
+                    p,
+                    "FILL & STROKE",
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(7.0))
+                        .child(self.color_row(
+                            p,
+                            &node_id,
+                            ColorTarget::Fill,
+                            "Fill",
+                            &fill_disp,
+                            fill_raw,
+                            fill_swatch,
+                            cx,
+                        ))
+                        .child(self.color_row(
+                            p,
+                            &node_id,
+                            ColorTarget::Stroke,
+                            "Stroke",
+                            &stroke_disp,
+                            stroke_raw,
+                            stroke_swatch,
+                            cx,
+                        ))
+                        .child(labeled_input(
+                            p,
+                            "inspector-stroke-width",
+                            "Width",
+                            &self.stroke_width_input,
+                            editable,
+                        ))
+                        .into_any_element(),
+                ))
+            })
             .when(layer.shape == Shape::Text, |this| {
                 this.child(prop_section(
                     p,

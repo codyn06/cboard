@@ -36,9 +36,9 @@ use crate::{
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
         color_meta_ops, create_node_ops, create_page_ops, created_nodes_from_reply,
-        created_page_id, delete_page_ops, field_ops, next_page_after_delete, next_page_title,
-        parse_paint_str, rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops,
-        CanvasTool, DesignPage, DesignScene, SceneClip, SceneOpsReply, SceneResponse,
+        created_page_id, delete_page_ops, next_page_after_delete, next_page_title, parse_paint_str,
+        rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops, CanvasTool, DesignPage,
+        DesignScene, GroupRefusal, SceneClip, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
     share_view::{
@@ -110,6 +110,8 @@ actions!(
         CanvasCopy,
         CanvasPaste,
         CanvasDuplicate,
+        CanvasGroup,
+        CanvasUngroup,
         Quit
     ]
 );
@@ -260,6 +262,10 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-v", CanvasPaste, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-d", CanvasDuplicate, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-d", CanvasDuplicate, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-g", CanvasGroup, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-g", CanvasGroup, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -3230,7 +3236,7 @@ impl CboardApp {
         };
         let ops = match field {
             InspectorField::TextContent => text_edit_ops(node_id, &layer.node.text, raw),
-            _ => field_ops(layer, field.meta_key(), raw).filter(|ops| {
+            _ => scene.field_ops(layer, field.meta_key(), raw).filter(|ops| {
                 !ops.iter().all(|op| match op {
                     SceneOp::SetMeta { key, value, .. } => {
                         inspector_meta_unchanged(layer, key, value)
@@ -3421,6 +3427,7 @@ impl CboardApp {
             .filter(|l| l.world.is_some())
             .map(|l| l.node.id.clone())
             .collect();
+        let ids = scene.at_selection_level(ids, &[]);
         self.select_layers(ids, false, cx);
     }
 
@@ -3493,6 +3500,54 @@ impl CboardApp {
         true
     }
 
+    /// The page, when it can be regrouped: from another surface the canvas is out of sight, and
+    /// until new layers arrive they are not selected.
+    fn regroupable_scene(&self, cx: &App) -> Option<Arc<DesignScene>> {
+        let ready = self.surface == Surface::Canvas
+            && self.is_canvas_editable()
+            && !self.is_create_pending()
+            && !self.viewport.read(cx).is_dragging();
+        self.scene.clone().filter(|s| ready && s.can_restructure())
+    }
+
+    fn canvas_group(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.regroupable_scene(cx) else {
+            return;
+        };
+        let cid = self.next_client_id();
+        match scene.group_ops(&self.selected_layers, &cid) {
+            Ok(ops) if ops.len() > MAX_OPS_PER_CALL => self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to group at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            ),
+            Ok(ops) => self.submit_scene_ops(ops, false, true, false, cx),
+            Err(GroupRefusal::Placement) => self.toast(
+                ToastKind::Warn,
+                "Ink, notebook blocks and components cannot go in a group",
+                cx,
+            ),
+            Err(GroupRefusal::Nothing) => {}
+        }
+    }
+
+    fn canvas_ungroup(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.regroupable_scene(cx) else {
+            return;
+        };
+        let (ops, released) = scene.ungroup_ops(&self.selected_layers);
+        if ops.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to ungroup at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+        } else if !ops.is_empty() {
+            self.submit_scene_ops(ops, false, false, false, cx);
+            self.select_layers(released, false, cx);
+        }
+    }
+
     fn delete_layer_by_id(&mut self, id: String, cx: &mut Context<Self>) {
         if !self.is_canvas_editable() {
             return;
@@ -3559,6 +3614,7 @@ impl CboardApp {
         ) else {
             return;
         };
+        let ops = scene.tidy_groups(ops);
         if !is_nudge {
             self.close_nudge_group();
         }
@@ -4671,6 +4727,8 @@ impl CboardApp {
                 .viewport
                 .update(cx, |vp, cx| vp.zoom_by_step(false, cx)),
             CommandKind::Undo => self.trigger_undo(cx),
+            CommandKind::Group => self.canvas_group(cx),
+            CommandKind::Ungroup => self.canvas_ungroup(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
             CommandKind::Quit => cx.defer(lifecycle::quit),
@@ -5540,6 +5598,20 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &CanvasDuplicate, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.canvas_duplicate(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasGroup, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_group(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasUngroup, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_ungroup(cx);
                 } else {
                     cx.propagate();
                 }
@@ -6649,7 +6721,14 @@ mod tests {
             window.render_frame(cx);
             app.read(cx).focus_handle.clone().focus(window, cx);
             window.render_frame(cx);
-            for key in ["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-d"] {
+            for key in [
+                "ctrl-a",
+                "ctrl-c",
+                "ctrl-v",
+                "ctrl-d",
+                "ctrl-g",
+                "ctrl-shift-g",
+            ] {
                 window.press(key, cx);
             }
             let app = app.read(cx);
@@ -6712,6 +6791,46 @@ mod tests {
             // These copies are not here yet, so a second set would land on them.
             window.press("ctrl-d", cx);
             assert_eq!(creates(app.read(cx)), [27.0]);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_group_too_large_for_one_write_is_not_made_in_part(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        // A create, then a move and two positions each: 601 operations.
+        let nodes = (0..200)
+            .map(|i| crate::scene::SceneNode {
+                id: format!("{i}@1"),
+                kind: "VectorPath".into(),
+                parent: Some("page-1".into()),
+                position: i,
+                title: String::new(),
+                text: String::new(),
+                meta: serde_json::json!({"x": 10 + i, "y": 10 + i, "w": 80.0, "h": 40.0}),
+            })
+            .collect();
+        app.update(cx, |a, cx| {
+            let scene = SceneResponse {
+                nodes,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                ..SceneResponse::default()
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
+        });
+        set_conn(cx, &app, ConnState::Live);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-g", cx);
+            let app = app.read(cx);
+            assert_eq!(app.scene().unwrap().layers().len(), 200);
+            assert!(!app.can_undo());
+            let toast = &app.toasts.last().expect("a warning").message;
+            assert!(toast.contains("limit 500"), "{toast}");
         })
         .unwrap();
     }
