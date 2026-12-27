@@ -141,6 +141,17 @@ cboard sync status
 Everyone with the invite link can read and edit the project, so send it privately. The relay stores
 the project's content unencrypted, so use one you trust.
 
+### Who else is here
+
+While a shared project is open, the top bar shows the other people in it. There are no accounts, so
+each app gets a new anonymous name, such as "Anonymous Otter", every time it starts. Hover over a
+circle to read the name. On the canvas you see the cursors and selections of people who are on the
+same page as you.
+
+Click a person to follow their page, pan and zoom. Following stops when you pan, zoom or change page
+yourself, press Escape, they leave, or they start to follow you. Someone who closes the app or loses the connection disappears
+after a few seconds. These messages are sent only for shared projects and are never stored.
+
 ## Settings
 
 Open **Settings** in the app to change the theme and your display name, and to rename, archive,

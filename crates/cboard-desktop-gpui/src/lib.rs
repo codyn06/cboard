@@ -24,6 +24,8 @@ pub mod notebooks_view;
 pub mod palette_view;
 pub mod pdf_model;
 pub mod prefs;
+pub mod presence;
+pub mod presence_view;
 pub mod repo_md;
 pub mod runtime;
 pub mod scene;

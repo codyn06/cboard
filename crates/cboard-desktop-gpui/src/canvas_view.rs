@@ -1,4 +1,5 @@
 use crate::context_menu::PendingPress;
+use crate::presence_view::PresenceOverlay;
 use crate::{
     color_picker::{rgba_to_hex, ColorPickerView},
     inspector_view::{ColorTarget, InspectorView},
@@ -898,6 +899,8 @@ pub enum CanvasViewportEvent {
     RequestRedo,
     /// Eyedropper click: the visible colour under the pointer as `#rrggbb`.
     EyedropperPick(String),
+    /// The user panned or zoomed.
+    UserNavigated,
 }
 
 impl EventEmitter<CanvasViewportEvent> for CanvasViewportView {}
@@ -989,6 +992,9 @@ pub struct CanvasViewportView {
     text_cache: Rc<RefCell<TextShapeCache>>,
     bench: Option<Rc<RefCell<ZoomBenchState>>>,
     left_rail_renders: Rc<Cell<usize>>,
+    paints: Rc<Cell<usize>>,
+    /// Where the pointer last was over the canvas, in window coordinates.
+    pointer: Option<gpui_kit::Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1055,6 +1061,8 @@ impl CanvasViewportView {
             text_cache: Rc::new(RefCell::new(TextShapeCache::default())),
             bench,
             left_rail_renders,
+            paints: Rc::new(Cell::new(0)),
+            pointer: None,
             _subscriptions: vec![sub_inline],
         }
     }
@@ -1064,6 +1072,48 @@ impl CanvasViewportView {
             self.theme_mode = mode;
             cx.notify();
         }
+    }
+
+    pub fn camera(&self) -> Camera {
+        self.camera.get()
+    }
+
+    pub fn scene(&self) -> Option<&DesignScene> {
+        self.scene.as_deref()
+    }
+
+    /// The scene point in the middle of the view.
+    pub fn center(&self) -> Point {
+        self.camera.get().screen_to_world(self.viewport_anchor())
+    }
+
+    /// The scene point under the pointer, or where it last was over the canvas.
+    pub fn pointer(&self) -> Option<Point> {
+        let at = self.local_canvas_point(self.pointer?);
+        Some(self.camera.get().screen_to_world(at))
+    }
+
+    /// Puts `center` in the middle of the view at `zoom`, as someone being followed sees it.
+    /// Waits while the user is dragging. Replaces the fit a newly opened page would get.
+    pub fn show_view(&mut self, center: Point, zoom: f64, cx: &mut Context<Self>) {
+        if self.is_dragging() {
+            return;
+        }
+        self.pending_fit.set(false);
+        let zoom = Camera::new(center, zoom).zoom();
+        let anchor = self.viewport_anchor();
+        let origin = Point::new(center.x - anchor.x / zoom, center.y - anchor.y / zoom);
+        let camera = Camera::new(origin, zoom);
+        if self.camera.get() != camera {
+            self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
+            self.camera.set(camera);
+            cx.notify();
+        }
+    }
+
+    /// How many times the scene has been painted.
+    pub fn paints(&self) -> usize {
+        self.paints.get()
     }
 
     pub fn set_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
@@ -1403,6 +1453,7 @@ impl CanvasViewportView {
     pub fn zoom_by_step(&mut self, zoom_in: bool, cx: &mut Context<Self>) {
         self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         let anchor = self.viewport_anchor();
+        cx.emit(CanvasViewportEvent::UserNavigated);
         let factor = if zoom_in { ZOOM_STEP } else { 1.0 / ZOOM_STEP };
         let mut cam = self.camera.get();
         cam.zoom_at(anchor, factor);
@@ -1411,6 +1462,7 @@ impl CanvasViewportView {
     }
 
     pub fn zoom_reset(&mut self, cx: &mut Context<Self>) {
+        cx.emit(CanvasViewportEvent::UserNavigated);
         self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         let anchor = self.viewport_anchor();
         let mut cam = self.camera.get();
@@ -1423,6 +1475,7 @@ impl CanvasViewportView {
     }
 
     pub fn zoom_fit(&mut self, cx: &mut Context<Self>) {
+        cx.emit(CanvasViewportEvent::UserNavigated);
         self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
         let content = self.scene.as_ref().and_then(|s| s.bounds());
         let (vw, vh) = self.viewport_size();
@@ -1431,6 +1484,7 @@ impl CanvasViewportView {
     }
 
     pub fn zoom_to_bounds(&mut self, target_box: Aabb, animate: bool, cx: &mut Context<Self>) {
+        cx.emit(CanvasViewportEvent::UserNavigated);
         let (vw, vh) = self.viewport_size();
         let end_cam = fit_layer_camera(Some(target_box), vw, vh, ZOOM_TO_FRAME_PAD);
         self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);
@@ -1482,6 +1536,7 @@ impl CanvasViewportView {
         let Some(factor) = wheel_zoom_factor(ev.delta) else {
             return;
         };
+        cx.emit(CanvasViewportEvent::UserNavigated);
         let anchor = self.local_canvas_point(ev.position);
         let mut cam = self.camera.get();
         cam.zoom_at(anchor, factor);
@@ -1498,6 +1553,7 @@ impl CanvasViewportView {
         let Some(factor) = pinch_zoom_factor(ev.delta) else {
             return;
         };
+        cx.emit(CanvasViewportEvent::UserNavigated);
         let anchor = self.local_canvas_point(ev.position);
         let mut cam = self.camera.get();
         cam.zoom_at(anchor, factor);
@@ -1716,6 +1772,7 @@ impl CanvasViewportView {
                 let mut cam = self.camera.get();
                 cam.pan_by(dx, dy);
                 self.camera.set(cam);
+                cx.emit(CanvasViewportEvent::UserNavigated);
                 self.drag = CanvasDrag::Pan {
                     button: *button,
                     last: ev.position,
@@ -2189,6 +2246,7 @@ impl Render for CanvasViewportView {
         let pending_fit_cell = Rc::clone(&self.pending_fit);
         let text_cache = Rc::clone(&self.text_cache);
         let bench_paint = self.bench.clone();
+        let paints = Rc::clone(&self.paints);
         let editable = self.editable;
         let can_undo = self.can_undo;
         let can_redo = self.can_redo;
@@ -2269,6 +2327,8 @@ impl Render for CanvasViewportView {
                 }),
             )
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                // Read at the next presence tick; nothing here needs drawing.
+                this.pointer = Some(ev.position);
                 if this.is_dragging() || this.eyedropper {
                     this.handle_mouse_move(ev, cx);
                     // Hover-only moves must keep reaching the shell (sidebar resize drags).
@@ -2332,6 +2392,7 @@ impl Render for CanvasViewportView {
                                 });
                             });
                         }
+                        paints.set(paints.get() + 1);
                         let t0 = std::time::Instant::now();
                         let mut shape_calls = 0usize;
                         {
@@ -2893,6 +2954,7 @@ pub fn render_canvas_surface(
     viewport: &Entity<CanvasViewportView>,
     inspector: &Entity<InspectorView>,
     color_picker: Option<&Entity<ColorPickerView>>,
+    presence: &Entity<PresenceOverlay>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let handles_w =
@@ -2922,6 +2984,11 @@ pub fn render_canvas_surface(
     left_style.size.height = Some(relative(1.0).into());
     left_style.flex_shrink = Some(0.0);
 
+    // Cached, so that other people's cursors moving over the canvas do not paint the scene again.
+    let mut canvas_style = StyleRefinement::default();
+    canvas_style.size.width = Some(relative(1.0).into());
+    canvas_style.size.height = Some(relative(1.0).into());
+
     let mut right_style = StyleRefinement::default();
     right_style.size.width = Some(px(eff_right_w).into());
     right_style.size.height = Some(relative(1.0).into());
@@ -2940,7 +3007,15 @@ pub fn render_canvas_surface(
             this.child(AnyView::from(left_rail.clone()).cached(left_style))
                 .child(render_resize_handle(palette, ResizeSide::Left, cx))
         })
-        .child(viewport.clone())
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .min_w(px(160.0))
+                .h_full()
+                .child(AnyView::from(viewport.clone()).cached(canvas_style))
+                .child(presence.clone()),
+        )
         .when(sidebar.right_open, |this| {
             this.child(render_resize_handle(palette, ResizeSide::Right, cx))
                 .child(AnyView::from(inspector.clone()).cached(right_style))

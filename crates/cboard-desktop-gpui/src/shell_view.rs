@@ -84,6 +84,8 @@ use std::{
 };
 use tokio::sync::mpsc;
 
+mod presence_glue;
+
 actions!(
     cboard_desktop_gpui,
     [
@@ -578,6 +580,8 @@ pub struct CboardApp {
 
     left_rail_renders: Rc<Cell<usize>>,
 
+    presence: presence_glue::PresenceState,
+
     /// The window was asked to close and waits for the last writes, or for the user's answer.
     closing: bool,
     window: AnyWindowHandle,
@@ -830,8 +834,10 @@ impl CboardApp {
         });
 
         let sidebar = prefs.sidebar_state();
+        let presence = presence_glue::PresenceState::new(&viewport, theme_mode, cx);
 
         let mut app = Self {
+            presence,
             focus_handle,
             connect_live,
             prefs,
@@ -1585,6 +1591,11 @@ impl CboardApp {
                             self.maybe_flush_ws_refetch(cx);
                         }
                     }
+                    // Cursors move often: only what they change is drawn again.
+                    WsEvent::Presence(msg) => {
+                        self.receive_presence(msg, cx);
+                        return;
+                    }
                     WsEvent::GraphChanged => {
                         if let Some(graph) = &self.graph {
                             graph.update(cx, |g, cx| g.refresh(cx));
@@ -2097,6 +2108,7 @@ impl CboardApp {
                 }
             }
         }
+        self.update_presence(cx);
         cx.notify();
     }
 
@@ -2163,6 +2175,7 @@ impl CboardApp {
             self.persist_prefs();
         }
         self.clear_workspace_panes(true, false, false, None, None, cx);
+        self.update_presence(cx);
         self.conn = if self.api.is_none()
             || self.projects_error.is_some()
             || self.server_healthy == Some(false)
@@ -3119,6 +3132,7 @@ impl CboardApp {
         {
             view.update(cx, |v, cx| v.set_editable(editable, cx));
         }
+        self.update_presence(cx);
     }
 
     /// Lets go of the Notebooks view when another surface shows, unless it holds text the project
@@ -4944,6 +4958,7 @@ impl CboardApp {
             CanvasViewportEvent::DragEnded => {
                 self.maybe_flush_ws_refetch(cx);
             }
+            CanvasViewportEvent::UserNavigated => self.stop_following(cx),
             CanvasViewportEvent::RequestUndo => {
                 self.trigger_undo(cx);
             }
@@ -5395,6 +5410,7 @@ impl Render for CboardApp {
                 self.color_picker_target
                     .is_some()
                     .then_some(&self.color_picker),
+                &self.presence.overlay,
                 cx,
             ),
             Surface::Settings => render_settings(
@@ -5571,6 +5587,8 @@ impl Render for CboardApp {
                     for ev in events {
                         this.handle_viewport_event(ev, cx);
                     }
+                } else if this.is_following() {
+                    this.stop_following(cx);
                 } else if this.surface == Surface::Canvas && this.viewport.read(cx).is_dragging() {
                     if this.viewport.update(cx, |vp, cx| vp.cancel_drag(cx)) {
                         this.maybe_flush_ws_refetch(cx);
@@ -6352,6 +6370,7 @@ impl CboardApp {
                                 )
                             }),
                     )
+                    .children(self.render_presence_bar(p, narrow, cx))
                     .child({
                         // Present on every surface so the bar keeps its width; inert without a project.
                         let can_share = self.active_project_id.is_some();
