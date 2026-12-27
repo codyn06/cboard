@@ -29,6 +29,20 @@ Then open your agent in the repository and ask it to query the project graph bef
 | Claude Code | yes | yes | yes |
 | Antigravity | yes | yes | yes |
 | Codex | yes | yes | no: tell Codex in `~/.codex/AGENTS.md` to call `whoami` and `query_graph` first |
+| Claude Desktop | yes | no | no |
+
+Claude Desktop is set up when its config folder exists. `setup` adds the server to
+`claude_desktop_config.json` there:
+
+- Windows: `%APPDATA%\Claude`, or
+  `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude` for the packaged app
+- macOS: `~/Library/Application Support/Claude`
+- Linux: `~/.config/Claude`
+
+The entry holds the full path of the `cboard` command, because desktop apps may not see your `PATH`. Run
+`setup` again if you move the command. Claude Desktop has no repository folder, so it uses the project
+open in the cboard app. Its project tools fail while the app is closed or no project is open. Restart
+Claude Desktop after setup: quit it fully, then open it again.
 
 `cboard init` writes `.cboard.json` and adds two cache files to `.gitignore`. Useful options:
 
