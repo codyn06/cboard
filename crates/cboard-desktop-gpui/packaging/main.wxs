@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   The Windows installer. It is cargo-packager 0.11.8's own template (Apache-2.0 OR MIT), cut to what
-  cboard uses, with two differences that let it replace the Tauri app (v0.3.0 and older) in place:
+  cboard uses, with the `cboard` command added as cboard-cli.exe, and two differences that let it
+  replace the Tauri app (v0.3.0 and older) in place:
 
   - UpgradeCode is the one Tauri gave those releases. NEVER change it: Windows would then list two
     cboard apps that share one folder and one cboard.exe.
@@ -91,6 +92,13 @@
             <Component Id="Path" Guid="{{path_component_guid}}" Win64="yes">
                 <File Id="Path" Source="{{app_exe_source}}" KeyPath="yes" Checksum="yes"/>
             </Component>
+            <!-- The app copies this one to the user's own folder. It is not run from here, so an agent
+                 session never holds a file that an update has to replace. -->
+            {{#each binaries as |bin| ~}}
+            <Component Id="{{ bin.id }}" Guid="{{bin.guid}}" Win64="yes">
+                <File Id="Bin_{{ bin.id }}" Source="{{bin.path}}" KeyPath="yes" Checksum="yes"/>
+            </Component>
+            {{/each~}}
             <Component Id="CMP_UninstallShortcut" Guid="*">
                 <Shortcut Id="UninstallShortcut" Name="Uninstall {{product_name}}" Description="Uninstalls {{product_name}}" Target="[System64Folder]msiexec.exe" Arguments="/x [ProductCode]" />
                 <RemoveFolder Id="INSTALLDIR" On="uninstall" />
@@ -119,6 +127,9 @@
                 Absent="disallow">
             <ComponentRef Id="RegistryEntries"/>
             <ComponentRef Id="Path"/>
+            {{#each binaries as |bin| ~}}
+            <ComponentRef Id="{{ bin.id }}"/>
+            {{/each~}}
             <ComponentRef Id="CMP_UninstallShortcut" />
             <ComponentRef Id="ApplicationShortcut" />
             <ComponentRef Id="ApplicationShortcutDesktop" />

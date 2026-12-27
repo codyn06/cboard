@@ -178,6 +178,19 @@ jobs:
           done
           ls -l dist
 
+      # The app installs it from there; without it, Settings does not offer that.
+      - name: Check that the cboard command is in the packages
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          dpkg-deb -x "dist/${{ matrix.asset }}.deb" "$RUNNER_TEMP/deb"
+          "$RUNNER_TEMP/deb/usr/bin/cboard-cli" --version
+          chmod +x "dist/${{ matrix.asset }}.AppImage"
+          image="$PWD/dist/${{ matrix.asset }}.AppImage"
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract usr/bin/cboard-cli >/dev/null
+          squashfs-root/usr/bin/cboard-cli --version
+
       # What the app downloads to update itself: a .dmg cannot be unpacked in place.
       - name: Archive the app bundle for updates
         if: runner.os == 'macOS'
@@ -187,6 +200,7 @@ jobs:
           COPYFILE_DISABLE: "1"
         run: |
           test -x out/cboard.app/Contents/MacOS/cboard
+          test -x out/cboard.app/Contents/MacOS/cboard-cli
           tar -C out -czf "dist/${{ matrix.asset }}.app.tar.gz" cboard.app
 
       - name: Upload desktop artifact
