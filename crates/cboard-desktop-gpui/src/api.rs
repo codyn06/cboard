@@ -1158,9 +1158,12 @@ impl ApiClient {
         res.bytes().await.map(|b| b.to_vec()).map_err(unreached)
     }
 
-    /// [`Self::fetch_bytes`] for a thread that may wait, such as an export's. None when it fails.
-    pub fn fetch_bytes_blocking(&self, path: &str) -> Option<Vec<u8>> {
-        self.runtime.as_ref()?.block_on(self.fetch_bytes(path)).ok()
+    /// [`Self::fetch_bytes`] for a thread that may wait, such as an export's.
+    pub fn fetch_bytes_blocking(&self, path: &str) -> Result<Vec<u8>, HttpFailure> {
+        match &self.runtime {
+            Some(rt) => rt.block_on(self.fetch_bytes(path)),
+            None => Err(HttpFailure::unreached("cboard is closing".to_owned())),
+        }
     }
 
     /// `POST path` with a file as the body. A stale session is renewed once.

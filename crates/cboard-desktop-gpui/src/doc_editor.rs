@@ -371,6 +371,79 @@ pub fn text_between(blocks: &[Block], a: Pos, b: Pos) -> String {
     out
 }
 
+/// The blocks of `a..b`, the first and last cut to what the range covers.
+pub fn blocks_between(blocks: &[Block], a: Pos, b: Pos) -> Vec<Block> {
+    if blocks.is_empty() {
+        return Vec::new();
+    }
+    let (a, b) = (clamp(blocks, a.min(b)), clamp(blocks, a.max(b)));
+    let mut out = blocks[a.block..=b.block].to_vec();
+    // The end first: cutting the start would move it.
+    if let Some(last) = out.last_mut() {
+        let text = text_of(last);
+        last.spans = head_spans(&last.spans, byte_to_char(&text, b.byte));
+    }
+    let text = text_of(&out[0]);
+    out[0].spans = tail_spans(&out[0].spans, byte_to_char(&text, a.byte));
+    out
+}
+
+/// Puts copied blocks in at `at`: the first joins the text before it and the last the text after
+/// it, except where one of the two is a rule or a picture. Returns the caret after them.
+pub fn insert_blocks(blocks: &mut Vec<Block>, at: Pos, copied: &[Block], ids: &mut TempIds) -> Pos {
+    if blocks.is_empty() || copied.is_empty() {
+        return at;
+    }
+    let mut at = clamp(blocks, at);
+    if is_object(&blocks[at.block]) {
+        at = split_at(blocks, at, ids);
+    }
+    let here = blocks[at.block].clone();
+    let s = byte_to_char(&text_of(&here), at.byte);
+    let (head, tail) = (head_spans(&here.spans, s), tail_spans(&here.spans, s));
+    let mut new: Vec<Block> = copied
+        .iter()
+        .map(|b| Block {
+            id: ids.next(),
+            ..b.clone()
+        })
+        .collect();
+    let empty = scalars(&head) == 0;
+    if is_object(&new[0]) {
+        if !empty {
+            new.insert(
+                0,
+                Block {
+                    spans: head,
+                    ..here.clone()
+                },
+            );
+        }
+    } else if empty {
+        new[0].id = here.id.clone();
+    } else {
+        let spans = head.into_iter().chain(std::mem::take(&mut new[0].spans));
+        new[0] = Block {
+            spans: normalize(spans.collect()),
+            ..here.clone()
+        };
+    }
+    let end = new.len() - 1;
+    let caret = if is_object(&new[end]) {
+        let kept = new.iter().any(|b| b.id == here.id);
+        let id = if kept { ids.next() } else { here.id.clone() };
+        new.push(new_block(id, &here, here.kind, tail));
+        Pos::new(at.block + end + 1, 0)
+    } else {
+        let caret = Pos::new(at.block + end, text_of(&new[end]).len());
+        let spans = std::mem::take(&mut new[end].spans).into_iter().chain(tail);
+        new[end].spans = normalize(spans.collect());
+        caret
+    };
+    blocks.splice(at.block..=at.block, new);
+    caret
+}
+
 /// Deletes `a..b`, joining its two ends into one block (the first block's type stays; a rule at the
 /// start goes). Returns where the caret lands.
 pub fn delete_range(blocks: &mut Vec<Block>, a: Pos, b: Pos) -> Pos {
@@ -1752,6 +1825,57 @@ mod tests {
         assert_eq!(
             gone(&mut b, Pos::new(0, 0), false),
             (vec!["<p>".into(), "two".into()], Some(Pos::new(0, 0)))
+        );
+    }
+
+    #[test]
+    fn copied_blocks_with_pictures_go_back_in_as_they_were() {
+        let mut ids = TempIds::default();
+        let source = with_picture(&["one", "two"], 1);
+        let part = blocks_between(&source, Pos::new(0, 1), Pos::new(2, 2));
+        assert_eq!(shape(&part), ["ne", "<p>", "tw"]);
+        let alone = blocks_between(&source, Pos::new(1, 0), Pos::new(1, 0));
+        assert_eq!(shape(&alone), ["<p>"]);
+        assert_eq!(
+            shape(&blocks_between(&source, Pos::new(0, 1), Pos::new(0, 2))),
+            ["n"]
+        );
+
+        let mut put = |texts: &[&str], at: Pos, copied: &[Block]| {
+            let mut blocks = doc(texts);
+            let caret = insert_blocks(&mut blocks, at, copied, &mut ids);
+            let mut seen = std::collections::HashSet::new();
+            assert!(blocks.iter().all(|b| seen.insert(b.id.clone())));
+            (shape(&blocks).join("|"), caret)
+        };
+        assert_eq!(
+            put(&["abcd"], Pos::new(0, 2), &part),
+            ("abne|<p>|twcd".into(), Pos::new(2, 2))
+        );
+        assert_eq!(
+            put(&[""], Pos::new(0, 0), &part),
+            ("ne|<p>|tw".into(), Pos::new(2, 2))
+        );
+        assert_eq!(
+            put(&["abcd"], Pos::new(0, 2), &alone),
+            ("ab|<p>|cd".into(), Pos::new(2, 0))
+        );
+        assert_eq!(
+            put(&["ab"], Pos::new(0, 2), &alone),
+            ("ab|<p>|".into(), Pos::new(2, 0))
+        );
+        assert_eq!(
+            put(&["", "x"], Pos::new(0, 0), &alone),
+            ("<p>||x".into(), Pos::new(1, 0))
+        );
+        // At a picture they go below it.
+        let mut blocks = with_picture(&["x"], 0);
+        let caret = insert_blocks(&mut blocks, Pos::new(0, 0), &part, &mut ids);
+        assert_eq!(shape(&blocks), ["<p>", "ne", "<p>", "tw", "x"]);
+        assert_eq!(caret, Pos::new(3, 2));
+        assert_eq!(
+            insert_blocks(&mut blocks, Pos::new(1, 0), &[], &mut ids),
+            Pos::new(1, 0)
         );
     }
 

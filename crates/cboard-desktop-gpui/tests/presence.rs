@@ -739,3 +739,35 @@ fn a_crowd_is_shown_as_a_few_people_and_a_count(cx: &mut TestAppContext) {
     assert!(!shows(cx, &ui, chip(9)));
     assert_eq!(cx.read(|cx| ui.app.read(cx).presence_people().len()), 32);
 }
+
+#[gpui_kit::test]
+fn a_page_change_waits_until_a_drag_ends(cx: &mut TestAppContext) {
+    let ui = follow(cx);
+    let vp = cx.read(|cx| ui.app.read(cx).viewport().clone());
+    cx.update_window(ui.window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find("canvas-viewport").bounds().origin + point(px(300.0), px(300.0));
+        vp.update(cx, |vp, cx| {
+            vp.on_mouse_down(MouseButton::Left, from, Default::default(), 1, window, cx);
+            vp.handle_mouse_move(
+                &MouseMoveEvent {
+                    position: from + point(px(40.0), px(40.0)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Default::default(),
+                },
+                cx,
+            );
+        });
+    })
+    .unwrap();
+    assert!(cx.read(|cx| vp.read(cx).is_dragging()));
+    receive(cx, &ui, view(PEER, "page-2", 10.0, 20.0, 0.5));
+    pass(cx, &ui, TICK);
+    assert_eq!(page(cx, &ui).as_deref(), Some("page-1"));
+    assert!(cx.read(|cx| vp.read(cx).is_dragging()));
+
+    vp.update(cx, |vp, cx| vp.cancel_drag(cx));
+    receive(cx, &ui, view(PEER, "page-2", 10.0, 20.0, 0.5));
+    pass(cx, &ui, TICK);
+    assert_eq!(page(cx, &ui).as_deref(), Some("page-2"));
+}

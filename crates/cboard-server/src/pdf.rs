@@ -153,6 +153,8 @@ pub enum PdfError {
     TooLarge(String),
     /// No render slot or the render ran past its timeout: 503.
     Busy,
+    /// Something in this file has run past its timeout and is still running: 503.
+    Slow,
 }
 
 #[cfg(feature = "pdf")]
@@ -193,7 +195,10 @@ mod service {
 
     pub struct PdfService {
         permits: Arc<Semaphore>,
-        pages: Mutex<Lru<PageKey, Arc<Vec<u8>>>>,
+        pages: Arc<Mutex<Lru<PageKey, Arc<Vec<u8>>>>>,
+        /// Files with work past its timeout that has not ended, and how much of it. Nothing more
+        /// of such a file starts, so one file cannot take every permit.
+        overdue: Arc<Mutex<HashMap<String, usize>>>,
         docs: Mutex<Lru<String, Arc<Doc>>>,
         renders: AtomicU64,
         page_hits: AtomicU64,
@@ -215,7 +220,8 @@ mod service {
         pub fn new(page_cache_bytes: usize) -> Self {
             Self {
                 permits: Arc::new(Semaphore::new(MAX_CONCURRENT)),
-                pages: Mutex::new(Lru::new(page_cache_bytes)),
+                pages: Arc::new(Mutex::new(Lru::new(page_cache_bytes))),
+                overdue: Arc::default(),
                 docs: Mutex::new(Lru::new(DOC_CACHE_BYTES).with_max_len(DOC_CACHE_ENTRIES)),
                 renders: AtomicU64::new(0),
                 page_hits: AtomicU64::new(0),
@@ -260,17 +266,22 @@ mod service {
 
         /// Runs `f` on the blocking pool under a render permit, with a timeout and `catch_unwind`.
         /// The permit moves into the closure, so a thread stuck past the timeout stays counted.
+        /// `asset` names the stored file being worked on.
         pub async fn run<T: Send + 'static>(
             &self,
+            asset: Option<&str>,
             f: impl FnOnce() -> Result<T, PdfError> + Send + 'static,
         ) -> Result<T, PdfError> {
+            if asset.is_some_and(|a| lock(&self.overdue).contains_key(a)) {
+                return Err(PdfError::Slow);
+            }
             let timeout = *lock(&self.timeout);
             let hook = *lock(&self.hook);
             let permit = tokio::time::timeout(timeout, Arc::clone(&self.permits).acquire_owned())
                 .await
                 .map_err(|_| PdfError::Busy)?
                 .map_err(|_| PdfError::Busy)?;
-            let task = tokio::task::spawn_blocking(move || {
+            let mut task = tokio::task::spawn_blocking(move || {
                 let _permit = permit;
                 catch_unwind(AssertUnwindSafe(|| {
                     match hook {
@@ -281,8 +292,24 @@ mod service {
                     f()
                 }))
             });
-            match tokio::time::timeout(timeout, task).await {
-                Err(_) => Err(PdfError::Busy),
+            match tokio::time::timeout(timeout, &mut task).await {
+                Err(_) => {
+                    if let Some(asset) = asset.map(str::to_owned) {
+                        *lock(&self.overdue).entry(asset.clone()).or_default() += 1;
+                        let overdue = Arc::clone(&self.overdue);
+                        tokio::spawn(async move {
+                            let _ = task.await;
+                            let mut overdue = lock(&overdue);
+                            if let Some(n) = overdue.get_mut(&asset) {
+                                *n -= 1;
+                                if *n == 0 {
+                                    overdue.remove(&asset);
+                                }
+                            }
+                        });
+                    }
+                    Err(PdfError::Busy)
+                }
                 Ok(Err(_)) | Ok(Ok(Err(_))) => Err(PdfError::Invalid(
                     "the PDF renderer failed on this file".into(),
                 )),
@@ -299,7 +326,8 @@ mod service {
             hit
         }
 
-        /// Renders page `index` of `doc` at `bucket` (guarded) and caches the PNG.
+        /// Renders page `index` of `doc` at `bucket` (guarded) and caches the PNG, also when it is
+        /// done too late for this request.
         pub async fn render(
             &self,
             asset: &str,
@@ -307,13 +335,16 @@ mod service {
             index: u32,
             bucket: u32,
         ) -> Result<Arc<Vec<u8>>, PdfError> {
-            let png = Arc::new(self.run(move || render_png(&doc, index, bucket)).await?);
+            let pages = Arc::clone(&self.pages);
+            let key = (asset.to_owned(), index, bucket);
+            let png = self
+                .run(Some(asset), move || {
+                    let png = Arc::new(render_png(&doc, index, bucket)?);
+                    lock(&pages).insert(key, Arc::clone(&png), png.len());
+                    Ok(png)
+                })
+                .await?;
             self.renders.fetch_add(1, Ordering::Relaxed);
-            lock(&self.pages).insert(
-                (asset.to_owned(), index, bucket),
-                Arc::clone(&png),
-                png.len(),
-            );
             Ok(png)
         }
     }

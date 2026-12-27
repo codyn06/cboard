@@ -5,6 +5,7 @@ use super::{
     PaintStroke, BOX_W, DRAFT_ID,
 };
 use crate::{
+    api::HttpFailure,
     canvas_view::export::color,
     export_file::{save_export, Exported, Progress, FAILED},
     notebooks_model::{
@@ -29,7 +30,8 @@ use gpui_kit::{
 };
 use std::{
     collections::{HashMap, HashSet},
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::Mutex,
+    time::Duration,
 };
 
 /// The default ink of a text box, and the border and padding around its text.
@@ -43,6 +45,67 @@ pub enum NotesExport {
     Document(ExportFormat),
     /// The open notebook: all pages as a PDF, the open one as a PNG.
     Notebook(Format),
+}
+
+/// How often a page the server is too busy for is asked for, and the wait in between.
+const PAGE_TRIES: u32 = 4;
+const PAGE_PAUSE: Duration = Duration::from_secs(3);
+
+/// How the picture of a PDF page came back.
+#[derive(Debug, PartialEq)]
+enum PdfPage {
+    Drawn(Vec<u8>),
+    /// The file is not on this computer.
+    Absent,
+    /// The file is here and this page cannot be drawn.
+    Broken,
+}
+
+/// Reads one page. An error is a reason to stop the export: the page may well be readable later.
+fn read_pdf_page(
+    pause: Duration,
+    mut fetch: impl FnMut() -> Result<Vec<u8>, HttpFailure>,
+) -> Result<PdfPage, String> {
+    let mut tries = 1;
+    loop {
+        let failure = match fetch() {
+            Ok(png) => return Ok(PdfPage::Drawn(png)),
+            Err(f) => f,
+        };
+        match failure.status {
+            Some(404) => return Ok(PdfPage::Absent),
+            Some(422) => return Ok(PdfPage::Broken),
+            Some(503) if tries < PAGE_TRIES => std::thread::sleep(pause),
+            Some(503) if failure.code == "PDF_SLOW" => return Ok(PdfPage::Broken),
+            _ => return Err(failure.message),
+        }
+        tries += 1;
+    }
+}
+
+/// The PDF pages an export had to leave blank, or why it must stop.
+#[derive(Default)]
+struct PdfPages {
+    absent: usize,
+    broken: usize,
+    failed: Option<String>,
+}
+
+impl PdfPages {
+    fn note(&self) -> Option<String> {
+        let some = |n: usize, one: &str, many: &str, why: &str| {
+            let pages = if n == 1 { one } else { many };
+            (n > 0).then(|| format!("{n} PDF {pages} {why}"))
+        };
+        let why: Vec<String> = [
+            some(self.absent, "page is", "pages are", "not on this computer"),
+            some(self.broken, "page", "pages", "could not be drawn"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!why.is_empty()).then(|| format!("Exported with blank pages: {}.", why.join(" and ")))
+    }
 }
 
 impl NotebooksView {
@@ -143,35 +206,45 @@ impl NotebooksView {
         let family = Theme::global(cx).font_family.to_string();
         let api = self.api.clone();
         let make = move || {
-            // Pages are read one by one as they are drawn, so a long PDF is never held whole.
-            let absent = AtomicUsize::new(0);
+            // One at a time and as they are drawn: a long PDF is never held whole, and the server,
+            // which draws few at once, has slots left for the screen.
+            let tally = Mutex::new(PdfPages::default());
             let read = |path: &str| {
-                let found = api.as_ref().and_then(|api| api.fetch_bytes_blocking(path));
-                if found.is_none() {
-                    absent.fetch_add(1, Ordering::Relaxed);
+                let mut tally = tally.lock().unwrap_or_else(|p| p.into_inner());
+                if tally.failed.is_some() {
+                    return None;
                 }
-                found
+                let page = read_pdf_page(PAGE_PAUSE, || match &api {
+                    Some(api) => api.fetch_bytes_blocking(path),
+                    None => Err(HttpFailure {
+                        status: None,
+                        code: String::new(),
+                        message: "there is no server".to_owned(),
+                    }),
+                });
+                match page {
+                    Ok(PdfPage::Drawn(png)) => return Some(png),
+                    Ok(PdfPage::Absent) => tally.absent += 1,
+                    Ok(PdfPage::Broken) => tally.broken += 1,
+                    Err(e) => tally.failed = Some(e),
+                }
+                None
             };
             let options = Options {
                 font_family: &family,
                 files: &read,
             };
-            let mut out = match (format, &sheets[..]) {
+            let out = match (format, &sheets[..]) {
                 (Format::Png, [page]) => cboard_export::to_png(page, &options),
                 _ => cboard_export::to_pdf(&sheets, &options),
+            };
+            let tally = tally.into_inner().unwrap_or_else(|p| p.into_inner());
+            if let Some(e) = tally.failed {
+                return Err(format!("a PDF page could not be read: {e}"));
             }
-            .map(Exported::from)?;
-            let absent = absent.into_inner();
-            if absent > 0 {
-                let pages = if absent == 1 { "page is" } else { "pages are" };
-                let note = format!(
-                    "Exported, but {absent} PDF {pages} not on this computer and left blank."
-                );
-                out.note = Some(match out.note {
-                    Some(fonts) => format!("{note} {fonts}"),
-                    None => note,
-                });
-            }
+            let mut out = Exported::from(out?);
+            let notes: Vec<String> = tally.note().into_iter().chain(out.note).collect();
+            out.note = (!notes.is_empty()).then(|| notes.join(" "));
             Ok(out)
         };
         save_export(&name, format.extension(), make, Self::export_progress, cx);
@@ -468,6 +541,55 @@ mod tests {
             ],
             pdf: None,
         }
+    }
+
+    #[test]
+    fn a_busy_server_is_asked_again_and_only_a_page_that_cannot_be_drawn_is_left_out() {
+        let failure = |status: Option<u16>, code: &str| HttpFailure {
+            status,
+            code: code.to_owned(),
+            message: "why".to_owned(),
+        };
+        let ask = |answers: Vec<Result<Vec<u8>, HttpFailure>>| {
+            let mut answers = answers.into_iter();
+            let got = read_pdf_page(Duration::ZERO, || answers.next().unwrap());
+            (got, answers.len())
+        };
+        let busy = || Err(failure(Some(503), "PDF_BUSY"));
+        let slow = || Err(failure(Some(503), "PDF_SLOW"));
+        assert_eq!(
+            ask(vec![busy(), slow(), Ok(vec![1])]),
+            (Ok(PdfPage::Drawn(vec![1])), 0)
+        );
+        assert_eq!(
+            ask(vec![busy(), busy(), busy(), busy()]),
+            (Err("why".into()), 0)
+        );
+        assert_eq!(
+            ask(vec![busy(), slow(), slow(), slow()]),
+            (Ok(PdfPage::Broken), 0)
+        );
+        assert_eq!(
+            ask(vec![Err(failure(Some(404), ""))]),
+            (Ok(PdfPage::Absent), 0)
+        );
+        assert_eq!(
+            ask(vec![Err(failure(Some(422), "PDF_INVALID"))]),
+            (Ok(PdfPage::Broken), 0)
+        );
+        assert_eq!(ask(vec![Err(failure(None, ""))]), (Err("why".into()), 0));
+
+        let pages = |absent, broken| PdfPages {
+            absent,
+            broken,
+            failed: None,
+        };
+        assert_eq!(pages(0, 0).note(), None);
+        assert_eq!(
+            pages(1, 2).note().unwrap(),
+            "Exported with blank pages: 1 PDF page is not on this computer and 2 PDF pages could \
+             not be drawn."
+        );
     }
 
     #[test]

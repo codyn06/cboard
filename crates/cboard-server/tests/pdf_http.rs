@@ -46,6 +46,9 @@ mod with_pdf {
     use serde_json::{json, Value};
     use std::{sync::Arc, time::Duration};
 
+    /// For tests that are not about the time limit: a busy computer draws slowly.
+    const LONG: Duration = Duration::from_secs(300);
+
     async fn owner_app() -> (TestApp, String) {
         let mut app = TestApp::new();
         app.login().await;
@@ -81,6 +84,7 @@ mod with_pdf {
     #[tokio::test]
     async fn import_builds_the_document_and_pages_render_from_the_cache() {
         let (mut app, p) = owner_app().await;
+        svc(&app).set_timeout(LONG);
         let r = app
             .post(
                 &format!("/v1/projects/{p}/scene/ops"),
@@ -331,6 +335,10 @@ mod with_pdf {
         assert_eq!((r.status, r.error().0.as_str()), (503, "PDF_BUSY"));
         // The stuck thread still holds its permit.
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT - 1);
+        // Asking again does not take the other one, so other files can still be read.
+        let r = app.get(&format!("{url}?scale=1")).await;
+        assert_eq!((r.status, r.error().0.as_str()), (503, "PDF_SLOW"));
+        assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT - 1);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         while svc(&app).available_permits() < srv::MAX_CONCURRENT
             && tokio::time::Instant::now() < deadline
@@ -340,7 +348,14 @@ mod with_pdf {
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT);
 
         svc(&app).set_hook(None);
-        svc(&app).set_timeout(srv::RENDER_TIMEOUT);
+        svc(&app).set_timeout(LONG);
+        // What was done too late is there for the next request.
+        let (renders, hits) = (svc(&app).renders(), svc(&app).page_hits());
+        assert_eq!(app.get(&format!("{url}?scale=2")).await.status, 200);
+        assert_eq!(
+            (svc(&app).renders(), svc(&app).page_hits()),
+            (renders, hits + 1)
+        );
         assert_eq!(app.get(&url).await.status, 200);
     }
 

@@ -287,6 +287,10 @@ impl CboardApp {
     }
 
     fn follow_to_page(&mut self, page: String, cx: &mut Context<Self>) {
+        // Like a change of view, it waits for a drag to end: their app repeats where it is.
+        if self.viewport.read(cx).is_dragging() {
+            return;
+        }
         // Following never asks to throw anything away.
         if self.canvas_edits_refused(cx) {
             self.stop_following(cx);

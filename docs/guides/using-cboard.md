@@ -109,7 +109,8 @@ side and 40 million pixels in all. Animated WebP and other files are refused.
 
 A picture is shown as wide as the page at most and is never enlarged. Click it to select it:
 **Alt text and caption** describes it, Backspace or Delete removes it, Enter starts a line below it,
-and Ctrl+Z brings it back. Location and other metadata is removed from a photo before it is stored; a
+and Ctrl+Z brings it back. Cut, copy and paste keep pictures within the documents of a project; other
+apps get only the text. Location and other metadata is removed from a photo before it is stored; a
 photo that was taken sideways is saved upright, which re-encodes it.
 
 In a shared project the picture is sent to the other computers too. Until it arrives, they show a

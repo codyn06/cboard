@@ -910,6 +910,9 @@ impl NotebooksView {
                 if !self.title_typed_in(cx) {
                     self.cancel_title(cx);
                 }
+                if !self.description_typed_in(cx) {
+                    self.pictures.describing = None;
+                }
             } else {
                 self.save_left_fields = true;
             }
@@ -1503,7 +1506,7 @@ impl NotebooksView {
         !self.editable
             && (self.box_typed_in(cx)
                 || self.title_typed_in(cx)
-                || (self.documents && self.ed.dirty))
+                || (self.documents && (self.ed.dirty || self.description_typed_in(cx))))
     }
 
     /// Typed here, in a project that does not take edits now: waiting will not save it.
@@ -1516,10 +1519,12 @@ impl NotebooksView {
         self.commit_edit(cx);
         self.commit_rename(cx);
         self.commit_title(cx);
+        self.save_description(cx);
     }
 
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_edit(cx);
+        self.save_description(cx);
         self.commit_title(cx);
         if self.state.selection.notebook.as_deref() != Some(id) && self.open_edits_refused(cx) {
             self.error = Some(

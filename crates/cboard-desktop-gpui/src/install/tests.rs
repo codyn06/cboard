@@ -434,7 +434,10 @@ mod helper {
 
     #[test]
     fn it_installs_then_opens_the_app() {
-        for exit in [0, 3010] {
+        for (exit, note) in [
+            (0, None),
+            (3010, Some("Restart Windows to finish the update.")),
+        ] {
             let ran = run(exit, false);
             let asked = ran.read("installer.txt").expect("the installer was run");
             assert!(asked.starts_with("/i \""), "{asked}");
@@ -444,7 +447,7 @@ mod helper {
             );
             let app = ran.read("app.txt").expect("the app was opened");
             assert_eq!(app, "started --data-dir \"a b\"");
-            assert_eq!(ran.note(), None);
+            assert_eq!(ran.note().map(|(_, why)| why).as_deref(), note);
         }
     }
 

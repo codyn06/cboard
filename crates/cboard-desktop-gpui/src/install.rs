@@ -213,7 +213,8 @@ try {
   $run = [Diagnostics.Process]::Start($setup)
   $run.WaitForExit()
   if ($run.ExitCode -eq 1602) { throw 'The installation was cancelled.' }
-  if (@(0, 3010) -notcontains $run.ExitCode) { throw ('Windows Installer stopped with code ' + $run.ExitCode + '.') }
+  if ($run.ExitCode -eq 3010) { throw 'Restart Windows to finish the update.' }
+  if ($run.ExitCode -ne 0) { throw ('Windows Installer stopped with code ' + $run.ExitCode + '.') }
 } catch {
   $failed = $_.Exception.GetBaseException().Message
 } finally {
