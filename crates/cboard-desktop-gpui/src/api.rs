@@ -192,6 +192,21 @@ impl ApiClient {
             .thread_name("cboard-gpui-net")
             .build()
             .map_err(|e| format!("failed to start network runtime: {e}"))?;
+        Self::on_runtime(base_url, runtime)
+    }
+
+    /// A client whose requests are never sent or answered, for tests of what the app shows
+    /// meanwhile. Nothing drives its runtime, so no second thread can wake a task of the test: a
+    /// refused connection does that at a random moment, and GPUI fails the test for it.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn unanswered() -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        Self::on_runtime("http://127.0.0.1:1".to_owned(), runtime).expect("client")
+    }
+
+    fn on_runtime(base_url: String, runtime: tokio::runtime::Runtime) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .build()

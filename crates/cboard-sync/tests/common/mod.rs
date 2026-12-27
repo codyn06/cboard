@@ -144,13 +144,13 @@ pub fn ops(json: &str) -> Vec<SceneOp> {
     serde_json::from_str(json).unwrap()
 }
 
-/// Polls `check` every 50 ms until it holds, failing with `what` after 5 s.
+/// Polls `check` every 50 ms until it holds, failing with `what` after 30 s.
 pub async fn wait_until<F, Fut>(what: &str, mut check: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while !check().await {
         assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;

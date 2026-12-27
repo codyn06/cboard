@@ -22,7 +22,29 @@ async fn catch_up_after_build(start_background: bool) -> usize {
     let mut cfg = ServerConfig::new(Arc::new(db), vec![9u8; 32], user);
     cfg.start_background = start_background;
     let (_router, state) = build_app_with_state(cfg).unwrap();
-    tokio::time::sleep(Duration::from_millis(600)).await;
+    if start_background {
+        // Read-only: `catch_up_legacy` imports by itself, so it cannot be the poll.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while state
+            .db
+            .writer()
+            .query_row(
+                "SELECT count(*) FROM scene_nodes WHERE project_id = ?1",
+                [&project],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+            == 0
+        {
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the startup catch-up never imported the legacy boards"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    } else {
+        tokio::time::sleep(Duration::from_millis(600)).await;
+    }
     state.scene.catch_up_legacy(&project).await.unwrap()
 }
 

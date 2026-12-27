@@ -370,6 +370,10 @@ async fn a_relay_that_drops_every_connection_is_retried_with_backoff() {
         stop_rx,
         None,
     ));
+    wait_until("the first connection attempt", || async {
+        accepted.load(Ordering::SeqCst) > 0
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = stop_tx.send(true);
     task.await.unwrap();

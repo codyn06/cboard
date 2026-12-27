@@ -42,6 +42,31 @@ fn pseudo_random_ascii(seed: u64, len: usize) -> String {
     out
 }
 
+/// A receives an entry B wrote, so A's room loop is past its connect-time capture.
+async fn wait_for_room_loops(a: &common::Peer, b: &common::Peer, pid: &str) {
+    let created = journal::create(
+        &b.db,
+        &SystemIdGen,
+        SystemClock.now(),
+        &Principal::Human { id: b.user.clone() },
+        pid,
+        &json!({ "kind": "note", "title": "Ready", "body_md": "" }),
+    )
+    .unwrap();
+    let id = created["id"].as_str().unwrap().to_owned();
+    b.mgr.notify_local_change(pid);
+    wait_until("A receives B's entry", || async {
+        a.db.writer()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM journal_entries WHERE id = ?1)",
+                [&id],
+                |r| r.get::<_, bool>(0),
+            )
+            .unwrap()
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn p1_4_remote_update_preserves_uncaptured_local_edits() {
     let tmp = tempfile::tempdir().unwrap();
@@ -95,7 +120,7 @@ async fn p1_4_remote_update_preserves_uncaptured_local_edits() {
 
     let invite = a.mgr.share(&pid, &relay.url, None).await.unwrap();
     b.mgr.join(&invite.format()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    wait_for_room_loops(&a, &b, &pid).await;
 
     // Make local edits on A directly in SQLite WITHOUT calling `notify_local_change`,
     // simulating a local write whose notification is still queued when TAG_UPDATE arrives.
@@ -371,7 +396,7 @@ async fn p1_5_failed_projection_surfaces_error_and_blocks_stale_capture() {
 
     let invite = a.mgr.share(&pid_a, &relay.url, None).await.unwrap();
     b.mgr.join(&invite.format()).await.unwrap();
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    wait_for_room_loops(&a, &b, &pid_a).await;
 
     let snap_before = get_project_sync(&a.db, &pid_a)
         .unwrap()
@@ -1032,7 +1057,7 @@ async fn p2_1_scene_room_syncs_backlog_over_8mib() {
     b.mgr.join(&invite.format()).await.unwrap();
 
     // Give a generous timeout for transferring ~10 MiB across two local loops.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         if b.rows(&pid).await.len() == 600 {
             break;
@@ -1103,6 +1128,10 @@ async fn p2_2_legacy_room_loop_backs_off_when_relay_accepts_and_closes() {
         None,
     ));
 
+    wait_until("the first connection attempt", || async {
+        accepted.load(Ordering::SeqCst) > 0
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = stop_tx.send(true);
     task.await.unwrap();

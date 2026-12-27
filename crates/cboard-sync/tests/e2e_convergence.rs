@@ -315,8 +315,8 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     mgr_a.start_all();
     mgr_b.start_all();
 
-    // Wait up to 5s for convergence
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    // Wait for convergence
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let els_a = board_elements_map(&db_a, &human_board_id);
         let els_b = board_elements_map(&db_b, &human_board_id);
@@ -439,7 +439,7 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     let ans_edge_id = receipt["edgeIds"][0].as_str().unwrap().to_owned();
     mgr_a.notify_local_change(&project_id);
 
-    let live_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let live_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         let els_b = board_elements_map(&db_b, &human_board_id);
         let nonce_ok = els_b

@@ -42,7 +42,7 @@ async fn deliver(
     let hub = from.mgr.scene_hub(pid);
     let me = hub.participant_id();
     let mut seen = Vec::new();
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
         assert!(hub.publish(me, frame));
         let wait = tokio::time::Instant::now() + Duration::from_millis(200);

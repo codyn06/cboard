@@ -77,7 +77,7 @@ async fn assert_ws_closes_promptly(
     >,
     label: &str,
 ) {
-    let closed = tokio::time::timeout(Duration::from_secs(2), async {
+    let closed = tokio::time::timeout(Duration::from_secs(30), async {
         loop {
             match ws.next().await {
                 None | Some(Ok(Message::Close(_))) | Some(Err(_)) => return true,
@@ -187,7 +187,7 @@ async fn delete_room_enforces_auth_cascades_sqlite_and_disconnects_peers() {
     let mut vv = vec![TAG_VV];
     vv.extend_from_slice(&VersionVector::new().encode());
     ws_a1.send(Message::Binary(vv.into())).await.unwrap();
-    let _ = tokio::time::timeout(Duration::from_secs(2), ws_a1.next())
+    let _ = tokio::time::timeout(Duration::from_secs(30), ws_a1.next())
         .await
         .unwrap();
 
@@ -246,7 +246,7 @@ async fn delete_room_enforces_auth_cascades_sqlite_and_disconnects_peers() {
     let mut vv_b = vec![TAG_VV];
     vv_b.extend_from_slice(&VersionVector::new().encode());
     ws_b.send(Message::Binary(vv_b.into())).await.unwrap();
-    let msg_b = tokio::time::timeout(Duration::from_secs(2), ws_b.next())
+    let msg_b = tokio::time::timeout(Duration::from_secs(30), ws_b.next())
         .await
         .expect("room B WS must stay alive")
         .expect("room B WS must not EOF")

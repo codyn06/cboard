@@ -2425,8 +2425,9 @@ impl NotebooksView {
     fn drive_scroll(&mut self, layout: &[(f32, f32)], window: &mut Window, cx: &mut Context<Self>) {
         let view = self.viewport_h();
         let max = (content_height(layout) - view).max(0.0);
+        let now = cx.background_executor().now();
         if let Some(a) = &self.scroll_anim {
-            let t = (a.start.elapsed().as_secs_f32() * 1000.0 / SCROLL_MS).min(1.0);
+            let t = (now.duration_since(a.start).as_secs_f32() * 1000.0 / SCROLL_MS).min(1.0);
             let eased = 1.0 - (1.0 - t).powi(3);
             let y = a.from + (a.to - a.from) * eased;
             self.set_scroll_y(y);
@@ -2460,7 +2461,7 @@ impl NotebooksView {
                         page: id,
                         from,
                         to,
-                        start: Instant::now(),
+                        start: now,
                     });
                     window.request_animation_frame();
                 } else {
@@ -6993,7 +6994,7 @@ mod tests {
         .unwrap();
 
         // Connected, before the first read ends: Loading, then a failed read shows Retry.
-        let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        let api = Arc::new(ApiClient::unanswered());
         let (window, view) = mount(cx, Some(api));
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);

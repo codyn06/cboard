@@ -217,3 +217,6 @@ pub fn write(root: &Path, rel: &str, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
 }
+
+/// Refuses connections: nothing listens on port 1, and the system never gives it to another test.
+pub const CLOSED_PORT: u16 = 1;

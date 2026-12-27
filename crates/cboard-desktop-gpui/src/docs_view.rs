@@ -1531,7 +1531,7 @@ mod tests {
     }
     #[test]
     fn failed_file_refresh_retains_the_last_good_version_until_retry() {
-        let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        let api = Arc::new(ApiClient::unanswered());
         let mut view = DocsView::empty(api, "demo".into());
         view.received(Ok(("previous".into(), "aaaaaaaa".into())));
         view.received(Err(crate::api::ReadError::temporary("unavailable".into())));
@@ -1727,7 +1727,7 @@ mod tests {
         let hold = holder.clone();
         let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
             let view = cx.new(|_| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 let mut view = DocsView::empty(api, "test".into());
                 let entry = |path: &str| Entry {
                     section: Section::Docs,
@@ -1829,7 +1829,7 @@ mod tests {
         let holder_clone = view_holder.clone();
         let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
             let view = cx.new(|_| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 let mut view = DocsView::empty(api, "test".into());
                 let path = ".cboard/runs/check.md".to_string();
                 let entry = Entry {
@@ -1921,7 +1921,7 @@ mod tests {
         cx.update(gpui_kit::init);
         let mut view_entity = None;
         let window = cx.open_window(size(px(800.), px(600.)), |window, cx| {
-            let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+            let api = Arc::new(ApiClient::unanswered());
             let view = cx.new(|cx| {
                 let mut v = DocsView::new_unloaded(api, "proj".into());
                 v.open_path("docs/missing.md".into(), cx);

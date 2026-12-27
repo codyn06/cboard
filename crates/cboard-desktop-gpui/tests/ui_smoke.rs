@@ -1689,6 +1689,16 @@ fn mount_notebooks_with(
     (window, app)
 }
 
+/// Runs the animated scroll to a page to its end.
+fn finish_page_scroll(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+}
+
 /// The open notebook and page as the view sees them. The app's copy follows by an event that
 /// runs when the current update ends, so tests read it in a later step.
 fn notebook_state(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> (Option<String>, Option<String>) {
@@ -3048,10 +3058,10 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         open_beta(window, cx);
         window.click("nb-tool-text", cx);
         window.click("nb-page-open-6@1", cx);
-        for _ in 0..40 {
-            window.render_frame(cx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        window.render_frame(cx);
+    });
+    finish_page_scroll(cx, window);
+    step(cx, window, |window, cx| {
         window.click_at("nb-page-6@1", point(px(200.0), px(120.0)), cx);
         window.render_frame(cx);
         // Borderless: nothing frames the box except the editing outline.
@@ -3399,7 +3409,7 @@ fn ctrl_wheel_and_pinch_zoom_canvas_and_notebooks_about_the_pointer(cx: &mut Tes
 #[gpui_kit::test]
 fn notebooks_pages_scroll_continuously_and_the_top_bar_never_shifts(cx: &mut TestAppContext) {
     let (window, app) = mount_notebooks(cx);
-    step(cx, window, |window, cx| {
+    let xs = step(cx, window, |window, cx| {
         window.render_frame(cx);
         let xs = top_bar_xs(window);
         open_beta(window, cx);
@@ -3415,12 +3425,19 @@ fn notebooks_pages_scroll_continuously_and_the_top_bar_never_shifts(cx: &mut Tes
         // The rail scrolls the column to a page, smoothly (over several frames).
         window.click("nb-page-open-6@1", cx);
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
-        let mut seen = Vec::new();
-        for _ in 0..60 {
+        window.render_frame(cx);
+        xs
+    });
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(8));
+        seen.push(step(cx, window, |window, cx| {
             window.render_frame(cx);
-            seen.push(nb(&app, cx).scroll_top());
-            std::thread::sleep(std::time::Duration::from_millis(8));
-        }
+            nb(&app, cx).scroll_top()
+        }));
+    }
+    step(cx, window, |window, cx| {
         let end = *seen.last().unwrap();
         assert!(end > 100.0, "scrolled to the second page: {seen:?}");
         assert!(
@@ -5604,7 +5621,8 @@ fn ctrl_z_takes_back_typing_a_word_or_a_pause_at_a_time_not_the_whole_line(
     assert_eq!(field_text(&view, cx, window), "one two ");
     // A pause in typing is a step of its own, even inside a word.
     type_by_character(cx, window, "fo");
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    cx.executor()
+        .advance_clock(cboard_desktop_gpui::doc_editor::UNDO_PAUSE);
     type_by_character(cx, window, "ur");
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
@@ -7118,7 +7136,6 @@ fn a_drag_inside_one_block_selects_text_and_below_the_last_block_reaches_its_end
     assert_eq!(sel(cx).1, "hip");
     // A drag that ends far below the text selects to the end of the document.
     settle(cx, window);
-    std::thread::sleep(std::time::Duration::from_millis(600));
     step(cx, window, |window, cx| {
         let dy = px(8.0);
         let sheet = window.find("doc-sheet").bounds();
@@ -7651,11 +7668,14 @@ fn project_from_json(v: serde_json::Value) -> ProjectEntry {
     serde_json::from_value(v).expect("ProjectEntry json")
 }
 
-fn wait_for_ui<F>(cx: &mut TestAppContext, what: &str, timeout: std::time::Duration, mut pred: F)
+/// How long a test waits for a real server. Only a failing test waits this long.
+const LIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn wait_for_ui<F>(cx: &mut TestAppContext, what: &str, mut pred: F)
 where
     F: FnMut(&gpui_kit::App) -> bool,
 {
-    let deadline = std::time::Instant::now() + timeout;
+    let deadline = std::time::Instant::now() + LIVE_WAIT;
     loop {
         cx.run_until_parked();
         if cx.update(|cx| pred(cx)) {
@@ -8125,44 +8145,31 @@ fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppCon
     let app = app_entity.unwrap();
 
     // Wait for project list to load from EmbeddedServer.
-    wait_for_ui(
-        cx,
-        "projects loaded",
-        std::time::Duration::from_secs(5),
-        |cx| app.read(cx).projects().iter().any(|p| p.id == project_id),
-    );
+    wait_for_ui(cx, "projects loaded", |cx| {
+        app.read(cx).projects().iter().any(|p| p.id == project_id)
+    });
 
     // Open project on Canvas.
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.click(format!("project-card-{project_id}"), cx);
     });
-    wait_for_ui(
-        cx,
-        "project connected",
-        std::time::Duration::from_secs(5),
-        |cx| {
-            app.read(cx).active_project_id() == Some(project_id.as_str())
-                && app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live
-        },
-    );
+    wait_for_ui(cx, "project connected", |cx| {
+        app.read(cx).active_project_id() == Some(project_id.as_str())
+            && app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live
+    });
 
     // Open Share modal and wait for initial sync status (`synced == false`).
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.click("share-btn", cx);
     });
-    wait_for_ui(
-        cx,
-        "initial sync status loaded",
-        std::time::Duration::from_secs(5),
-        |cx| {
-            app.read(cx)
-                .share_state()
-                .and_then(|s| s.sync.as_ref())
-                .is_some_and(|sync| !sync.synced)
-        },
-    );
+    wait_for_ui(cx, "initial sync status loaded", |cx| {
+        app.read(cx)
+            .share_state()
+            .and_then(|s| s.sync.as_ref())
+            .is_some_and(|sync| !sync.synced)
+    });
 
     // Create relay share link against the ephemeral in-process relay.
     let relay_url = relay.url.clone();
@@ -8173,19 +8180,14 @@ fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppCon
         window.input(&relay_url, cx);
         window.click("share-relay-create", cx);
     });
-    wait_for_ui(
-        cx,
-        "relay share created",
-        std::time::Duration::from_secs(10),
-        |cx| {
-            app.read(cx).share_state().is_some_and(|s| {
-                !s.relay_busy
-                    && s.sync
-                        .as_ref()
-                        .is_some_and(|sync| sync.synced && sync.invite_uri.is_some())
-            })
-        },
-    );
+    wait_for_ui(cx, "relay share created", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.sync
+                    .as_ref()
+                    .is_some_and(|sync| sync.synced && sync.invite_uri.is_some())
+        })
+    });
 
     let (room_1, invite_1) = cx.update(|cx| {
         let sync = app.read(cx).share_state().unwrap().sync.as_ref().unwrap();
@@ -8227,21 +8229,16 @@ fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppCon
         window.render_frame(cx);
         window.click("share-relay-confirm", cx);
     });
-    wait_for_ui(
-        cx,
-        "relay share regenerated",
-        std::time::Duration::from_secs(10),
-        |cx| {
-            app.read(cx).share_state().is_some_and(|s| {
-                !s.relay_busy
-                    && s.sync.as_ref().is_some_and(|sync| {
-                        sync.synced
-                            && sync.room_id.as_deref().is_some_and(|r| r != room_1)
-                            && sync.invite_uri.as_deref().is_some_and(|i| i != invite_1)
-                    })
-            })
-        },
-    );
+    wait_for_ui(cx, "relay share regenerated", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.sync.as_ref().is_some_and(|sync| {
+                    sync.synced
+                        && sync.room_id.as_deref().is_some_and(|r| r != room_1)
+                        && sync.invite_uri.as_deref().is_some_and(|i| i != invite_1)
+                })
+        })
+    });
     let room_2 = cx.update(|cx| {
         app.read(cx)
             .share_state()
@@ -8262,19 +8259,14 @@ fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppCon
         window.render_frame(cx);
         window.click("share-relay-confirm", cx);
     });
-    wait_for_ui(
-        cx,
-        "relay share revoked",
-        std::time::Duration::from_secs(10),
-        |cx| {
-            app.read(cx).share_state().is_some_and(|s| {
-                !s.relay_busy
-                    && s.sync
-                        .as_ref()
-                        .is_some_and(|sync| !sync.synced && sync.invite_uri.is_none())
-            })
-        },
-    );
+    wait_for_ui(cx, "relay share revoked", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.sync
+                    .as_ref()
+                    .is_some_and(|sync| !sync.synced && sync.invite_uri.is_none())
+        })
+    });
     assert!(!relay.room_exists(&rt, &room_2));
 
     // Returning to Home disconnects/clears active state and share while keeping last_active_project.
@@ -8397,12 +8389,9 @@ fn live_join_project_via_invite_and_partial_revoke_warning(cx: &mut TestAppConte
     let app = app_entity.unwrap();
 
     // Wait for initial empty project list load from server_b.
-    wait_for_ui(
-        cx,
-        "server_b ready",
-        std::time::Duration::from_secs(5),
-        |cx| app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live,
-    );
+    wait_for_ui(cx, "server_b ready", |cx| {
+        app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live
+    });
 
     // Join via invite modal on server_b.
     step(cx, window, |window, cx| {
@@ -8414,33 +8403,23 @@ fn live_join_project_via_invite_and_partial_revoke_warning(cx: &mut TestAppConte
         window.render_frame(cx);
         window.click("modal-confirm-btn", cx);
     });
-    wait_for_ui(
-        cx,
-        "joined project opened",
-        std::time::Duration::from_secs(10),
-        |cx| {
-            app.read(cx).active_modal().is_none()
-                && app.read(cx).active_project_id() == Some(project_id.as_str())
-                && app.read(cx).projects().iter().any(|p| p.id == project_id)
-        },
-    );
+    wait_for_ui(cx, "joined project opened", |cx| {
+        app.read(cx).active_modal().is_none()
+            && app.read(cx).active_project_id() == Some(project_id.as_str())
+            && app.read(cx).projects().iter().any(|p| p.id == project_id)
+    });
 
     // Open Share dialog and wait for synced status.
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.click("share-btn", cx);
     });
-    wait_for_ui(
-        cx,
-        "joined sync status loaded",
-        std::time::Duration::from_secs(5),
-        |cx| {
-            app.read(cx)
-                .share_state()
-                .and_then(|s| s.sync.as_ref())
-                .is_some_and(|sync| sync.synced)
-        },
-    );
+    wait_for_ui(cx, "joined sync status loaded", |cx| {
+        app.read(cx)
+            .share_state()
+            .and_then(|s| s.sync.as_ref())
+            .is_some_and(|sync| sync.synced)
+    });
 
     // Stop the relay so revoke completes locally with `remote_revoked: false, warning: Some(...)`.
     drop(relay.take());
@@ -8450,18 +8429,13 @@ fn live_join_project_via_invite_and_partial_revoke_warning(cx: &mut TestAppConte
         window.render_frame(cx);
         window.click("share-relay-confirm", cx);
     });
-    wait_for_ui(
-        cx,
-        "partial revoke warning shown",
-        std::time::Duration::from_secs(10),
-        |cx| {
-            app.read(cx).share_state().is_some_and(|s| {
-                !s.relay_busy
-                    && s.relay_warning.is_some()
-                    && s.sync.as_ref().is_some_and(|sync| !sync.synced)
-            })
-        },
-    );
+    wait_for_ui(cx, "partial revoke warning shown", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.relay_warning.is_some()
+                && s.sync.as_ref().is_some_and(|sync| !sync.synced)
+        })
+    });
 
     step(cx, window, |window, cx| {
         window.render_frame(cx);
@@ -8538,39 +8512,28 @@ fn share_prefills_project_relay_b_over_default_relay_a_and_ignores_stale_sync(
     });
     let app = app_entity.unwrap();
 
-    wait_for_ui(
-        cx,
-        "projects loaded",
-        std::time::Duration::from_secs(5),
-        |cx| app.read(cx).projects().iter().any(|p| p.id == project_id),
-    );
+    wait_for_ui(cx, "projects loaded", |cx| {
+        app.read(cx).projects().iter().any(|p| p.id == project_id)
+    });
 
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.click(format!("project-card-{project_id}"), cx);
     });
-    wait_for_ui(
-        cx,
-        "project connected",
-        std::time::Duration::from_secs(5),
-        |cx| app.read(cx).active_project_id() == Some(project_id.as_str()),
-    );
+    wait_for_ui(cx, "project connected", |cx| {
+        app.read(cx).active_project_id() == Some(project_id.as_str())
+    });
 
     step(cx, window, |window, cx| {
         window.render_frame(cx);
         window.click("share-btn", cx);
     });
-    wait_for_ui(
-        cx,
-        "sync status loaded with relay-B",
-        std::time::Duration::from_secs(5),
-        |cx| {
-            app.read(cx)
-                .share_state()
-                .and_then(|s| s.sync.as_ref())
-                .is_some_and(|sync| sync.synced)
-        },
-    );
+    wait_for_ui(cx, "sync status loaded with relay-B", |cx| {
+        app.read(cx)
+            .share_state()
+            .and_then(|s| s.sync.as_ref())
+            .is_some_and(|sync| sync.synced)
+    });
 
     step(cx, window, |window, cx| {
         window.render_frame(cx);
@@ -8669,7 +8632,6 @@ fn share_prefills_project_relay_b_over_default_relay_a_and_ignores_stale_sync(
     wait_for_ui(
         cx,
         "in-flight members and visibility applied across relay mutation",
-        std::time::Duration::from_secs(5),
         |cx| {
             app.read(cx).share_state().is_some_and(|st| {
                 !st.relay_busy
@@ -8721,23 +8683,43 @@ fn window_is_open(cx: &mut TestAppContext) -> bool {
     cx.update(|cx| !cx.windows().is_empty())
 }
 
-/// Lets timers and server replies run until `done`, for at most ten real seconds.
+/// Lets timers and server replies run until `done`. Timers follow real time, so a slow server does
+/// not look like one that gave no answer.
 fn run_until(
     cx: &mut TestAppContext,
     what: &str,
     mut done: impl FnMut(&mut TestAppContext) -> bool,
 ) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let start = std::time::Instant::now();
+    let mut last = start;
     loop {
         cx.run_until_parked();
         if done(cx) {
             return;
         }
-        assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+        assert!(start.elapsed() < LIVE_WAIT, "timed out: {what}");
         std::thread::sleep(std::time::Duration::from_millis(15));
+        let now = std::time::Instant::now();
+        cx.executor().advance_clock(now.duration_since(last));
+        last = now;
+    }
+}
+
+/// Lets timers run until `done`, without waiting in real time: for tests without a server.
+fn run_timers_until(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(50));
     }
+    panic!("not after ten seconds: {what}");
 }
 
 /// A notebook text box with "!" typed into it and not saved: its writes wait for an answer.
@@ -8782,7 +8764,7 @@ fn closing_saves_the_text_box_being_typed_in_first(cx: &mut TestAppContext) {
         assert_eq!(v.held_writes_for_test(), 1, "closing sent the text");
         v.answer_write_for_test(Ok(()), cx);
     });
-    run_until(cx, "the window closes", |cx| !window_is_open(cx));
+    run_timers_until(cx, "the window closes", |cx| !window_is_open(cx));
     view.read_with(cx, |v, _| {
         let scene = v.server_scene_for_test();
         let block = scene.nodes.iter().find(|n| n.id == "7@1").unwrap();
@@ -8796,7 +8778,7 @@ fn closing_asks_when_a_save_gets_no_answer(cx: &mut TestAppContext) {
     assert!(!ask_to_close(cx, window));
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt(), "it waits before it asks");
-    run_until(cx, "the prompt", |cx| cx.has_pending_prompt());
+    run_timers_until(cx, "the prompt", |cx| cx.has_pending_prompt());
     assert!(
         !ask_to_close(cx, window),
         "a second X does not skip the prompt"
@@ -8807,7 +8789,7 @@ fn closing_asks_when_a_save_gets_no_answer(cx: &mut TestAppContext) {
     assert!(window_is_open(cx));
 
     assert!(!ask_to_close(cx, window));
-    run_until(cx, "the prompt again", |cx| cx.has_pending_prompt());
+    run_timers_until(cx, "the prompt again", |cx| cx.has_pending_prompt());
     cx.simulate_prompt_answer("Close anyway");
     cx.run_until_parked();
     assert!(!window_is_open(cx));

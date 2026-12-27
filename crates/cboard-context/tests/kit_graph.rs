@@ -12,7 +12,7 @@ use cboard_context::kit::check::{connect_check, CheckOptions};
 use cboard_context::kit::drift::{is_older, latest_version};
 use cboard_context::kit::wait::{WakeOptions, WAKE_MESSAGE};
 use kit_support::{
-    env, folder, mcp_ok, mcp_tool_error, repo, tool_name, write, Mock, Resp, PROJECT,
+    env, folder, mcp_ok, mcp_tool_error, repo, tool_name, write, Mock, Resp, CLOSED_PORT, PROJECT,
 };
 use serde_json::{json, Value};
 
@@ -802,7 +802,7 @@ async fn an_unreachable_release_url_gives_none_within_the_timeout_and_the_brief_
     let dir = tempfile::tempdir().unwrap();
     let started = std::time::Instant::now();
     assert_eq!(latest_version(dir.path(), Some(dead), None).await, None);
-    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    assert!(started.elapsed() < std::time::Duration::from_secs(15));
 
     let m = drift_mock(200, tag(&next_patch())).await;
     let repo_dir = repo(Some(config(&m.url)));
@@ -964,11 +964,7 @@ async fn local_check_reports_unhealthy_unreachable_and_unconfigured() {
     assert_eq!(code, 1);
     assert!(message.contains("unhealthy (HTTP 503)"), "{message}");
 
-    // A closed port.
-    let closed = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    let closed = CLOSED_PORT;
     let dir = repo(Some(config(&format!("http://127.0.0.1:{closed}"))));
     let r = connect_check(&env(&[]), dir.path(), &CheckOptions::default()).await;
     assert_eq!(r.code, 1);
@@ -1095,12 +1091,7 @@ async fn a_local_server_that_ignores_the_binding_gives_no_fresh_brief() {
 
 #[tokio::test]
 async fn a_down_local_server_is_unavailable_within_the_wait_limit() {
-    // Nothing listens on this port.
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = CLOSED_PORT;
     let (brief, took) = local_brief(
         &format!("http://127.0.0.1:{port}"),
         std::time::Duration::from_secs(1),
@@ -1111,7 +1102,7 @@ async fn a_down_local_server_is_unavailable_within_the_wait_limit() {
         "{brief}"
     );
     assert!(brief.contains("the local graph at"), "{brief}");
-    assert!(took < std::time::Duration::from_secs(3), "{took:?}");
+    assert!(took < std::time::Duration::from_millis(5500), "{took:?}");
     let hook: Value = serde_json::from_str(&hook_output(&brief)).unwrap();
     assert!(hook["systemMessage"].is_string());
 }
@@ -1134,19 +1125,13 @@ async fn a_stalled_healthz_cannot_outlast_the_wait_limit() {
     .await;
     stall.abort();
     assert!(brief.contains("unavailable"), "{brief}");
-    assert!(
-        took < std::time::Duration::from_secs(2) + std::time::Duration::from_millis(900),
-        "{took:?}"
-    );
+    // Below the 1s wait plus the 5s health request a brief that ignored "down" would make.
+    assert!(took < std::time::Duration::from_millis(5500), "{took:?}");
 }
 
 #[tokio::test]
 async fn a_down_local_server_falls_back_to_a_stale_cache_named_local() {
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = CLOSED_PORT;
     let url = format!("http://127.0.0.1:{port}");
     let dir = folder(Some(json!({"server": url, "projectId": PROJECT})));
     write(

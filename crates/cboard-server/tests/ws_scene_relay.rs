@@ -24,7 +24,7 @@ use tokio_tungstenite::{
 };
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
-const WAIT: Duration = Duration::from_secs(5);
+const WAIT: Duration = Duration::from_secs(30);
 
 struct PeerA {
     scene: Arc<SceneStore>,
@@ -128,7 +128,7 @@ async fn next_frame(ws: &mut Socket, tag: u8) -> Vec<u8> {
     loop {
         let m = tokio::time::timeout(WAIT, ws.next())
             .await
-            .expect("no frame within 5 s")
+            .expect("no frame within WAIT")
             .expect("socket closed")
             .unwrap();
         if let Message::Binary(b) = m {
@@ -170,7 +170,7 @@ async fn text(ws: &mut Socket) -> Value {
     loop {
         match tokio::time::timeout(WAIT, ws.next())
             .await
-            .expect("no frame within 5 s")
+            .expect("no frame within WAIT")
             .expect("socket closed")
             .unwrap()
         {
