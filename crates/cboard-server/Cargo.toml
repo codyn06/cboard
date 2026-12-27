@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 default = []
-# PDF import and page rendering (#285). Off by default, and the desktop app does not enable it.
+# PDF import and page rendering (#285). Off by default; the desktop app turns it on.
 pdf = ["dep:hayro"]
 
 [dependencies]

@@ -6,6 +6,7 @@
 
 mod doc_edit;
 mod export;
+mod pdf;
 
 use crate::context_menu::{self, PendingPress};
 use crate::{
@@ -59,12 +60,12 @@ use gpui_kit::{
     },
     deferred, div, fill, point,
     prelude::FluentBuilder as _,
-    px, size, AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle,
-    Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveElement as _,
-    IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render, ScrollEvent,
-    ScrollHandle, StatefulInteractiveElement as _, StrikethroughStyle, Styled as _, Subscription,
-    Task, TestSupportExt as _, UnderlineStyle, Window,
+    px, size, AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla,
+    InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point,
+    Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, StrikethroughStyle,
+    Styled as _, Subscription, Task, TestSupportExt as _, UnderlineStyle, Window,
 };
 use serde_json::Value;
 use std::{
@@ -372,7 +373,11 @@ fn live_stroke(samples: &[Sample], highlighter: bool, code: &str, width: f64) ->
 
 fn build_paint(page: &Page, hidden: &HashSet<String>) -> PagePaint {
     let mut paint = PagePaint {
-        template: page.template,
+        // A PDF page brings its own paper.
+        template: match page.pdf {
+            Some(_) => PageTemplate::Blank,
+            None => page.template,
+        },
         w: page.w,
         h: page.h,
         highlights: Vec::new(),
@@ -542,6 +547,7 @@ pub struct NotebooksView {
     list_task: Option<Task<()>>,
     pages_task: Option<Task<()>>,
     refresh_again: bool,
+    pdf: pdf::PdfViews,
 }
 
 /// A popover of the format bar.
@@ -795,6 +801,7 @@ impl NotebooksView {
             list_task: None,
             pages_task: None,
             refresh_again: false,
+            pdf: pdf::PdfViews::new(),
         };
         if view.local.is_some() {
             view.reapply_local();
@@ -803,6 +810,12 @@ impl NotebooksView {
             view.refresh(cx);
         }
         view.pending_scroll = view.state.selection.page.clone().map(|p| (p, false));
+        cx.on_release(|view, cx| {
+            for image in view.pdf.cache.drain() {
+                cx.drop_image(image, None);
+            }
+        })
+        .detach();
         view
     }
 
@@ -944,6 +957,8 @@ impl NotebooksView {
             self.refresh_again = true;
             return;
         }
+        // A page that could not be loaded may have arrived since.
+        self.pdf.cache.retry_failed();
         self.list_gen += 1;
         let gen = self.list_gen;
         let project = self.project.clone();
@@ -1075,6 +1090,7 @@ impl NotebooksView {
         {
             self.ed_rebase();
         }
+        self.show_imported_page();
         self.eraser.prune(&self.state.pages);
         if let Some(sel) = self.selection.as_mut() {
             let pages = &self.state.pages;
@@ -1561,6 +1577,7 @@ impl NotebooksView {
         let ops = self
             .state
             .selected_page()
+            .filter(|p| p.pdf.is_none())
             .and_then(|p| set_template_ops(p, template));
         if let Some(ops) = ops {
             self.write_recorded(ops, After::Nothing, cx);
@@ -2008,7 +2025,17 @@ impl NotebooksView {
     fn press_delete(&mut self, id: &str, cx: &mut Context<Self>) {
         if self.delete_armed.as_deref() == Some(id) {
             self.delete_armed = None;
-            self.write(delete_ops(id), After::Nothing, cx);
+            // A page of an imported PDF goes with the whole PDF.
+            let document = self
+                .local
+                .as_ref()
+                .or(self.state.scene.as_ref())
+                .and_then(|scene| crate::pdf_model::document_of(scene, id));
+            self.write(
+                delete_ops(document.as_deref().unwrap_or(id)),
+                After::Nothing,
+                cx,
+            );
         } else {
             self.delete_armed = Some(id.to_owned());
         }
@@ -3009,6 +3036,7 @@ impl Render for NotebooksView {
             target.update(cx, |input, cx| input.focus(window, cx));
         }
         self.run_pending_export(cx);
+        self.pdf.cache.begin();
         let sidebar = self.render_sidebar(p, cx);
         let strip = if self.documents {
             None
@@ -3023,6 +3051,7 @@ impl Render for NotebooksView {
             open.view.update(cx, |v, cx| v.set_theme_mode(mode, cx));
         }
         let ink_picker = self.render_ink_picker(cx);
+        self.load_page_images(cx);
         div()
             .id("notebooks-surface")
             .test_support()
@@ -3087,6 +3116,11 @@ impl Render for NotebooksView {
                     .on_action(cx.listener(|view, _: &AlignJustify, window, cx| {
                         view.set_align(Align::Justify, window, cx)
                     }))
+            })
+            .when(!self.documents, |this| {
+                this.on_drop(cx.listener(|view, files: &ExternalPaths, _, cx| {
+                    view.drop_files(files.paths(), cx)
+                }))
             })
             .size_full()
             .flex()
@@ -3204,12 +3238,16 @@ impl NotebooksView {
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
+            .track_scroll(&self.pdf.strip_scroll)
             .px(px(8.0))
             .pb(px(8.0))
             .flex()
             .flex_col()
             .items_center()
             .gap(px(10.0));
+        for i in 0..self.state.pages.len() {
+            self.want_thumbnail(i);
+        }
         for (i, page) in self.state.pages.iter().enumerate() {
             let paint = paint_of(&mut self.thumb_cache, &hidden, page);
             let page_active = self.state.selection.page.as_deref() == Some(page.id.as_str());
@@ -3260,6 +3298,8 @@ impl NotebooksView {
                                     view.select_page(&open_page, cx);
                                 }
                             }))
+                            .relative()
+                            .children(self.render_thumbnail_image(page))
                             .child(
                                 canvas(
                                     |_, _, _| {},
@@ -3286,7 +3326,11 @@ impl NotebooksView {
                             format!("nb-page-delete-hint-{}", page.id),
                             format!("nb-page-delete-confirm-{}", page.id),
                             format!("nb-page-delete-cancel-{}", page.id),
-                            "Delete this page?",
+                            if page.pdf.is_some() {
+                                "Delete this whole PDF?"
+                            } else {
+                                "Delete this page?"
+                            },
                             confirm_page,
                             cx,
                         ))
@@ -3638,7 +3682,15 @@ impl NotebooksView {
             add = add.on_click(cx.listener(|view, _, _, cx| view.add_page(cx)));
         }
         bar = bar.child(add);
-        bar.into_any_element()
+        let can_import = editable && self.pdf.importing.is_none();
+        let mut import = self
+            .ribbon_button("nb-import-pdf".into(), p, false, can_import)
+            .child(Icon::new(AssetIcon::FileText).xsmall())
+            .child("Import PDF");
+        if can_import {
+            import = import.on_click(cx.listener(|view, _, _, cx| view.choose_pdf(cx)));
+        }
+        bar.child(import).into_any_element()
     }
 
     /// Puts size slot `i` of `tool` into `button`: a dot that grows with the size. When `on`, a
@@ -5415,7 +5467,7 @@ impl NotebooksView {
 
     fn pill_button(
         &self,
-        id: &'static str,
+        id: impl Into<gpui_kit::ElementId>,
         label: &'static str,
         p: Palette,
     ) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
@@ -5534,6 +5586,12 @@ impl NotebooksView {
                             )
                             .on_click(cx.listener(|view, _, _, cx| view.create_notebook(cx))),
                         )
+                    })
+                    .when(self.editable && !self.documents, |this| {
+                        this.child(
+                            self.pill_button("nb-empty-import", "Import PDF", p)
+                                .on_click(cx.listener(|view, _, _, cx| view.choose_pdf(cx))),
+                        )
                     }),
             ),
             LoadState::Ready if self.state.pages.is_empty() => self.centered(
@@ -5549,6 +5607,12 @@ impl NotebooksView {
                         this.child(
                             self.pill_button("nb-empty-add-page", "Add page", p)
                                 .on_click(cx.listener(|view, _, _, cx| view.add_page(cx))),
+                        )
+                    })
+                    .when(self.editable && !self.documents, |this| {
+                        this.child(
+                            self.pill_button("nb-empty-import", "Import PDF", p)
+                                .on_click(cx.listener(|view, _, _, cx| view.choose_pdf(cx))),
                         )
                     }),
             ),
@@ -5637,6 +5701,18 @@ impl NotebooksView {
             })
             .when(show_ribbon && self.documents, |this| {
                 this.child(self.render_doc_bar(p, cx))
+            })
+            .when_some(self.pdf.importing.clone(), |this, name| {
+                this.child(
+                    div()
+                        .id("nb-importing")
+                        .test_support()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .bg(p.surface_2)
+                        .text_color(p.text_2)
+                        .child(format!("Importing \u{201c}{name}\u{201d}\u{2026}")),
+                )
             })
             .when_some(self.error.clone(), |this, msg| {
                 this.child(
@@ -5798,6 +5874,9 @@ impl NotebooksView {
                 }
                 _ => None,
             };
+            if near {
+                self.want_page_image(i);
+            }
             let paint = near.then(|| {
                 paint_of(
                     &mut self.paint_cache,
@@ -5883,7 +5962,8 @@ impl NotebooksView {
         let bounds_cell = Rc::clone(&self.page_bounds);
         let page_id = page.id.clone();
         let under = Arc::clone(&paint);
-        let mut card = card.child(
+        // The image goes first: highlights and ink paint over it.
+        let mut card = card.children(self.render_page_image(page)).child(
             canvas(
                 move |bounds, _, _| {
                     bounds_cell.borrow_mut().insert(page_id, bounds);
@@ -6084,7 +6164,8 @@ impl NotebooksView {
                     ),
             );
         }
-        card.into_any_element()
+        card.children(self.render_page_retry(page, p, cx))
+            .into_any_element()
     }
 
     /// The frame of a text box: no border at rest, a thin accent outline while it is edited.

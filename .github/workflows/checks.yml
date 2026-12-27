@@ -86,8 +86,8 @@ jobs:
           # Two sets of caches do not fit in the repository's 10 GB, so pull requests only read them.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # `pdf` is off by default, so the workspace build leaves its code out.
-      - run: cargo clippy -p cboard-server --all-targets --features pdf -- -D warnings
+      # The desktop app turns `pdf` on for the whole workspace build. The CLI is released without it.
+      - run: cargo clippy -p cboard-server --all-targets -- -D warnings
 
   # Build and test the Rust crates on every release platform. The 16 native tree-sitter grammars
   # in cboard-context compile with each platform's C compiler (MSVC, Apple clang, gcc). The Linux job
@@ -151,7 +151,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           cargo nextest run --workspace --no-fail-fast --target ${{ matrix.target }}
-          cargo nextest run -p cboard-server --features pdf --no-fail-fast --target ${{ matrix.target }}
+          cargo nextest run -p cboard-server --no-fail-fast --target ${{ matrix.target }}
       - name: Build everything and run the platform-dependent tests
         if: runner.os != 'Linux'
         shell: bash

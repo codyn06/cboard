@@ -1,5 +1,5 @@
 //! PDF import and page rendering (#285). hayro parses and rasterizes on the server only, behind the
-//! `pdf` feature, which no release build turns on yet. The limits, unit conversion, scale
+//! `pdf` feature, which the desktop app turns on and the CLI leaves off. The limits, unit conversion, scale
 //! buckets and the byte-budget LRU are plain Rust and always compiled; [`PdfService`] (the caches,
 //! the render semaphore and the hayro calls) exists only with the feature.
 

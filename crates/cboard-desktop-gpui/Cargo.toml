@@ -24,7 +24,7 @@ cboard-graph-layout.workspace = true
 cboard-canvas.workspace = true
 cboard-notes.workspace = true
 cboard-release.workspace = true
-cboard-server = { path = "../cboard-server" }
+cboard-server = { path = "../cboard-server", features = ["pdf"] }
 cboard-storage = { path = "../cboard-storage" }
 getrandom.workspace = true
 reqwest.workspace = true
