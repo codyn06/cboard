@@ -1,3 +1,4 @@
+use cboard_notes::export::ExportFormat;
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -439,6 +440,7 @@ pub enum CommandKind {
     Share,
     NewNotebook,
     NewDocument,
+    ExportDocument(ExportFormat),
     NewProject,
     NewPage,
     ToggleTheme,
@@ -612,6 +614,18 @@ pub fn build_commands(
             hint: "Ctrl+-",
             kind: CommandKind::ZoomOut,
         });
+        for (format, name) in [
+            (ExportFormat::Docx, "Word"),
+            (ExportFormat::Markdown, "Markdown"),
+        ] {
+            cmds.push(PaletteCommand {
+                id: format!("action:export-{}", format.extension()),
+                group: "Documents",
+                title: format!("Export Document as {name} (.{})…", format.extension()),
+                hint: "Export",
+                kind: CommandKind::ExportDocument(format),
+            });
+        }
     }
 
     for p in projects.iter().filter(|p| !p.archived) {

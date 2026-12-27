@@ -48,6 +48,8 @@ pub struct NotebookState {
     /// Lists `meta.format: "document"` notebooks instead of handwritten ones.
     pub documents: bool,
     pub selection: NotebookSelection,
+    /// The read behind `pages` was cut short, so they are not the whole notebook.
+    pub pages_truncated: bool,
     pub pages: Vec<Page>,
     /// `meta.color` of the text boxes that have one (`#rrggbb`), by block id.
     pub block_colors: HashMap<String, String>,
@@ -111,6 +113,7 @@ impl NotebookState {
         }
         let open_ix = self.selected_page_index();
         self.pages = notes::pages_of(resp, notebook);
+        self.pages_truncated = resp.truncated;
         self.block_colors = resp
             .nodes
             .iter()
@@ -575,44 +578,6 @@ pub fn make_divider_ops(block: &Block) -> Vec<Value> {
     let mut ops = doc_edit_ops(block, "");
     ops.push(set_meta_op(&block.id, "divider", json!(true)));
     ops
-}
-
-/// What leads a block of a document: nothing, a bullet, its number in a run of numbered items
-/// (it restarts at 1 after any other block, and a deeper level counts on its own), or a task box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ListMarker {
-    None,
-    Bullet,
-    Number(usize),
-    Task { checked: bool },
-}
-
-pub fn list_markers(blocks: &[Block]) -> Vec<ListMarker> {
-    // One counter per indent level: a numbered item counts on its level and restarts the deeper
-    // ones; any other block restarts its own level and every deeper one (a paragraph is level 0).
-    let mut runs = [0usize; MAX_INDENT as usize + 1];
-    blocks
-        .iter()
-        .map(|b| {
-            let kind = DocBlock::of(b);
-            let level = if kind.is_list() {
-                usize::from(b.look.indent)
-            } else {
-                0
-            };
-            if kind == DocBlock::Numbered {
-                runs[level] += 1;
-                runs[level + 1..].fill(0);
-                return ListMarker::Number(runs[level]);
-            }
-            runs[level..].fill(0);
-            match kind {
-                DocBlock::List => ListMarker::Bullet,
-                DocBlock::Task => ListMarker::Task { checked: b.checked },
-                _ => ListMarker::None,
-            }
-        })
-        .collect()
 }
 
 /// A numbered item's label: 1., a., i. by depth (then 1. again), as in Google Docs.
@@ -1345,6 +1310,7 @@ pub fn shift_strokes(page: &mut Page, ids: &[String], dx: f64, dy: f64) {
 
 /// Zoom range, one-step change and fit-width zoom.
 pub use notes::{fit_zoom, step_zoom, ZOOM_MAX, ZOOM_MIN};
+pub use notes::{list_markers, ListMarker};
 
 /// A zoom (`new / old` is the factor) that keeps the document point under the pointer fixed:
 /// the scroll offset after zooming, given the offset before, the pointer's position in the

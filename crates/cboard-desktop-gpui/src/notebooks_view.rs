@@ -5,6 +5,7 @@
 //! [crate::notebooks_model]), so both clients read one scene the same way.
 
 mod doc_edit;
+mod export;
 
 use crate::context_menu::{self, PendingPress};
 use crate::{
@@ -528,6 +529,8 @@ pub struct NotebooksView {
     /// The project takes edits again: the next render saves the fields that kept their text and
     /// have lost the focus. No blur will come for those.
     save_left_fields: bool,
+    /// An export asked for from outside the view, waiting for the document to load.
+    pending_export: Option<cboard_notes::export::ExportFormat>,
     /// The editor of a document: selection, undo and the save queue.
     ed: doc_edit::DocEd,
     emitted: NotebookSelection,
@@ -550,6 +553,7 @@ enum DocMenu {
     Style,
     Align,
     More,
+    Export,
 }
 
 impl DocMenu {
@@ -561,6 +565,7 @@ impl DocMenu {
             DocMenu::Style => "doc-style",
             DocMenu::Align => "doc-align",
             DocMenu::More => "doc-more",
+            DocMenu::Export => "doc-export",
         }
     }
 }
@@ -774,6 +779,7 @@ impl NotebooksView {
             title_input,
             pending_title_text: None,
             pending_edit_text: None,
+            pending_export: None,
             ed: doc_edit::DocEd::new(cx.focus_handle()),
             renaming: None,
             rename_input,
@@ -3002,6 +3008,7 @@ impl Render for NotebooksView {
             };
             target.update(cx, |input, cx| input.focus(window, cx));
         }
+        self.run_pending_export(cx);
         let sidebar = self.render_sidebar(p, cx);
         let strip = if self.documents {
             None
@@ -4826,6 +4833,7 @@ impl NotebooksView {
                     );
                 }
             }
+            DocMenu::Export => panel = panel.children(self.export_choices(p, cx)),
             DocMenu::More => {
                 let items: Vec<AnyElement> = self.bar_overflow.take();
                 panel = panel.child(div().flex().items_center().gap(px(2.0)).children(items));
@@ -5619,6 +5627,9 @@ impl NotebooksView {
                     })
                     .when(!self.editable, |this| {
                         this.child(div().text_color(p.warn).child("Read only"))
+                    })
+                    .when(self.documents && page_count > 0, |this| {
+                        this.child(self.export_button(p, cx))
                     }),
             )
             .when(show_ribbon && !self.documents, |this| {

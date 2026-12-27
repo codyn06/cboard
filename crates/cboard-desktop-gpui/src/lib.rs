@@ -7,6 +7,7 @@ pub mod doc_editor;
 pub mod doc_text;
 pub mod doc_tools;
 mod docs_view;
+mod export_file;
 mod graph_api;
 mod graph_view;
 pub mod home_view;

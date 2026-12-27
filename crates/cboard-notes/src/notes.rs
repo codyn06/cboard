@@ -282,6 +282,44 @@ impl ListStyle {
     }
 }
 
+/// What leads a block of a document: nothing, a bullet, its number in a run of numbered items
+/// (it restarts at 1 after any other block, and a deeper level counts on its own), or a task box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListMarker {
+    None,
+    Bullet,
+    Number(usize),
+    Task { checked: bool },
+}
+
+pub fn list_markers(blocks: &[Block]) -> Vec<ListMarker> {
+    // One counter per indent level: a numbered item counts on its level and restarts the deeper
+    // ones; any other block restarts its own level and every deeper one (a paragraph is level 0).
+    let mut runs = [0usize; MAX_INDENT as usize + 1];
+    blocks
+        .iter()
+        .map(|b| {
+            let style = (b.kind == RichBlockKind::List).then_some(b.list);
+            let level = if style.is_some() {
+                usize::from(b.look.indent)
+            } else {
+                0
+            };
+            if style == Some(ListStyle::Numbered) {
+                runs[level] += 1;
+                runs[level + 1..].fill(0);
+                return ListMarker::Number(runs[level]);
+            }
+            runs[level..].fill(0);
+            match style {
+                Some(ListStyle::Bullet) => ListMarker::Bullet,
+                Some(ListStyle::Task) => ListMarker::Task { checked: b.checked },
+                _ => ListMarker::None,
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Page {
     pub id: String,
@@ -1379,12 +1417,17 @@ fn escape(s: &str) -> String {
     o
 }
 
-/// Only web and mail links become `href`s.
-fn safe_href(v: &Value) -> Option<String> {
+/// The address of a link mark, if it is a web or mail one: the only kinds that stay links.
+pub(crate) fn web_href(v: &Value) -> Option<&str> {
     let s = v.as_str()?.trim();
     let lower = s.to_ascii_lowercase();
     (lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:"))
-        .then(|| escape(s))
+        .then_some(s)
+}
+
+/// Only web and mail links become `href`s.
+fn safe_href(v: &Value) -> Option<String> {
+    web_href(v).map(escape)
 }
 
 /// `[[wikilink:…]]` / `[[cite:…]]` tokens of one span's text drawn as chips. The chip keeps the

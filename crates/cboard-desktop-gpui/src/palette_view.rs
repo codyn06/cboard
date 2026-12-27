@@ -127,6 +127,7 @@ pub fn render_palette(
                                         | CommandKind::NewPage
                                         | CommandKind::NewNotebook
                                         | CommandKind::NewDocument => IconName::Plus,
+                                        CommandKind::ExportDocument(_) => IconName::File,
                                         CommandKind::Share => IconName::Globe,
                                         CommandKind::ToggleTheme => IconName::Sun,
                                         CommandKind::ToggleSidebars => IconName::PanelLeft,

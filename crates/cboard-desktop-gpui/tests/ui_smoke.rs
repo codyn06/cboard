@@ -9490,3 +9490,156 @@ fn the_server_takes_a_group_and_an_ungroup_and_each_undoes_in_one_step(cx: &mut 
     assert_eq!(saved_layers(&live, &page), grouped);
     live.server.shutdown();
 }
+
+// ---- Export ------------------------------------------------------------------------------
+
+/// Answers the open save dialog with `choice` and lets the file be written.
+fn answer_save_dialog(cx: &mut TestAppContext, choice: Option<std::path::PathBuf>) {
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "no save dialog was opened");
+    cx.simulate_new_path_selection(|_| choice);
+    cx.run_until_parked();
+}
+
+fn choose_export(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("doc-export", cx);
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_is_exported_with_the_text_still_being_typed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.md");
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input(" today", cx);
+    });
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(path.clone()));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Goals\n\nShip it today\n"
+    );
+    cx.update(|cx| assert_eq!(view.read(cx).last_error(), None));
+}
+
+#[gpui_kit::test]
+fn the_suggested_name_is_the_title_as_typed(cx: &mut TestAppContext) {
+    use cboard_notes::export::ExportFormat;
+    let (window, _app, view) = open_spec_document(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).export_file_name(ExportFormat::Markdown, cx),
+            "Spec.md"
+        )
+    });
+    step(cx, window, |window, cx| {
+        window.click("nb-header-title", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Q3: plan?", cx);
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).export_file_name(ExportFormat::Docx, cx),
+            "Q3 plan.docx"
+        )
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_exports_the_document_from_another_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.docx");
+    let (window, app, _view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export word", cx);
+        window.press("enter", cx);
+    });
+    // The key's effect runs once the step above ends; the view is created by the next frame.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+    });
+    answer_save_dialog(cx, Some(path.clone()));
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"PK"), "not a zip file");
+}
+
+#[gpui_kit::test]
+fn export_works_in_a_read_only_project_and_a_cancelled_dialog_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.md");
+    let (window, _app, view) = open_spec_document(cx);
+    cx.update(|cx| view.update(cx, |v, cx| v.set_editable(false, cx)));
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, None);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    cx.update(|cx| assert_eq!(view.read(cx).last_error(), None));
+
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(path.clone()));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Goals\n\nShip it\n"
+    );
+}
+
+#[gpui_kit::test]
+fn a_failed_export_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("taken.md");
+    std::fs::create_dir(&taken).unwrap();
+    let (window, _app, view) = open_spec_document(cx);
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(taken));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-notice").is_some());
+    });
+    cx.update(|cx| {
+        let error = view.read(cx).last_error().expect("a reason");
+        assert!(error.starts_with("Could not export taken.md: "), "{error}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_that_did_not_load_in_full_is_not_exported_in_part(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    let mut scene = documents_scene();
+    scene.truncated = true;
+    cx.update(|cx| app.update(cx, |app, cx| app.seed_notebooks_for_test(scene, cx)));
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-mine", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    choose_export(cx, window, "doc-export-md");
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    cx.update(|cx| {
+        let view = app.read(cx).user_docs_view().unwrap().read(cx);
+        assert_eq!(
+            view.last_error().as_deref(),
+            Some("Could not export: the document is too large to load in full")
+        );
+    });
+}
