@@ -6,6 +6,7 @@ use crate::{
     notebooks_model::{add_page_ops, create_notebook_ops},
     runtime::EmbeddedServer,
 };
+use cboard_export::Format;
 use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext, WindowHandle};
 use std::path::{Path, PathBuf};
 
@@ -449,10 +450,8 @@ fn a_read_only_project_shows_a_pdf_and_takes_no_import_or_ink(cx: &mut TestAppCo
     live.stop();
 }
 
-/// The PDF bytes do not travel through the relay: a synced computer has the pages but not the file.
-#[gpui_kit::test]
-fn a_pdf_this_computer_does_not_have_says_so(cx: &mut TestAppContext) {
-    let live = Live::start();
+/// A notebook whose second page is of a PDF that has not arrived.
+fn mount_with_a_missing_pdf(cx: &mut TestAppContext, live: &Live) -> Open {
     live.write(create_notebook_ops("Shared"));
     let nb = live
         .scene(None)
@@ -468,8 +467,15 @@ fn a_pdf_this_computer_does_not_have_says_so(cx: &mut TestAppContext) {
         {"op": "create", "kind": "PdfPage", "parent": "$d",
          "meta": {"index": 0, "w": 816, "h": 1056}},
     ]));
-    let open = mount(cx, &live);
+    let open = mount(cx, live);
     open.until(cx, "both pages", |_, v| v.state.pages.len() == 2);
+    open
+}
+
+#[gpui_kit::test]
+fn a_pdf_this_computer_does_not_have_says_so(cx: &mut TestAppContext) {
+    let live = Live::start();
+    let open = mount_with_a_missing_pdf(cx, &live);
     let page = open.pages(cx)[1].id.clone();
     open.until(cx, "the notice", |window, _| {
         window.try_find(format!("nb-pdf-missing-{page}")).is_some()
@@ -477,5 +483,58 @@ fn a_pdf_this_computer_does_not_have_says_so(cx: &mut TestAppContext) {
     assert!(!open.has(cx, format!("nb-pdf-image-{page}")));
     // It can still be written on.
     assert!(open.has(cx, format!("nb-ink-{page}")));
+    live.stop();
+}
+
+/// Saves an export of the open notebook and returns the file.
+fn exported(cx: &mut TestAppContext, live: &Live, open: &Open, format: Format) -> Vec<u8> {
+    let target = live.dir.path().join(format!("out.{}", format.extension()));
+    open.update(cx, |v, _, cx| {
+        v.request_export(NotesExport::Notebook(format), cx)
+    });
+    let deadline = Instant::now() + std::time::Duration::from_secs(60);
+    while !cx.did_prompt_for_new_path() {
+        assert!(Instant::now() < deadline, "no save dialog");
+        open.step(cx, |_, _| {});
+    }
+    cx.simulate_new_path_selection(|_: &Path| Some(target.clone()));
+    open.until(cx, "the file is written", |_, _| target.exists());
+    std::fs::read(&target).unwrap()
+}
+
+#[gpui_kit::test]
+fn an_exported_notebook_shows_its_pdf_pages_under_the_ink(cx: &mut TestAppContext) {
+    let live = Live::start();
+    let path = live.file("two.pdf", &two_pages());
+    let open = mount(cx, &live);
+    open.update(cx, |v, _, cx| v.import_pdf(path, cx));
+    open.until(cx, "the first page", |window, v| {
+        v.state.pages.len() == 2 && Open::shows(window, v, 0)
+    });
+
+    let png = exported(cx, &live, &open, Format::Png);
+    let picture = image::load_from_memory(&png).unwrap().to_rgb8();
+    assert_eq!(picture.dimensions(), (816 * 2, 1056 * 2));
+    // The fixture fills the lower left quarter in blue, and the rest is paper.
+    assert_eq!(picture.get_pixel(400, 1800).0, [51, 102, 204]);
+    assert_eq!(picture.get_pixel(1400, 300).0, [255, 255, 255]);
+
+    let pdf = exported(cx, &live, &open, Format::Pdf);
+    let has = |needle: &[u8]| pdf.windows(needle.len()).filter(|w| *w == needle).count();
+    assert_eq!(has(b"/Subtype/Image") + has(b"/Subtype /Image"), 2);
+    assert!(cx.update(|cx| open.view.read(cx).error.is_none()));
+    live.stop();
+}
+
+#[gpui_kit::test]
+fn an_export_says_which_pdf_pages_it_had_to_leave_blank(cx: &mut TestAppContext) {
+    let live = Live::start();
+    let open = mount_with_a_missing_pdf(cx, &live);
+    exported(cx, &live, &open, Format::Pdf);
+    open.until(cx, "the note", |_, v| {
+        v.error
+            .as_ref()
+            .is_some_and(|e| e.contains("1 PDF page") && e.contains("not on this computer"))
+    });
     live.stop();
 }

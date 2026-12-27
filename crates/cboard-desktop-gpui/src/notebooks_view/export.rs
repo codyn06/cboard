@@ -6,10 +6,11 @@ use super::{
 };
 use crate::{
     canvas_view::export::color,
-    export_file::{no_files, save_export, Exported, Progress, FAILED},
+    export_file::{save_export, Exported, Progress, FAILED},
     notebooks_model::{
         clamp_box, dot_diameter_dev, template_lines_dev, LoadState, HIGHLIGHT_ALPHA,
     },
+    pdf_model::page_path,
     theme::{hex, AppThemeMode, Palette},
 };
 use cboard_core::{
@@ -26,7 +27,10 @@ use gpui_kit::{
     IntoElement as _, MouseButton, ParentElement as _, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 /// The default ink of a text box, and the border and padding around its text.
 const BOX_INK: u32 = 0x1f2328;
@@ -137,16 +141,38 @@ impl NotebooksView {
         let title = self.state.selected_notebook().map(|n| n.title.as_str());
         let name = file_name(title.unwrap_or_default(), format.extension());
         let family = Theme::global(cx).font_family.to_string();
+        let api = self.api.clone();
         let make = move || {
+            // Pages are read one by one as they are drawn, so a long PDF is never held whole.
+            let absent = AtomicUsize::new(0);
+            let read = |path: &str| {
+                let found = api.as_ref().and_then(|api| api.fetch_bytes_blocking(path));
+                if found.is_none() {
+                    absent.fetch_add(1, Ordering::Relaxed);
+                }
+                found
+            };
             let options = Options {
                 font_family: &family,
-                files: &no_files,
+                files: &read,
             };
-            match (format, &sheets[..]) {
+            let mut out = match (format, &sheets[..]) {
                 (Format::Png, [page]) => cboard_export::to_png(page, &options),
                 _ => cboard_export::to_pdf(&sheets, &options),
             }
-            .map(Exported::from)
+            .map(Exported::from)?;
+            let absent = absent.into_inner();
+            if absent > 0 {
+                let pages = if absent == 1 { "page is" } else { "pages are" };
+                let note = format!(
+                    "Exported, but {absent} PDF {pages} not on this computer and left blank."
+                );
+                out.note = Some(match out.note {
+                    Some(fonts) => format!("{note} {fonts}"),
+                    None => note,
+                });
+            }
+            Ok(out)
         };
         save_export(&name, format.extension(), make, Self::export_progress, cx);
     }
@@ -170,7 +196,7 @@ impl NotebooksView {
         }
         let sheets = pages
             .iter()
-            .map(|page| notebook_sheet(page, &colors, &self.eraser.erased))
+            .map(|page| notebook_sheet(&self.project, page, &colors, &self.eraser.erased))
             .collect::<Result<Vec<_>, _>>()?;
         if format == Format::Png {
             let view = sheets[0].view;
@@ -295,9 +321,19 @@ impl NotebooksView {
 /// The largest page side that is drawn; the ruling of a larger one would take forever.
 const MAX_PAGE_SIDE: f64 = 16_384.0;
 
-/// What lies under the ink and text of a page: its paper's ruling. The picture of a PDF page
-/// (`page.pdf`) goes here once the app can draw one.
-fn page_background(page: &Page) -> Vec<Item> {
+/// The scale a PDF page is drawn at, in hundredths: that of a PNG export.
+const PDF_PAGE_SCALE: u32 = (cboard_export::PNG_SCALE * 100.0) as u32;
+
+/// What lies under the ink and text of a page: the picture of a PDF page, or its paper's ruling.
+fn page_background(project: &str, page: &Page) -> Vec<Item> {
+    if let Some(pdf) = &page.pdf {
+        return vec![Item::Image {
+            rect: Rect::new(0.0, 0.0, page.w, page.h),
+            radius: 0.0,
+            opacity: 1.0,
+            asset: page_path(project, pdf, PDF_PAGE_SCALE),
+        }];
+    }
     let look = paper(AppThemeMode::Light);
     let (w, h) = (page.w, page.h);
     let lines = template_lines_dev(page.template, w, h, 1.0, 1.0);
@@ -343,6 +379,7 @@ fn ink(stroke: &PaintStroke) -> Item {
 /// A notebook page as the screen paints it in the light theme: paper, highlighter, text boxes,
 /// then pen ink.
 pub(crate) fn notebook_sheet(
+    project: &str,
     page: &Page,
     colors: &HashMap<String, String>,
     hidden: &HashSet<String>,
@@ -352,7 +389,7 @@ pub(crate) fn notebook_sheet(
         return Err("a page is too large to export".to_owned());
     }
     let paint = build_paint(page, hidden);
-    let mut items = page_background(page);
+    let mut items = page_background(project, page);
     items.extend(paint.highlights.iter().map(ink));
     for (i, block) in page.blocks.iter().enumerate() {
         let size = block_text_px(block);
@@ -437,7 +474,7 @@ mod tests {
     fn a_page_is_paper_then_highlighter_then_text_then_pen() {
         let colors = HashMap::from([("b".to_owned(), "#2563eb".to_owned())]);
         let hidden = HashSet::from(["gone".to_owned()]);
-        let sheet = notebook_sheet(&page(PageTemplate::Ruled), &colors, &hidden).unwrap();
+        let sheet = notebook_sheet("p", &page(PageTemplate::Ruled), &colors, &hidden).unwrap();
         assert_eq!(sheet.view, Rect::new(0.0, 0.0, 200.0, 120.0));
         assert_eq!(sheet.background, Some(Color::rgb(0xffffff)));
         let [rule, mark, text, pen] = &sheet.items[..] else {
@@ -471,7 +508,10 @@ mod tests {
             let mut p = page(t);
             p.blocks.clear();
             p.strokes.clear();
-            notebook_sheet(&p, &none.0, &none.1).unwrap().items.len()
+            notebook_sheet("p", &p, &none.0, &none.1)
+                .unwrap()
+                .items
+                .len()
         };
         assert_eq!(count(PageTemplate::Blank), 0);
         // 24 px cells on 200 x 120: rows at 24, 48, 72, 96 and columns at 24..192.
@@ -479,6 +519,6 @@ mod tests {
         assert_eq!(count(PageTemplate::Dotted), 4 * 8);
         let mut huge = page(PageTemplate::Ruled);
         huge.h = 1e12;
-        assert!(notebook_sheet(&huge, &none.0, &none.1).is_err());
+        assert!(notebook_sheet("p", &huge, &none.0, &none.1).is_err());
     }
 }

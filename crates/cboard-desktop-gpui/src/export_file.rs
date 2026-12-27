@@ -10,8 +10,7 @@ use std::{
 /// What every message about a failed export starts with.
 pub const FAILED: &str = "Could not export";
 
-/// The bytes of a scene file by its hash, for the exports that draw pictures. Nothing in the
-/// scene refers to a stored file yet.
+/// For an export of a canvas, which shows no stored pictures yet.
 pub fn no_files(_: &str) -> Option<Vec<u8>> {
     None
 }

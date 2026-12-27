@@ -156,7 +156,7 @@ theme; selection, guides and the grid are left out.
 
 Choose **Export** beside the notebook's title, or run **Export Notebook as PDF** (every page, in order)
 or **Export Notebook Page as PNG** (the open page) from the command palette. Pages keep their paper,
-ink, highlighter and text boxes. An imported PDF's page picture is not exported.
+ink, highlighter and text boxes, and pages of an imported PDF are exported as pictures.
 
 ## PDF files
 
