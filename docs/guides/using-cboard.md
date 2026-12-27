@@ -115,6 +115,26 @@ photo that was taken sideways is saved upright, which re-encodes it.
 In a shared project the picture is sent to the other computers too. Until it arrives, they show a
 notice in its place.
 
+## Canvas
+
+**Device sizes.** Choose the frame tool (`F`) to list common phone, tablet and desktop sizes; picking
+one places a named frame of that size in view. A selected frame has the same list in the inspector
+under **Device**, with **Swap W / H**.
+
+**Hide and lock.** Use the eye and lock on a row of the layer list, the row's right-click menu, or
+`Ctrl+Shift+H` and `Ctrl+Shift+L`. On a frame or group they cover everything inside. A hidden layer is
+not drawn or exported, and nothing snaps to it. A locked layer is drawn, but the canvas does not select, move,
+resize or delete it. Both stay in the layer list, where you can select them, undo the setting, or
+delete them from the right-click menu. Deleting or moving a frame or group takes its locked contents
+with it.
+
+**Equal spacing.** While you move or resize, a layer snaps to the gap its neighbours already have, and
+marks show the equal gaps. Hold `Alt` to place it freely.
+
+**Grids.** A selected frame has a **Grid** section in the inspector: show it, and set its size and
+colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
+the cells are too small to read, it is neither drawn nor snapped to.
+
 ## Export
 
 Export works in a read-only project and includes text you are still typing. If you type a file name

@@ -240,6 +240,12 @@ pub(crate) fn canvas_sheet(scene: &DesignScene, frame: Option<&str>) -> Result<S
     let mut items = Vec::new();
     for layer in scene.layers() {
         let id = layer.node.id.as_str();
+        if layer.hidden {
+            if frame == Some(id) {
+                return Err("the frame is hidden".to_owned());
+            }
+            continue;
+        }
         let Some(&origin) = origins.get(layer.parent()) else {
             continue;
         };
@@ -604,6 +610,46 @@ mod tests {
         assert_eq!(
             canvas_sheet(&scene(&[]), None).unwrap_err(),
             "the page is empty"
+        );
+    }
+
+    #[test]
+    fn a_layer_the_canvas_hides_is_not_exported_nor_is_anything_in_it() {
+        let nodes = [
+            node(
+                "g",
+                "Group",
+                "root",
+                0,
+                json!({"x": 0, "y": 0, "hidden": true}),
+            ),
+            node("in", "VectorPath", "g", 0, at(0.0, 0.0, 10.0, 10.0)),
+            node(
+                "f",
+                "Frame",
+                "root",
+                1,
+                with(at(50.0, 0.0, 20.0, 20.0), json!({"locked": true})),
+            ),
+            node(
+                "h",
+                "VectorPath",
+                "f",
+                0,
+                with(at(1.0, 1.0, 5.0, 5.0), json!({"hidden": true})),
+            ),
+        ];
+        let page = scene(&nodes);
+        for frame in [None, Some("f")] {
+            let sheet = canvas_sheet(&page, frame).unwrap();
+            let got: Vec<Rect> = rects(&sheet.items).iter().map(|r| r.0).collect();
+            assert_eq!(got, [Rect::new(50.0, 0.0, 20.0, 20.0)], "{frame:?}");
+        }
+        let mut gone = nodes.to_vec();
+        gone[2].meta["hidden"] = json!(true);
+        assert_eq!(
+            canvas_sheet(&scene(&gone), Some("f")).unwrap_err(),
+            "the frame is hidden"
         );
     }
 

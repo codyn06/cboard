@@ -10,6 +10,8 @@
 //! winning position gets a guide. The threshold is given in screen pixels and divided by the zoom,
 //! so it feels the same at every zoom level.
 
+mod spacing;
+
 use crate::design::{Handle, LocalNode};
 use crate::{Aabb, Point, SceneIndex};
 use std::collections::{HashMap, HashSet};
@@ -46,6 +48,16 @@ pub struct SnapGuide {
     pub kind: SnapKind,
 }
 
+/// One of the equal gaps between neighbours: the space from `from` to `to` along `axis`, marked at
+/// `at` on the other axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapGuide {
+    pub axis: Axis,
+    pub from: f64,
+    pub to: f64,
+    pub at: f64,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SnapConfig {
     /// `false`: the caller holds the bypass modifier; nothing snaps.
@@ -55,6 +67,8 @@ pub struct SnapConfig {
     pub zoom: f64,
     /// Fallback world grid step for an axis with no target in range (no guide is drawn for it).
     pub grid: Option<f64>,
+    /// A point the grid lines run through.
+    pub grid_origin: Point,
 }
 
 impl SnapConfig {
@@ -64,6 +78,7 @@ impl SnapConfig {
             screen_threshold: DEFAULT_SCREEN_THRESHOLD,
             zoom,
             grid: None,
+            grid_origin: Point::new(0.0, 0.0),
         }
     }
 
@@ -91,6 +106,8 @@ pub struct SnapResult {
     pub dy: f64,
     /// Sorted by axis, position and kind.
     pub guides: Vec<SnapGuide>,
+    /// Sorted by axis and position.
+    pub gaps: Vec<GapGuide>,
 }
 
 impl SnapResult {
@@ -100,6 +117,7 @@ impl SnapResult {
             dx: 0.0,
             dy: 0.0,
             guides: Vec::new(),
+            gaps: Vec::new(),
         }
     }
 }
@@ -167,9 +185,13 @@ fn best_delta(sources: &[f64], targets: &[Aabb], axis: Axis, thr: f64) -> Option
 }
 
 /// The grid line nearest `v` when it is within `thr`.
-fn grid_line(v: f64, grid: Option<f64>, thr: f64) -> Option<f64> {
-    let g = grid.filter(|g| g.is_finite() && *g > 0.0)?;
-    let line = (v / g).round() * g;
+fn grid_line(v: f64, cfg: &SnapConfig, axis: Axis, thr: f64) -> Option<f64> {
+    let g = cfg.grid.filter(|g| g.is_finite() && *g > 0.0)?;
+    let origin = match axis {
+        Axis::X => cfg.grid_origin.x,
+        Axis::Y => cfg.grid_origin.y,
+    };
+    let line = origin + ((v - origin) / g).round() * g;
     (line.is_finite() && (line - v).abs() <= thr).then_some(line)
 }
 
@@ -231,6 +253,17 @@ fn sort_guides(g: &mut [SnapGuide]) {
 /// Snaps a dragged box: its left, centre and right (and top, centre and bottom) against the
 /// edges and centres of `targets`. The matched edge lands exactly on the target coordinate.
 pub fn snap_move(moving: Aabb, targets: &[Aabb], cfg: &SnapConfig) -> SnapResult {
+    snap_move_spaced(moving, targets, &[], cfg)
+}
+
+/// [`snap_move`], also snapping to the same gap as between `neighbours`: the boxes beside the
+/// moving one, without the container around them. The nearer of an edge and a gap wins.
+pub fn snap_move_spaced(
+    moving: Aabb,
+    targets: &[Aabb],
+    neighbours: &[Aabb],
+    cfg: &SnapConfig,
+) -> SnapResult {
     let Some(thr) = cfg.world_threshold().filter(|_| finite(&moving)) else {
         return SnapResult::unchanged(moving);
     };
@@ -241,14 +274,21 @@ pub fn snap_move(moving: Aabb, targets: &[Aabb], cfg: &SnapConfig) -> SnapResult
         let w = hi - lo;
         let sources = [lo, (lo + hi) / 2.0, hi];
         span[i] = (lo, hi);
-        if let Some(h) = best_delta(&sources, targets, axis, thr) {
+        let edge = best_delta(&sources, targets, axis, thr);
+        let gap = spacing::move_shift(&moving, neighbours, axis, thr)
+            .filter(|d| edge.is_none_or(|h| d.abs() < h.delta.abs()));
+        if let Some(d) = gap {
+            span[i] = (lo + d, hi + d);
+            // Edges that line up with the gap position get their guides too.
+            by_target[i] = true;
+        } else if let Some(h) = edge {
             span[i] = match h.src {
                 0 => (h.line, h.line + w),
                 1 => (h.line - w / 2.0, h.line + w / 2.0),
                 _ => (h.line - w, h.line),
             };
             by_target[i] = true;
-        } else if let Some(line) = grid_line(lo, cfg.grid, thr) {
+        } else if let Some(line) = grid_line(lo, cfg, axis, thr) {
             span[i] = (line, line + w);
         }
     }
@@ -275,6 +315,7 @@ pub fn snap_move(moving: Aabb, targets: &[Aabb], cfg: &SnapConfig) -> SnapResult
         dx: span[0].0 - moving.min.x,
         dy: span[1].0 - moving.min.y,
         guides,
+        gaps: gap_guides(&rect, neighbours),
     }
 }
 
@@ -290,8 +331,20 @@ pub fn snap_resize(
     targets: &[Aabb],
     cfg: &SnapConfig,
 ) -> SnapResult {
+    snap_resize_spaced(raw, handle, min, targets, &[], cfg)
+}
+
+/// [`snap_resize`] with the equal spacing of [`snap_move_spaced`].
+pub fn snap_resize_spaced(
+    raw: Aabb,
+    handle: Handle,
+    min: f64,
+    targets: &[Aabb],
+    neighbours: &[Aabb],
+    cfg: &SnapConfig,
+) -> SnapResult {
     if handle == Handle::Body {
-        return snap_move(raw, targets, cfg);
+        return snap_move_spaced(raw, targets, neighbours, cfg);
     }
     let Some(thr) = cfg.world_threshold().filter(|_| finite(&raw)) else {
         return SnapResult::unchanged(raw);
@@ -317,7 +370,10 @@ pub fn snap_resize(
     ] {
         let Some((v, low)) = active else { continue };
         let hit = best_delta(&[v], targets, axis, thr);
-        let Some(moved) = hit.map(|h| h.line).or_else(|| grid_line(v, cfg.grid, thr)) else {
+        let gap = spacing::resize_shift(&raw, neighbours, axis, low, thr)
+            .filter(|d| hit.is_none_or(|h| d.abs() < h.delta.abs()));
+        let snap = gap.map(|d| v + d).or_else(|| hit.map(|h| h.line));
+        let Some(moved) = snap.or_else(|| grid_line(v, cfg, axis, thr)) else {
             continue;
         };
         let ok = match (axis, low) {
@@ -335,7 +391,7 @@ pub fn snap_resize(
             (Axis::Y, true) => y0 = moved,
             (Axis::Y, false) => y1 = moved,
         }
-        if hit.is_some() {
+        if snap.is_some() {
             snapped.push((axis, moved));
         }
     }
@@ -350,7 +406,17 @@ pub fn snap_resize(
         dx: (x0 - raw.min.x) + (x1 - raw.max.x),
         dy: (y0 - raw.min.y) + (y1 - raw.max.y),
         guides,
+        gaps: gap_guides(&rect, neighbours),
     }
+}
+
+fn gap_guides(rect: &Aabb, neighbours: &[Aabb]) -> Vec<GapGuide> {
+    let mut out = Vec::new();
+    for axis in [Axis::X, Axis::Y] {
+        spacing::guides(rect, neighbours, axis, &mut out);
+    }
+    out.sort_by(|a, b| a.axis.cmp(&b.axis).then(a.from.total_cmp(&b.from)));
+    out
 }
 
 /// The ids a gesture may snap to: the `parent` container and its other direct children, minus
@@ -386,6 +452,9 @@ pub fn visible_targets(index: &SceneIndex, viewport: &Aabb, scope: &HashSet<Stri
         .map(|i| i.bounds)
         .collect()
 }
+
+#[cfg(test)]
+mod spacing_tests;
 
 #[cfg(test)]
 mod tests {
@@ -525,6 +594,19 @@ mod tests {
             snap_move(moving, &[], &cfg()),
             SnapResult::unchanged(moving)
         );
+    }
+
+    #[test]
+    fn the_grid_runs_through_its_origin() {
+        let c = SnapConfig {
+            grid: Some(50.0),
+            grid_origin: Point::new(43.0, 40.0),
+            ..cfg()
+        };
+        let r = snap_move(bx(91.0, 93.0, 10.0, 10.0), &[], &c);
+        assert_eq!((r.rect.min.x, r.rect.min.y), (93.0, 90.0));
+        let r = snap_resize(bx(0.0, 0.0, 195.0, 138.0), Handle::SE, 4.0, &[], &c);
+        assert_eq!((r.rect.max.x, r.rect.max.y), (193.0, 140.0));
     }
 
     #[test]
