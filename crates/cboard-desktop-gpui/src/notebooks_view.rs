@@ -9,6 +9,7 @@ mod doc_edit;
 use crate::context_menu::{self, PendingPress};
 use crate::{
     api::{AbortOnDrop, ApiClient},
+    color_picker::{ColorPickerEvent, ColorPickerView},
     doc_text::{
         self, fallback_label, normalize_link, parse_target, picker_items, render_spans, CiteTarget,
         ColorMark, Mark, PickerItem, PickerKind, Rendered,
@@ -18,10 +19,10 @@ use crate::{
         active_page, add_page_ops, align_ops, apply_local_ordered, content_height,
         create_notebook_ops, delete_ops, edit_block_ops, empty_scene, erase_at, erase_ops,
         finish_anchored_stroke_ops, font_ops, indent_ops, local_stroke, look_after, move_block_ops,
-        near_view, new_text_box_ops, nib, number_label, page_layout, parse_ops, recolor_ops,
-        rename_ops, scroll_target, set_template_ops, size_ops, sweep, sweep_step, DocBlock,
-        InkPresets, LoadState, NotebookSelection, NotebookState, PendingStrokes, SceneView, Tool,
-        HIGHLIGHT_ALPHA, INK_COLORS, POINTER_PRESSURE, TEMPLATES,
+        near_view, new_text_box_ops, nib, number_label, page_layout, parse_ops, pt_to_px,
+        recolor_ops, rename_ops, scroll_target, set_template_ops, size_ops, sweep, sweep_step,
+        valid_color, DocBlock, InkPresets, LoadState, NotebookSelection, NotebookState,
+        PendingStrokes, SceneView, Tool, HIGHLIGHT_ALPHA, INK_COLORS, POINTER_PRESSURE, TEMPLATES,
         {
             crisp_fit, dot_diameter_dev, fit_zoom, lasso_select, move_strokes_ops, selection_box,
             shift_strokes, step_zoom_crisp, stroke_at, template_lines_dev, text_box_top,
@@ -155,6 +156,17 @@ impl EventEmitter<StartNotebooksSidebarResize> for NotebooksView {}
 pub struct InkPresetsChanged(pub InkPresets);
 impl EventEmitter<InkPresetsChanged> for NotebooksView {}
 
+/// The custom ink colour and the text size. The app keeps them until it closes, as the view itself
+/// goes away with its tab.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct InkSession {
+    pub custom: Option<String>,
+    pub text_pt: Option<u8>,
+}
+
+pub struct InkSessionChanged(pub InkSession);
+impl EventEmitter<InkSessionChanged> for NotebooksView {}
+
 /// The open popover of a width dot: the slot it sets and its slider.
 struct WidthPopover {
     tool: Tool,
@@ -212,7 +224,7 @@ enum Gesture {
         page: String,
         samples: Vec<Sample>,
         highlighter: bool,
-        color: &'static str,
+        color: String,
         width: f64,
     },
     Erase {
@@ -254,6 +266,38 @@ struct Selection {
     page: String,
     ids: Vec<String>,
 }
+
+/// The open custom ink colour picker.
+struct InkPicker {
+    view: Entity<ColorPickerView>,
+    _events: Subscription,
+}
+
+/// A notebook text box's size in px when it has none of its own.
+fn box_text_px(kind: cboard_core::scene::RichBlockKind, level: u8) -> f32 {
+    match (kind, level) {
+        (cboard_core::scene::RichBlockKind::Heading, 1) => 24.0,
+        (cboard_core::scene::RichBlockKind::Heading, 2) => 20.0,
+        (cboard_core::scene::RichBlockKind::Heading, _) => 18.0,
+        _ => 16.0,
+    }
+}
+
+/// A text box's size in px.
+fn block_text_px(b: &Block) -> f32 {
+    b.look.size.map_or_else(
+        || box_text_px(b.kind, b.level),
+        |pt| pt_to_px(f32::from(pt)),
+    )
+}
+
+/// The height of one line of text at this size, in px.
+fn text_line_px(size_px: f32) -> f32 {
+    (TEXT_LINE as f32).max(size_px * 1.3)
+}
+
+/// A plain text box's own size in points (16 px).
+const BOX_PT: i32 = 12;
 
 /// A text box that is being typed but is not in the scene yet.
 struct Draft {
@@ -375,6 +419,13 @@ pub struct NotebooksView {
     error: Option<String>,
     tool: Tool,
     color_ix: usize,
+    /// A colour from the picker, used instead of the swatch. Kept for this session only.
+    ink_custom: Option<String>,
+    /// The colour being dragged in the picker: shown, never written.
+    ink_preview: Option<String>,
+    ink_picker: Option<InkPicker>,
+    /// The size of new text boxes in points; `None` for their own.
+    text_pt: Option<u8>,
     /// The chosen size slot of the pen, the highlighter and the eraser.
     width_ix: [usize; 3],
     presets: InkPresets,
@@ -572,6 +623,8 @@ impl NotebooksView {
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         cx.subscribe(&input, |view, _, ev: &InputEvent, cx| match ev {
+            // The picker takes the focus; the box stays open for the colour it commits.
+            InputEvent::Blur if view.ink_picker.is_some() => {}
             InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur => {
                 view.commit_edit(cx);
             }
@@ -659,6 +712,10 @@ impl NotebooksView {
             error: None,
             tool: Tool::Pen,
             color_ix: 0,
+            ink_custom: None,
+            ink_preview: None,
+            ink_picker: None,
+            text_pt: None,
             width_ix: [0; 3],
             presets: InkPresets::default(),
             emitted_presets: InkPresets::default(),
@@ -815,6 +872,8 @@ impl NotebooksView {
             self.editable = editable;
             if !editable {
                 self.close_width_popover(cx);
+                self.ink_picker = None;
+                self.ink_preview = None;
                 self.gesture = None;
                 self.delete_armed = None;
                 // Typed text stays in its field until it can be saved; an untouched field closes.
@@ -840,6 +899,8 @@ impl NotebooksView {
         }
         if self.tool != tool {
             self.close_width_popover(cx);
+            self.ink_picker = None;
+            self.ink_preview = None;
             self.commit_edit(cx);
             self.gesture = None;
             self.selection = None;
@@ -1569,14 +1630,148 @@ impl NotebooksView {
         cx.notify();
     }
 
+    /// Takes what the last view of this tab left. For creating the view only.
+    pub fn set_ink_session(&mut self, session: InkSession, cx: &mut Context<Self>) {
+        self.ink_custom = session.custom;
+        self.text_pt = session.text_pt;
+        cx.notify();
+    }
+
+    pub fn ink_session(&self) -> InkSession {
+        InkSession {
+            custom: self.ink_custom.clone(),
+            text_pt: self.text_pt,
+        }
+    }
+
+    fn emit_ink_session(&self, cx: &mut Context<Self>) {
+        cx.emit(InkSessionChanged(self.ink_session()));
+    }
+
     pub fn pick_color(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.color_ix = ix.min(INK_COLORS.len() - 1);
+        self.ink_custom = None;
+        self.emit_ink_session(cx);
         // With a saved text box open, a swatch recolors it.
         if let Some(id) = self.editing.clone().filter(|id| id != DRAFT_ID) {
             if let Some(ops) = recolor_ops(&id, INK_COLORS[self.color_ix]) {
+                self.show_block_color(&id, INK_COLORS[self.color_ix]);
                 self.write_recorded(ops, After::Nothing, cx);
             }
         }
+        cx.notify();
+    }
+
+    /// Shows a text box's new colour before the server's read confirms it.
+    fn show_block_color(&mut self, id: &str, color: &str) {
+        self.state
+            .block_colors
+            .insert(id.to_owned(), color.to_owned());
+    }
+
+    /// The colour new ink takes.
+    fn ink_color(&self) -> String {
+        self.ink_custom
+            .clone()
+            .unwrap_or_else(|| INK_COLORS[self.color_ix].to_owned())
+    }
+
+    fn open_ink_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        self.close_width_popover(cx);
+        let mode = if Theme::global(cx).is_dark() {
+            AppThemeMode::AshDark
+        } else {
+            AppThemeMode::Light
+        };
+        let ink = self.ink_color();
+        let view = cx.new(|cx| {
+            let mut picker = ColorPickerView::new(mode, window, cx);
+            picker.set_title("Ink colour", cx);
+            picker.set_color(Some(&ink), false, false, Some(window), cx);
+            picker.hide_eyedropper();
+            picker
+        });
+        let events = cx.subscribe_in(&view, window, |this, _, ev, window, cx| match ev {
+            ColorPickerEvent::Close => this.close_ink_picker(window, cx),
+            ev => this.ink_picker_event(ev, cx),
+        });
+        self.ink_picker = Some(InkPicker {
+            view,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    fn close_ink_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ink_picker = None;
+        self.ink_preview = None;
+        if self.editing.is_some() {
+            self.input.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn ink_picker_event(&mut self, ev: &ColorPickerEvent, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        match ev {
+            ColorPickerEvent::Preview(c) if valid_color(c) => {
+                self.ink_preview = Some(c.clone());
+            }
+            ColorPickerEvent::Commit(c) if valid_color(c) => {
+                self.ink_preview = None;
+                self.ink_custom = Some(c.clone());
+                self.emit_ink_session(cx);
+                let open = self.editing.clone().filter(|id| id != DRAFT_ID);
+                if let Some(id) = open.filter(|id| self.state.block_colors.get(id) != Some(c)) {
+                    if let Some(ops) = recolor_ops(&id, c) {
+                        self.show_block_color(&id, c);
+                        self.write_recorded(ops, After::Nothing, cx);
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// The saved text box that is being typed in.
+    fn open_box(&self) -> Option<&Block> {
+        self.editing.as_deref().and_then(|id| self.state.block(id))
+    }
+
+    /// The size the text size control shows, in points.
+    fn text_size_now(&self) -> i32 {
+        match self.open_box() {
+            Some(b) => b.look.size.map_or_else(
+                || (box_text_px(b.kind, b.level) * 0.75).round() as i32,
+                i32::from,
+            ),
+            None => self.text_pt.map_or(BOX_PT, i32::from),
+        }
+    }
+
+    /// One point smaller or larger, for the open text box and the ones made after it.
+    fn step_text_size(&mut self, delta: i32, cx: &mut Context<Self>) {
+        if !self.editable {
+            return;
+        }
+        let to = (self.text_size_now() + delta)
+            .clamp(i32::from(*SIZE_RANGE.start()), i32::from(*SIZE_RANGE.end()));
+        if let Some(b) = self.open_box().cloned() {
+            let own = box_text_px(b.kind, b.level) * 0.75;
+            if let Some(ops) = size_ops(&b, (to as f32 != own).then_some(to as u8)) {
+                let look = look_after(b.look, &b.id, ops.as_array().map_or(&[], Vec::as_slice));
+                self.state.set_block_look(&b.id, look);
+                self.write_recorded(ops, After::Nothing, cx);
+            }
+        }
+        self.text_pt = (to != BOX_PT).then_some(to as u8);
+        self.emit_ink_session(cx);
         cx.notify();
     }
 
@@ -1743,10 +1938,14 @@ impl NotebooksView {
         else {
             return;
         };
-        let color = (self.color_ix != 0).then(|| INK_COLORS[self.color_ix]);
-        let mut ops = new_text_box_ops(&page, draft.at, color);
+        // The first swatch is the theme's own ink: no colour is stored.
+        let color = (self.ink_custom.is_some() || self.color_ix != 0).then(|| self.ink_color());
+        let mut ops = new_text_box_ops(&page, draft.at, color.as_deref());
         if let Some(op) = ops.as_array_mut().and_then(|l| l.first_mut()) {
             op["text"] = Value::String(text.to_owned());
+            if let Some(size) = self.text_pt {
+                op["meta"]["size"] = size.into();
+            }
         }
         self.write_recorded(ops, After::Nothing, cx);
     }
@@ -1929,7 +2128,7 @@ impl NotebooksView {
                 page: page.to_owned(),
                 samples: vec![Sample::new(x, y, POINTER_PRESSURE)],
                 highlighter: tool == Tool::Highlighter,
-                color,
+                color: self.ink_custom.clone().unwrap_or_else(|| color.to_owned()),
                 width,
             });
         }
@@ -1985,7 +2184,7 @@ impl NotebooksView {
                         b.x.unwrap_or(48.0),
                         b.y.unwrap_or(48.0 + 40.0 * i as f64),
                         b.w.unwrap_or(BOX_W),
-                        TEXT_LINE,
+                        f64::from(text_line_px(block_text_px(b))),
                     )
                 })
                 .collect();
@@ -2315,7 +2514,7 @@ impl NotebooksView {
                         p,
                         &samples,
                         highlighter,
-                        color,
+                        &color,
                         width,
                         anchor.as_ref().map(|(id, tl)| (id.as_str(), *tl)),
                     )
@@ -2813,6 +3012,10 @@ impl Render for NotebooksView {
         let menu = self.render_menu(p, cx);
         let bar_menu = self.render_bar_menu(p, cx);
         let width_popover = self.render_width_popover(p, cx);
+        if let Some(open) = &self.ink_picker {
+            open.view.update(cx, |v, cx| v.set_theme_mode(mode, cx));
+        }
+        let ink_picker = self.render_ink_picker(cx);
         div()
             .id("notebooks-surface")
             .test_support()
@@ -2927,6 +3130,7 @@ impl Render for NotebooksView {
             .when_some(menu, |this, menu| this.child(menu))
             .when_some(bar_menu, |this, menu| this.child(menu))
             .when_some(width_popover, |this, popover| this.child(popover))
+            .when_some(ink_picker, |this, picker| this.child(picker))
     }
 }
 
@@ -3306,7 +3510,7 @@ impl NotebooksView {
         // Swatches: pen and highlighter ink, and the colour of new (or open) text.
         let colors_on = editable && tool.has_color();
         for (i, c) in INK_COLORS.iter().enumerate() {
-            let chosen = self.color_ix == i;
+            let chosen = self.color_ix == i && self.ink_custom.is_none();
             let mut s = div()
                 .id(format!("nb-color-{i}"))
                 .test_support()
@@ -3331,6 +3535,7 @@ impl NotebooksView {
             }
             bar = bar.child(s);
         }
+        bar = bar.child(self.custom_ink_button("nb-color-custom", p, colors_on, false, cx));
         bar = bar.child(self.ribbon_separator(p));
         let widths_on = editable && tool.has_width();
         // Text and Select have no sizes: the disabled dots show the pen's.
@@ -3347,6 +3552,35 @@ impl NotebooksView {
                 .px(px(0.0));
             bar = bar.child(self.width_dot(b, "nb-width", i, sized, widths_on, p, cx));
         }
+        bar = bar.child(self.ribbon_separator(p));
+        let size_on = editable && (tool == Tool::Text || self.open_box().is_some());
+        let size_step = |id: &str, label: &'static str, delta: i32, cx: &mut Context<Self>| {
+            let mut b = self
+                .ribbon_button(id.into(), p, false, size_on)
+                .child(label);
+            if size_on {
+                // The bar must not take the text box's focus.
+                b = b
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |view, _, _, cx| view.step_text_size(delta, cx)));
+            }
+            b
+        };
+        bar = bar
+            .child(size_step("nb-size-down", "A-", -1, cx))
+            .child(
+                div()
+                    .id("nb-size")
+                    .test_support()
+                    .min_w(px(22.0))
+                    .flex()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(p.text_2)
+                    .when(!size_on, |this| this.opacity(0.4))
+                    .child(format!("{}", self.text_size_now())),
+            )
+            .child(size_step("nb-size-up", "A+", 1, cx));
         bar = bar.child(self.ribbon_separator(p));
         let (can_undo, can_redo) = (editable && self.can_undo(), editable && self.can_redo());
         let mut undo = self
@@ -3459,6 +3693,101 @@ impl NotebooksView {
                 MouseButton::Right,
                 cx.listener(move |view, _, _, cx| view.open_width_popover(i, cx)),
             )
+    }
+
+    /// The button after the swatches: any colour, from the picker.
+    fn custom_ink_button(
+        &self,
+        id: &'static str,
+        p: Palette,
+        enabled: bool,
+        then_pen: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let chosen = self.ink_custom.is_some() && enabled;
+        let mut b = div()
+            .id(id)
+            .test_support()
+            .size(px(22.0))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .border_2()
+            .border_color(if chosen { p.accent } else { clear() })
+            .child(match &self.ink_custom {
+                Some(c) => div()
+                    .size(px(14.0))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(p.border_strong)
+                    .bg(color(c))
+                    .into_any_element(),
+                None => Icon::new(AssetIcon::Plus)
+                    .xsmall()
+                    .text_color(p.text_2)
+                    .into_any_element(),
+            })
+            .when(!enabled, |this| this.opacity(0.35));
+        if enabled {
+            b = b
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    if then_pen {
+                        view.set_tool(Tool::Pen, cx);
+                    }
+                    view.open_ink_picker(window, cx);
+                }));
+        }
+        b.into_any_element()
+    }
+
+    /// The picker over a backdrop that closes it; drags are followed there, as they leave it.
+    fn render_ink_picker(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let picker = self.ink_picker.as_ref()?.view.clone();
+        Some(
+            deferred(
+                div()
+                    .id("nb-ink-picker-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .occlude()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|view, _, window, cx| {
+                            view.close_ink_picker(window, cx);
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|view, ev: &MouseMoveEvent, _, cx| {
+                        let Some(open) = &view.ink_picker else {
+                            return;
+                        };
+                        let out = open.view.update(cx, |p, cx| p.finish_mouse_move(ev, cx));
+                        if let Some(out) = out {
+                            view.ink_picker_event(&out, cx);
+                        }
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|view, ev: &MouseUpEvent, _, cx| {
+                            let Some(open) = &view.ink_picker else {
+                                return;
+                            };
+                            let out = open
+                                .view
+                                .update(cx, |p, cx| p.finish_mouse_up(ev.button, cx));
+                            if let Some(out) = out {
+                                view.ink_picker_event(&out, cx);
+                            }
+                        }),
+                    )
+                    .child(div().absolute().top(px(54.0)).right(px(14.0)).child(picker)),
+            )
+            .into_any_element(),
+        )
     }
 
     /// The slider of a width dot, over a backdrop that takes every press outside it, so that such a
@@ -3961,7 +4290,8 @@ impl NotebooksView {
             }
             bar = bar.child(rule());
             for (ix, code) in INK_COLORS.iter().enumerate() {
-                let active = self.color_ix == ix && self.tool != Tool::Eraser;
+                let active =
+                    self.color_ix == ix && self.ink_custom.is_none() && self.tool != Tool::Eraser;
                 bar = bar.child(
                     div()
                         .id(format!("doc-ink-color-{ix}"))
@@ -3985,6 +4315,7 @@ impl NotebooksView {
                         ),
                 );
             }
+            bar = bar.child(self.custom_ink_button("doc-ink-color-custom", p, editable, true, cx));
             bar = bar.child(rule());
             let sized = if self.tool.has_width() {
                 self.tool
@@ -5600,17 +5931,15 @@ impl NotebooksView {
                     block.y.unwrap_or(48.0 + 40.0 * i as f64),
                 ),
             };
-            let size_px = match (block.kind, block.level) {
-                (cboard_core::scene::RichBlockKind::Heading, 1) => 24.0,
-                (cboard_core::scene::RichBlockKind::Heading, 2) => 20.0,
-                (cboard_core::scene::RichBlockKind::Heading, _) => 18.0,
-                _ => 16.0,
+            let size_px = block_text_px(block);
+            let text_color = match self.ink_preview.as_deref().filter(|_| editing) {
+                Some(preview) => color(preview),
+                None => self
+                    .state
+                    .block_colors
+                    .get(&block.id)
+                    .map_or(ink, |c| color(c)),
             };
-            let text_color = self
-                .state
-                .block_colors
-                .get(&block.id)
-                .map_or(ink, |c| color(c));
             let heading = block.kind == cboard_core::scene::RichBlockKind::Heading;
             let (pid, bid) = (page.id.clone(), block.id.clone());
             let grabbable = editable && !editing && matches!(tool, Tool::Text | Tool::Select);
@@ -5636,7 +5965,8 @@ impl NotebooksView {
                         )
                 })
                 .child(if editing {
-                    self.edit_field(text_color, cx)
+                    let sized = block.look.size.map(|_| size_px);
+                    self.edit_field(text_color, sized, cx)
                 } else {
                     div().child(text).into_any_element()
                 }),
@@ -5644,20 +5974,21 @@ impl NotebooksView {
         }
         if let Some(d) = self.draft.as_ref().filter(|d| d.page == page.id) {
             let at = crate::notebooks_model::clamp_box(page, d.at.0, d.at.1);
-            let text_color = color(INK_COLORS[self.color_ix]);
+            let text_color = color(&self.ink_preview.clone().unwrap_or_else(|| self.ink_color()));
+            let sized = self.text_pt.map(|pt| pt_to_px(f32::from(pt)));
             card = card.child(
                 self.text_box(
                     "nb-block-draft".to_owned(),
                     at,
                     BOX_W,
-                    16.0,
+                    sized.unwrap_or(16.0),
                     false,
                     text_color,
                     true,
                     p,
                     cx,
                 )
-                .child(self.edit_field(text_color, cx)),
+                .child(self.edit_field(text_color, sized, cx)),
             );
         }
         // Pen ink goes over the text; the stroke being drawn too.
@@ -5763,6 +6094,7 @@ impl NotebooksView {
            + gpui_kit::Styled
            + IntoElement {
         let zoom = self.zoom;
+        let line = text_line_px(size_px) * zoom;
         div()
             .id(id)
             .test_support()
@@ -5780,13 +6112,19 @@ impl NotebooksView {
             } else {
                 clear()
             })
-            .line_height(px(TEXT_LINE as f32 * zoom))
+            .line_height(px(line))
             .text_size(px(size_px * zoom))
             .text_color(text_color)
             .when(heading, |this| this.font_weight(FontWeight::BOLD))
     }
 
-    fn edit_field(&self, text_color: Hsla, cx: &mut Context<Self>) -> AnyElement {
+    fn edit_field(
+        &self,
+        text_color: Hsla,
+        sized: Option<f32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let zoom = self.zoom;
         div()
             .on_key_down(cx.listener(|view, ev: &gpui_kit::KeyDownEvent, _, cx| {
                 if ev.keystroke.key == "escape" {
@@ -5797,7 +6135,11 @@ impl NotebooksView {
                 Input::new(&self.input)
                     .id("nb-block-input")
                     .appearance(false)
-                    .text_color(text_color),
+                    .text_color(text_color)
+                    .when_some(sized, |this, size| {
+                        this.text_size(px(size * zoom))
+                            .h(px(text_line_px(size) * zoom))
+                    }),
             )
             .into_any_element()
     }
@@ -7958,5 +8300,260 @@ mod tests {
             assert!((view.read(cx).zoom() - 1.0).abs() < 1e-4);
         })
         .unwrap();
+    }
+
+    fn text_box_block(v: &NotebooksView) -> Block {
+        v.state().pages[0]
+            .blocks
+            .last()
+            .cloned()
+            .expect("a text box")
+    }
+
+    fn commit(v: &mut NotebooksView, value: &str, cx: &mut Context<NotebooksView>) {
+        v.ink_picker_event(&ColorPickerEvent::Commit(value.to_owned()), cx);
+    }
+
+    #[gpui_kit::test]
+    fn custom_ink_and_text_size_are_saved_one_undo_step_each(cx: &mut TestAppContext) {
+        let (window, view) = mount(cx, None);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nb-empty-create", cx);
+            window.render_frame(cx);
+            view.update(cx, |v, cx| v.set_tool(Tool::Text, cx));
+            view.update(cx, |v, cx| {
+                // Chosen before the box exists: the create carries both.
+                v.open_ink_picker(window, cx);
+                commit(v, "#123456", cx);
+                v.close_ink_picker(window, cx);
+                v.step_text_size(1, cx);
+                v.step_text_size(1, cx);
+                let page = v.state().pages[0].clone();
+                v.save_draft(
+                    Draft {
+                        page: page.id,
+                        at: (40.0, 40.0),
+                    },
+                    "hi",
+                    cx,
+                );
+                let b = text_box_block(v);
+                assert_eq!(b.look.size, Some(14));
+                assert_eq!(v.state().block_colors[&b.id], "#123456");
+
+                // An open box: a preview writes nothing, a commit and a step are one undo each.
+                v.editing = Some(b.id.clone());
+                v.open_ink_picker(window, cx);
+                v.ink_picker_event(&ColorPickerEvent::Preview("#ff00ff".into()), cx);
+                assert_eq!(v.state().block_colors[&b.id], "#123456");
+                commit(v, "none", cx);
+                assert_eq!(v.state().block_colors[&b.id], "#123456");
+                commit(v, "#abcdef", cx);
+                assert_eq!(v.state().block_colors[&b.id], "#abcdef");
+                v.close_ink_picker(window, cx);
+                v.step_text_size(-1, cx);
+                v.step_text_size(-1, cx);
+                assert_eq!(
+                    text_box_block(v).look.size,
+                    None,
+                    "back to the box's own size"
+                );
+                v.editing = None;
+                v.undo(cx);
+                assert_eq!(text_box_block(v).look.size, Some(13));
+                v.undo(cx);
+                v.undo(cx);
+                assert_eq!(text_box_block(v).look.size, Some(14));
+                assert_eq!(v.state().block_colors[&b.id], "#123456");
+
+                // A swatch leaves the custom colour.
+                v.pick_color(2, cx);
+                assert_eq!(v.ink_color(), INK_COLORS[2]);
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn ink_picker_and_text_size_change_nothing_when_read_only(cx: &mut TestAppContext) {
+        let (window, view) = mount(cx, None);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nb-empty-create", cx);
+            window.render_frame(cx);
+            view.update(cx, |v, cx| {
+                v.set_tool(Tool::Text, cx);
+                let page = v.state().pages[0].clone();
+                v.save_draft(
+                    Draft {
+                        page: page.id,
+                        at: (40.0, 40.0),
+                    },
+                    "hi",
+                    cx,
+                );
+                v.editing = Some(text_box_block(v).id);
+                v.open_ink_picker(window, cx);
+                v.set_editable(false, cx);
+                assert!(v.ink_picker.is_none());
+                commit(v, "#abcdef", cx);
+                v.open_ink_picker(window, cx);
+                assert!(v.ink_picker.is_none());
+                v.step_text_size(1, cx);
+                assert_eq!(text_box_block(v).look.size, None);
+                assert!(v.state().block_colors.is_empty());
+                assert_eq!(v.ink_color(), INK_COLORS[0]);
+            });
+            window.render_frame(cx);
+            window.click("nb-color-custom", cx);
+            window.click("nb-size-up", cx);
+            assert!(view.read(cx).ink_picker.is_none());
+            assert_eq!(view.read(cx).text_pt, None);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_ribbon_opens_the_picker_and_steps_the_text_size(cx: &mut TestAppContext) {
+        let (window, view) = mount(cx, None);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nb-empty-create", cx);
+            window.render_frame(cx);
+            view.update(cx, |v, cx| v.set_tool(Tool::Text, cx));
+            window.render_frame(cx);
+            window.click("nb-size-up", cx);
+            assert_eq!(view.read(cx).text_pt, Some(13));
+            window.click("nb-color-custom", cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).ink_picker.is_some());
+            assert!(window.try_find("color-picker-eyedropper").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn dragging_in_the_ink_picker_recolors_the_open_box_once(cx: &mut TestAppContext) {
+        let (window, view) = mount(cx, None);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nb-empty-create", cx);
+            window.render_frame(cx);
+            view.update(cx, |v, cx| {
+                v.set_tool(Tool::Text, cx);
+                let page = v.state().pages[0].id.clone();
+                v.save_draft(
+                    Draft {
+                        page,
+                        at: (40.0, 40.0),
+                    },
+                    "hi",
+                    cx,
+                );
+            });
+            window.render_frame(cx);
+            let id = text_box_block(view.read(cx)).id;
+            window.click(format!("nb-block-{id}"), cx);
+            window.render_frame(cx);
+            assert_eq!(view.read(cx).editing.as_ref(), Some(&id));
+
+            // The picker takes the focus; the box stays open.
+            window.click("nb-color-custom", cx);
+            window.render_frame(cx);
+            let square = window.find("color-picker-sv").bounds();
+            let from = square.center();
+            // Let go outside the picker, over the page.
+            window.drag(from, from - point(px(300.0), px(0.0)), cx);
+            window.render_frame(cx);
+            let v = view.read(cx);
+            assert!(v.ink_picker.is_some(), "a drag does not close the picker");
+            assert_eq!(v.editing.as_ref(), Some(&id));
+            let picked = v.ink_custom.clone().expect("a colour");
+            assert_eq!(v.state().block_colors.get(&id), Some(&picked));
+
+            // A press outside only closes the picker, and the drag was one undo step.
+            let outside = square.origin - point(px(200.0), px(0.0));
+            window.drag(outside, outside, cx);
+            window.render_frame(cx);
+            assert!(view.read(cx).ink_picker.is_none());
+            assert_eq!(view.read(cx).editing.as_ref(), Some(&id));
+            view.update(cx, |v, cx| {
+                v.editing = None;
+                v.undo(cx);
+                assert!(v.state().block_colors.is_empty());
+                assert_eq!(text_box_block(v).id, id);
+            });
+        })
+        .unwrap();
+    }
+
+    /// A saved text box at (40, 40) of a new notebook's page, and that page.
+    fn saved_box(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        view: &Entity<NotebooksView>,
+    ) -> (String, String) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nb-empty-create", cx);
+            window.render_frame(cx);
+            let ids = view.update(cx, |v, cx| {
+                v.set_tool(Tool::Text, cx);
+                let page = v.state().pages[0].id.clone();
+                let at = (40.0, 40.0);
+                let draft = Draft {
+                    page: page.clone(),
+                    at,
+                };
+                v.save_draft(draft, "hi", cx);
+                (page, text_box_block(v).id)
+            });
+            window.render_frame(cx);
+            ids
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn a_click_just_under_large_text_opens_its_box(cx: &mut TestAppContext) {
+        let (window, view) = mount(cx, None);
+        let (_, id) = saved_box(cx, window, &view);
+        cx.update_window(window.into(), |_, window, cx| {
+            view.update(cx, |v, cx| {
+                v.editing = Some(id.clone());
+                v.step_text_size(60, cx);
+                assert_eq!(text_box_block(v).look.size, Some(72));
+                v.editing = None;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let bounds = window.find(format!("nb-block-{id}")).bounds();
+            let under = bounds.bottom_left() + point(px(20.0), px(8.0));
+            window.drag(under, under, cx);
+            window.render_frame(cx);
+            let v = view.read(cx);
+            assert!(v.draft.is_none(), "no second box on top of the first");
+            assert_eq!(v.editing.as_ref(), Some(&id));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn changing_a_colour_back_before_the_server_answers_is_still_sent(cx: &mut TestAppContext) {
+        let (window, view) = mount(cx, None);
+        let (_, id) = saved_box(cx, window, &view);
+        view.update(cx, |v, cx| {
+            v.editing = Some(id.clone());
+            commit(v, "#111111", cx);
+            v.held_writes = Some(Default::default());
+            commit(v, "#222222", cx);
+            assert_eq!(v.state().block_colors[&id], "#222222", "shown at once");
+            commit(v, "#111111", cx);
+            assert_eq!(v.state().block_colors[&id], "#111111");
+            assert_eq!(v.held_writes.as_ref().map(|w| w.len()), Some(2));
+            v.pick_color(2, cx);
+            assert_eq!(v.state().block_colors[&id], INK_COLORS[2]);
+        });
     }
 }

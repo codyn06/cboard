@@ -316,6 +316,7 @@ pub struct ColorPickerView {
     hex_dirty: bool,
     drag: Option<PickerDrag>,
     eyedropper_active: bool,
+    eyedropper_hidden: bool,
     sv_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     hue_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     alpha_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
@@ -357,6 +358,7 @@ impl ColorPickerView {
             hex_dirty: false,
             drag: None,
             eyedropper_active: false,
+            eyedropper_hidden: false,
             sv_bounds: Rc::new(Cell::new(None)),
             hue_bounds: Rc::new(Cell::new(None)),
             alpha_bounds: Rc::new(Cell::new(None)),
@@ -410,6 +412,11 @@ impl ColorPickerView {
         self.hex_dirty = false;
         self.sync_hex_field(window, cx);
         cx.notify();
+    }
+
+    /// For a host that has nothing to sample from.
+    pub fn hide_eyedropper(&mut self) {
+        self.eyedropper_hidden = true;
     }
 
     pub fn set_eyedropper_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -872,36 +879,38 @@ impl Render for ColorPickerView {
                     .flex()
                     .items_center()
                     .gap(px(6.0))
-                    .child(
-                        div()
-                            .id("color-picker-eyedropper")
-                            .test_support()
-                            .size(px(24.0))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(5.0))
-                            .border_1()
-                            .border_color(if eyedropper_active {
-                                p.accent
-                            } else {
-                                p.border_strong
-                            })
-                            .when(eyedropper_active, |this| this.bg(p.accent_soft))
-                            .cursor_pointer()
-                            .hover(|st| st.bg(p.surface_3))
-                            .child(Icon::new(AssetIcon::Pipette).xsmall().text_color(
-                                if eyedropper_active {
-                                    p.accent_text
+                    .when(!self.eyedropper_hidden, |this| {
+                        this.child(
+                            div()
+                                .id("color-picker-eyedropper")
+                                .test_support()
+                                .size(px(24.0))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(5.0))
+                                .border_1()
+                                .border_color(if eyedropper_active {
+                                    p.accent
                                 } else {
-                                    p.text_2
-                                },
-                            ))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(ColorPickerEvent::ToggleEyedropper);
-                            })),
-                    )
+                                    p.border_strong
+                                })
+                                .when(eyedropper_active, |this| this.bg(p.accent_soft))
+                                .cursor_pointer()
+                                .hover(|st| st.bg(p.surface_3))
+                                .child(Icon::new(AssetIcon::Pipette).xsmall().text_color(
+                                    if eyedropper_active {
+                                        p.accent_text
+                                    } else {
+                                        p.text_2
+                                    },
+                                ))
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(ColorPickerEvent::ToggleEyedropper);
+                                })),
+                        )
+                    })
                     .child(
                         div()
                             .size(px(24.0))
