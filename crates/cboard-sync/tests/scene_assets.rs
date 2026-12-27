@@ -4,9 +4,10 @@
 mod common;
 
 use cboard_sync::scene_store::Origin;
-use common::{ops, peer, start_relay, wait_until, Peer};
+use common::{ops, peer, peer_telling, start_relay, wait_until, Peer};
 use rusqlite::{params, OptionalExtension};
 use sha2::{Digest, Sha256};
+use std::sync::{Arc, Mutex};
 
 fn png(seed: u8, len: usize) -> Vec<u8> {
     let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
@@ -138,6 +139,70 @@ async fn a_file_that_comes_after_its_node_is_still_fetched() {
     a.mgr.notify_scene_change(&pid);
     wait_until("B has the late file", || async {
         stored(&b, &pid, &hash).is_some()
+    })
+    .await;
+}
+
+/// An open view reads again when told that the scene changed. A file that arrives changes no
+/// node, so its arrival has to be told too.
+#[tokio::test]
+async fn the_arrival_of_a_file_is_told_to_the_open_views() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let relay = start_relay(tmp.path()).await;
+    let a = peer(&tmp.path().join("a.db"));
+    // Each time B is told, how many files it holds.
+    let told: Arc<Mutex<Vec<i64>>> = Arc::default();
+    let db: Arc<Mutex<Option<Arc<cboard_storage::Db>>>> = Arc::default();
+    let cb = {
+        let (told, db) = (Arc::clone(&told), Arc::clone(&db));
+        Arc::new(move |project: &str| {
+            if let Some(db) = db.lock().unwrap().as_ref() {
+                let files = db
+                    .writer()
+                    .query_row(
+                        "SELECT count(*) FROM project_assets WHERE project_id = ?1",
+                        [project],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                told.lock().unwrap().push(files);
+            }
+        })
+    };
+    let b = peer_telling(&tmp.path().join("b.db"), Some(cb));
+    *db.lock().unwrap() = Some(Arc::clone(&b.db));
+    let pid = a.new_project("Told");
+    let invite = a.mgr.share(&pid, &relay.url, None).await.unwrap();
+    b.mgr.join(&invite.format()).await.unwrap();
+
+    // The nodes come first, and telling of them is not telling of the files.
+    let image = png(6, 2_000);
+    let pdf = b"%PDF-1.7 arrives later".to_vec();
+    show(&a, &pid, &sha(&image)).await;
+    a.scene
+        .write_ops(
+            &pid,
+            &ops(&format!(
+                r#"[{{"op":"create","kind":"NotebookDoc","client_id":"n"}},
+                    {{"op":"create","kind":"PdfDocument","parent":"$n","meta":{{"asset":"{}","page_count":1}}}}]"#,
+                sha(&pdf)
+            )),
+            Origin::Local,
+        )
+        .await
+        .unwrap();
+    a.mgr.notify_scene_change(&pid);
+    wait_until("B has the nodes", || async {
+        b.count("scene_nodes", &pid) == a.count("scene_nodes", &pid)
+            && told.lock().unwrap().contains(&0)
+    })
+    .await;
+
+    store(&a, &pid, &image, "image/png", "image");
+    store(&a, &pid, &pdf, "application/pdf", "pdf");
+    a.mgr.notify_scene_change(&pid);
+    wait_until("B is told once it has both files", || async {
+        told.lock().unwrap().contains(&2)
     })
     .await;
 }

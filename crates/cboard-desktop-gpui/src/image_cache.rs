@@ -123,6 +123,7 @@ impl<V: Clone> ImageCache<V> {
         match result {
             Ok((value, bytes)) => {
                 e.error = None;
+                self.retry.remove(key);
                 e.image = Some((value, bytes));
                 self.used += bytes;
             }
@@ -179,7 +180,8 @@ impl<V: Clone> ImageCache<V> {
         self.retry = self
             .entries
             .iter()
-            .filter(|(_, e)| e.error.is_some())
+            // A load under way may have been answered before what it needs arrived.
+            .filter(|(_, e)| e.error.is_some() || e.loading)
             .map(|(k, _)| k.clone())
             .collect();
     }
@@ -217,6 +219,27 @@ mod tests {
             c.want(key(id, 1), format!("/{id}"), false);
         }
         c.start().into_iter().map(|(k, _)| k.id).collect()
+    }
+
+    /// A file can arrive while the request that will say "not here" is still under way.
+    #[test]
+    fn a_retry_asked_for_during_a_load_runs_after_it_fails() {
+        let mut c: ImageCache<u32> = ImageCache::new(100, 2);
+        let key = ImageKey {
+            id: "a".into(),
+            variant: 0,
+        };
+        c.begin();
+        c.want(key.clone(), "/a".into(), true);
+        assert_eq!(c.start().len(), 1);
+        c.retry_failed();
+        assert!(c.start().is_empty(), "not twice at once");
+        let gone = LoadError {
+            missing: true,
+            message: "404".into(),
+        };
+        c.finish(&key, Err(gone));
+        assert_eq!(c.start().len(), 1);
     }
 
     #[test]

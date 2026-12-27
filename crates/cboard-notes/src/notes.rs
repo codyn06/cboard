@@ -141,6 +141,50 @@ pub struct Block {
     /// Alignment, indent, font, size and divider of a document block: all optional meta, so a
     /// block written before they existed reads as the default.
     pub look: BlockLook,
+    /// An `ImageNode` standing between the text blocks of a document (#342); it has no text.
+    pub picture: Option<Box<Picture>>,
+}
+
+/// What an `ImageNode` of a document says about its picture. Agents write these too, so any part
+/// may be missing or wrong.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Picture {
+    /// The file's SHA-256, when `meta.asset` is one.
+    pub asset: Option<String>,
+    /// Width and height in pixels, when both are sensible.
+    pub size: Option<(u32, u32)>,
+    pub alt: String,
+    pub caption: String,
+    /// The file itself, only where an export needs it.
+    pub data: Option<std::sync::Arc<Vec<u8>>>,
+}
+
+/// The largest width or height `meta` may claim for a picture.
+const MAX_PICTURE_SIDE: f64 = 100_000.0;
+
+fn picture_of(meta: &Value) -> Picture {
+    let text = |key| {
+        meta.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let side = |key| {
+        num(meta, key)
+            .filter(|v| (1.0..=MAX_PICTURE_SIDE).contains(v))
+            .map(|v| v.round() as u32)
+    };
+    Picture {
+        asset: meta
+            .get("asset")
+            .and_then(Value::as_str)
+            .filter(|a| a.len() == 64 && a.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_ascii_lowercase),
+        size: side("w").zip(side("h")),
+        alt: text("alt"),
+        caption: text("caption"),
+        data: None,
+    }
 }
 
 /// How a block of a document is laid out (`meta.align`, `indent`, `font`, `size`, `divider`).
@@ -587,6 +631,7 @@ fn block_of(n: &SceneNode) -> Block {
         y: num(&n.meta, "y"),
         w: num(&n.meta, "w"),
         look: BlockLook::from_meta(&n.meta),
+        picture: (n.kind == "ImageNode").then(|| Box::new(picture_of(&n.meta))),
     }
 }
 
@@ -638,7 +683,13 @@ pub fn pages_of(resp: &SceneResponse, notebook: &str) -> Vec<Page> {
             blocks: rows(&p.id)
                 .into_iter()
                 // A `RichBlock` may not sit under a `PdfPage`: a text box there is a `TextNode`.
-                .filter(|b| b.kind == "RichBlock" || (pdf.is_some() && b.kind == "TextNode"))
+                // A document's pictures stand between its blocks.
+                .filter(|b| {
+                    b.kind == "RichBlock"
+                        || (pdf.is_some() && b.kind == "TextNode")
+                        || (b.kind == "ImageNode"
+                            && p.meta.get("template").and_then(Value::as_str) == Some("doc"))
+                })
                 .map(block_of)
                 .collect(),
             layers: rows(&p.id)
@@ -1926,6 +1977,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_image_node_of_a_document_page_is_a_picture_among_its_blocks() {
+        let hash = "ab".repeat(32);
+        let resp = resp(json!([
+            {"id": "nb", "kind": "NotebookDoc", "position": 0, "title": "", "meta": {"format": "document"}},
+            {"id": "p", "kind": "SpatialCanvas", "parent": "nb", "position": 0, "title": "", "meta": {"template": "doc"}},
+            {"id": "a", "kind": "RichBlock", "parent": "p", "position": 0, "title": "", "meta": {}},
+            {"id": "i", "kind": "ImageNode", "parent": "p", "position": 1, "title": "",
+             "meta": {"asset": hash.to_uppercase(), "w": 640, "h": 480, "alt": "A cat", "caption": "Tom", "indent": 1}},
+            {"id": "bad", "kind": "ImageNode", "parent": "p", "position": 2, "title": "",
+             "meta": {"asset": "../../x", "w": 1e300, "h": -4, "alt": 7}},
+            {"id": "b", "kind": "RichBlock", "parent": "p", "position": 3, "title": "", "meta": {}},
+            {"id": "c", "kind": "SpatialCanvas", "parent": "nb", "position": 1, "title": "", "meta": {"template": "ruled"}},
+            {"id": "j", "kind": "ImageNode", "parent": "c", "position": 0, "title": "", "meta": {"asset": hash}},
+        ]));
+        let pages = pages_of(&resp, "nb");
+        let ids: Vec<&str> = pages[0].blocks.iter().map(|b| b.id.as_str()).collect();
+        assert_eq!(ids, ["a", "i", "bad", "b"]);
+        let picture = pages[0].blocks[1].picture.as_deref().unwrap();
+        assert_eq!(
+            (
+                picture.asset.as_deref(),
+                picture.size,
+                picture.alt.as_str(),
+                picture.caption.as_str()
+            ),
+            (Some(hash.as_str()), Some((640, 480)), "A cat", "Tom")
+        );
+        assert_eq!(pages[0].blocks[1].look.indent, 1);
+        assert!(pages[0].blocks[1].spans.is_empty());
+        assert_eq!(
+            pages[0].blocks[2].picture.as_deref(),
+            Some(&Picture::default())
+        );
+        assert!(pages[0].blocks[0].picture.is_none());
+        // Canvas pages keep to their boxes.
+        assert!(pages[1].blocks.is_empty());
+    }
+
+    #[test]
     fn a_block_without_look_meta_reads_as_the_default_and_bad_values_are_ignored() {
         assert_eq!(
             BlockLook::from_meta(&json!({"block": "paragraph"})),
@@ -2707,6 +2797,7 @@ mod tests {
             y: None,
             w: None,
             look: BlockLook::default(),
+            picture: None,
         };
         let ops = split_ops("2@1", &b, 1);
         assert!(
@@ -3121,6 +3212,7 @@ mod tests {
             y: None,
             w: None,
             look: BlockLook::default(),
+            picture: None,
         }
     }
 

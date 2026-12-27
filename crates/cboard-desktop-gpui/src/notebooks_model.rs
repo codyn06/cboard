@@ -1754,6 +1754,7 @@ mod tests {
             y: None,
             w: None,
             look: Default::default(),
+            picture: None,
         }
     }
 
@@ -2765,6 +2766,7 @@ mod tests {
             y: None,
             w: None,
             look: Default::default(),
+            picture: None,
         };
         // Emptying the text removes the characters but never the block.
         assert_eq!(
@@ -2932,6 +2934,7 @@ mod tests {
                 indent,
                 ..Default::default()
             },
+            picture: None,
             ..block(kind, 1)
         }
     }

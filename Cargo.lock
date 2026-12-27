@@ -1244,6 +1244,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "gpui-kit",
+ "image",
  "ksni",
  "minisign",
  "png",
@@ -1287,6 +1288,7 @@ dependencies = [
 name = "cboard-notes"
 version = "0.4.0"
 dependencies = [
+ "base64 0.22.1",
  "cboard-canvas",
  "cboard-core",
  "fluent-uri",
@@ -1349,6 +1351,7 @@ dependencies = [
  "getrandom 0.4.3",
  "hayro",
  "hmac 0.12.1",
+ "image",
  "loro",
  "percent-encoding",
  "rusqlite",

@@ -7,6 +7,7 @@ use cboard_relay::{build_router, serve, RelayConfig};
 use cboard_storage::{projects, users, Db};
 use cboard_sync::{
     scene::{project, SceneRow},
+    scene_room::SceneChangedFn,
     scene_store::{migrate_all, SceneStore},
     SyncManager,
 };
@@ -78,13 +79,22 @@ impl Drop for Peer {
 }
 
 pub fn peer(path: &Path) -> Peer {
+    peer_telling(path, None)
+}
+
+/// A peer that calls `on_changed` as the server does, to tell its open views.
+pub fn peer_telling(path: &Path, on_changed: Option<SceneChangedFn>) -> Peer {
     let db = Arc::new(Db::open(path).unwrap());
     migrate_all(&db).unwrap();
     let user = SystemIdGen.new_id().to_string();
     db.write(|conn| users::create(conn, SystemClock.now(), &user, None, Some("You")))
         .unwrap();
     let scene = Arc::new(SceneStore::new(Arc::clone(&db)));
-    let mgr = SyncManager::new(Arc::clone(&db), user.clone(), None).with_scene(Arc::clone(&scene));
+    let mut mgr =
+        SyncManager::new(Arc::clone(&db), user.clone(), None).with_scene(Arc::clone(&scene));
+    if let Some(cb) = on_changed {
+        mgr = mgr.with_scene_changed(cb);
+    }
     Peer {
         db,
         user,

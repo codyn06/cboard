@@ -91,6 +91,16 @@ pub fn file_name(title: &str, extension: &str) -> String {
     format!("{stem}.{extension}")
 }
 
+/// The type of a picture's file, by its first bytes.
+fn mime(data: &[u8]) -> Option<&'static str> {
+    Some(match data {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        _ => return None,
+    })
+}
+
 /// Every block of the document in order, with what leads it.
 fn blocks(pages: &[Page]) -> impl Iterator<Item = (&Block, ListMarker)> {
     pages

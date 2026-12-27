@@ -101,6 +101,20 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
+## Pictures in documents
+
+In **Documents**, choose **Insert picture** beside the document's title, paste a picture or copied
+picture files, or drop files on the document. PNG, JPEG and WebP work, up to 20 MB, 8192 pixels on a
+side and 40 million pixels in all. Animated WebP and other files are refused.
+
+A picture is shown as wide as the page at most and is never enlarged. Click it to select it:
+**Alt text and caption** describes it, Backspace or Delete removes it, Enter starts a line below it,
+and Ctrl+Z brings it back. Location and other metadata is removed from a photo before it is stored; a
+photo that was taken sideways is saved upright, which re-encodes it.
+
+In a shared project the picture is sent to the other computers too. Until it arrives, they show a
+notice in its place.
+
 ## Export
 
 Export works in a read-only project and includes text you are still typing. If you type a file name
@@ -114,10 +128,13 @@ Word** or **Export Document as Markdown** from the command palette (Ctrl+K). The
 the title as the file name.
 
 - **Word (`.docx`)** keeps headings, paragraphs, quotes, lists, code, dividers, text styles and
-  colours, fonts, sizes, alignment, indents and links. Open it in Word, LibreOffice or Google Docs.
+  colours, fonts, sizes, alignment, indents, links and pictures with their alt text and captions.
+  Open it in Word, LibreOffice or Google Docs.
 - **Markdown (`.md`)** keeps headings, quotes, lists, task boxes, code, dividers, bold, italic,
   strikethrough and links. Markdown has no underline, colour, highlight, font, size, alignment or
-  indent outside lists, so that text is written plain.
+  indent outside lists, so that text is written plain. Pictures are kept inside the file as data
+  links at its end, so the one file can be moved or sent; some sites, GitHub among them, do not show
+  them.
 
 Ink drawn on a document is not exported.
 

@@ -741,6 +741,7 @@ mod tests {
             y: None,
             w: None,
             look: Default::default(),
+            picture: None,
         }
     }
 

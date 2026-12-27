@@ -2,11 +2,11 @@
 
 use super::*;
 use crate::{
-    image_cache::{ImageCache, ImageKey, LoadError},
+    image_cache::{ImageCache, ImageKey},
     pdf_model,
 };
 use cboard_notes::notes::pdf_import_url;
-use gpui_kit::{img, Image, ImageFormat, ImageSource, PathPromptOptions, RenderImage};
+use gpui_kit::{img, ImageSource, PathPromptOptions, RenderImage};
 use std::path::PathBuf;
 
 /// Memory for decoded page images.
@@ -48,22 +48,6 @@ fn page_image(project: &str, page: &Page, device: f64) -> Option<(ImageKey, Stri
         variant: scale,
     };
     Some((key, pdf_model::page_path(project, pdf, scale)))
-}
-
-/// Off the UI thread: the server's PNG as GPUI's pixels, and what they cost.
-fn decode(
-    bytes: Vec<u8>,
-    svg: gpui_kit::SvgRenderer,
-) -> Result<(Arc<RenderImage>, usize), LoadError> {
-    let image = Image::from_bytes(ImageFormat::Png, bytes)
-        .to_image_data(svg)
-        .map_err(|e| LoadError {
-            missing: false,
-            message: format!("unreadable page image: {e}"),
-        })?;
-    let size = image.size(0);
-    let cost = size.width.0.max(0) as usize * size.height.0.max(0) as usize * 4;
-    Ok((image, cost))
 }
 
 impl NotebooksView {
@@ -227,39 +211,6 @@ impl NotebooksView {
         let device = f64::from(THUMB_W * self.scale) / page.w.max(1.0);
         if let Some((key, path)) = page_image(&self.project, page, device) {
             self.pdf.cache.want(key, path, false);
-        }
-    }
-
-    /// Starts the loads this frame asked for.
-    pub(super) fn load_page_images(&mut self, cx: &mut Context<Self>) {
-        let Some(api) = self.api.clone() else {
-            return;
-        };
-        for (key, path) in self.pdf.cache.start() {
-            let call = Arc::clone(&api);
-            let Some(job) = api.spawn_future(async move { call.fetch_bytes(&path).await }) else {
-                continue;
-            };
-            let svg = cx.svg_renderer();
-            cx.spawn(async move |this, cx| {
-                let failed = |missing, message| LoadError { missing, message };
-                let result = match job.await {
-                    Ok(Ok(bytes)) => {
-                        cx.background_executor()
-                            .spawn(async move { decode(bytes, svg) })
-                            .await
-                    }
-                    Ok(Err(f)) => Err(failed(f.status == Some(404), f.message)),
-                    Err(e) => Err(failed(false, e.to_string())),
-                };
-                let _ = this.update(cx, |view, cx| {
-                    for old in view.pdf.cache.finish(&key, result) {
-                        cx.drop_image(old, None);
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
         }
     }
 

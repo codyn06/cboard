@@ -4,6 +4,7 @@
 mod account;
 pub(crate) mod graph;
 mod pdf;
+mod picture;
 mod projects;
 mod scene;
 mod sync;
@@ -38,6 +39,8 @@ pub enum Route<'a> {
     SceneOps(&'a str),
     PdfImport(&'a str),
     PdfPage(&'a str, &'a str, &'a str),
+    ImageUpload(&'a str),
+    ImageGet(&'a str, &'a str),
     SyncStatus(&'a str),
     SyncShare(&'a str),
     SyncRevoke(&'a str),
@@ -74,6 +77,8 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("POST", ["v1", "projects", p, "scene", "ops"]) => SceneOps(p),
         ("POST", ["v1", "projects", p, "pdf"]) => PdfImport(p),
         ("GET", ["v1", "projects", p, "pdf", a, "page", n]) => PdfPage(p, a, n),
+        ("POST", ["v1", "projects", p, "images"]) => ImageUpload(p),
+        ("GET", ["v1", "projects", p, "images", a]) => ImageGet(p, a),
         ("GET", ["v1", "projects", p, "sync"]) => SyncStatus(p),
         ("POST", ["v1", "projects", p, "sync", "share"]) => SyncShare(p),
         ("DELETE", ["v1", "projects", p, "sync"]) => SyncRevoke(p),
@@ -110,6 +115,8 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         SceneOps(p) => scene::ops(call, p).await,
         PdfImport(p) => pdf::import(call, p).await,
         PdfPage(p, a, n) => pdf::page(call, p, a, n).await,
+        ImageUpload(p) => picture::upload(call, p).await,
+        ImageGet(p, a) => picture::get(call, p, a).await,
         SyncStatus(p) => sync::status(call, p).await,
         SyncShare(p) => sync::share(call, p).await,
         SyncRevoke(p) => sync::revoke(call, p).await,

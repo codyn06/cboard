@@ -112,6 +112,7 @@ impl NotebooksView {
                 x: Some(x),
                 y: Some(y),
                 w: Some(BOX_W),
+                picture: None,
                 look: BlockLook {
                     size: self.text_pt,
                     ..BlockLook::default()
@@ -178,17 +179,24 @@ impl NotebooksView {
         Ok(sheets)
     }
 
-    /// Asks where to save, then writes the document as it is now, typed text included. Reading is
-    /// all it does, so a read-only project can export too.
+    /// Fetches the files of the document's pictures, then saves it.
     fn export(&mut self, format: ExportFormat, cx: &mut Context<Self>) {
         self.doc_menu = None;
         cx.notify();
+        self.with_picture_files(format, cx, move |view, pages, cx| {
+            view.save_document(format, &pages, cx)
+        });
+    }
+
+    /// Asks where to save, then writes the document as it is now, typed text included. Reading is
+    /// all it does, so a read-only project can export too.
+    fn save_document(&mut self, format: ExportFormat, pages: &[Page], cx: &mut Context<Self>) {
         let bytes = if self.state.pages.is_empty() {
             Err("there is no open document".to_owned())
         } else if self.state.pages_truncated {
             Err("the document is too large to load in full".to_owned())
         } else {
-            export_document(format, &self.state.pages, &|t| self.cite_label(t))
+            export_document(format, pages, &|t| self.cite_label(t))
         };
         let bytes = match bytes {
             Ok(bytes) => bytes,
@@ -412,6 +420,7 @@ mod tests {
                 x: Some(20.0),
                 y: Some(30.0),
                 w: Some(150.0),
+                picture: None,
                 look: BlockLook::default(),
             }],
             layers: Vec::new(),

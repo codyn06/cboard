@@ -6,6 +6,7 @@ pub mod csrf;
 pub mod errors;
 pub mod mcp;
 pub mod pdf;
+pub mod picture;
 pub mod routes;
 pub mod scene_ws;
 pub mod session;

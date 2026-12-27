@@ -6,6 +6,8 @@ publish.workspace = true
 
 # Note rules for the desktop app. No UI, no I/O.
 [dependencies]
+# Pictures in a Markdown export are data links.
+base64.workspace = true
 cboard-canvas.workspace = true
 cboard-core.workspace = true
 fluent-uri = "0.1"
