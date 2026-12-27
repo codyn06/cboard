@@ -901,6 +901,7 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("Ctrl+C / Ctrl+V", "Canvas: copy / paste layers"),
     ("Ctrl+D", "Canvas: duplicate selection"),
     ("Ctrl+G / Ctrl+Shift+G", "Canvas: group / ungroup layers"),
+    ("Ctrl+Shift+H / Ctrl+Shift+L", "Canvas: hide / lock layers"),
     ("Arrow / Shift+Arrow", "Nudge selection 1px / 10px"),
     ("Delete / Backspace", "Delete selected layers"),
     ("Alt (hold while drag)", "Bypass snapping & smart guides"),

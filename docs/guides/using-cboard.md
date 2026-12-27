@@ -101,6 +101,26 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
+## Canvas
+
+**Device sizes.** Choose the frame tool (`F`) to list common phone, tablet and desktop sizes; picking
+one places a named frame of that size in view. A selected frame has the same list in the inspector
+under **Device**, with **Swap W / H**.
+
+**Hide and lock.** Use the eye and lock on a row of the layer list, the row's right-click menu, or
+`Ctrl+Shift+H` and `Ctrl+Shift+L`. On a frame or group they cover everything inside. A hidden layer is
+not drawn and nothing snaps to it. A locked layer is drawn, but the canvas does not select, move,
+resize or delete it. Both stay in the layer list, where you can select them, undo the setting, or
+delete them from the right-click menu. Deleting or moving a frame or group takes its locked contents
+with it.
+
+**Equal spacing.** While you move or resize, a layer snaps to the gap its neighbours already have, and
+marks show the equal gaps. Hold `Alt` to place it freely.
+
+**Grids.** A selected frame has a **Grid** section in the inspector: show it, and set its size and
+colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
+the cells are too small to read, it is neither drawn nor snapped to.
+
 ## Export a document
 
 In **Documents**, open a document and choose **Export** beside its title, or run **Export Document as

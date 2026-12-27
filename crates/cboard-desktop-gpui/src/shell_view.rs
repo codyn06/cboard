@@ -113,9 +113,13 @@ actions!(
         CanvasDuplicate,
         CanvasGroup,
         CanvasUngroup,
+        CanvasToggleHidden,
+        CanvasToggleLocked,
         Quit
     ]
 );
+
+mod canvas_features;
 
 /// How far each paste or duplicate lands from what it was copied from.
 const PASTE_OFFSET: f64 = 16.0;
@@ -267,6 +271,10 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-g", CanvasGroup, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
         KeyBinding::new("cmd-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -805,6 +813,12 @@ impl CboardApp {
             }
             InspectorEvent::ClearColor { node_id, target } => {
                 this.clear_layer_color(node_id, *target, cx);
+            }
+            InspectorEvent::ToggleGrid { node_id } => {
+                this.toggle_frame_grid(node_id, cx);
+            }
+            InspectorEvent::SetFrameSize { node_id, w, h } => {
+                this.set_frame_size(node_id, *w, *h, cx);
             }
             InspectorEvent::DeleteSelection => {
                 this.delete_selected_layers(cx);
@@ -3172,7 +3186,7 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let ops = scene.move_selection_ops(ids, dx, dy);
+        let ops = scene.move_selection_ops(&scene.pickable(ids), dx, dy);
         if !ops.is_empty() {
             self.submit_scene_ops(ops, false, false, false, cx);
         }
@@ -3182,7 +3196,7 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let Some(origin) = scene.parent_origin(id) else {
+        let Some(origin) = scene.parent_origin(id).filter(|_| scene.is_pickable(id)) else {
             return;
         };
         let new_local = to_local(new_world, origin);
@@ -3454,11 +3468,17 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let ops = scene.delete_selection_ops(&self.selected_layers);
+        let going = scene.pickable(&self.selected_layers);
+        let ops = scene.delete_selection_ops(&going);
         if ops.is_empty() {
+            self.toast(
+                ToastKind::Warn,
+                "Hidden and locked layers are not deleted here. Use the layer list.",
+                cx,
+            );
             return;
         }
-        self.selected_layers.clear();
+        self.selected_layers.retain(|id| !going.contains(id));
         self.close_color_picker(None, cx);
         self.submit_scene_ops(ops, false, false, false, cx);
     }
@@ -3471,7 +3491,7 @@ impl CboardApp {
         let ids = scene
             .layers()
             .iter()
-            .filter(|l| l.world.is_some())
+            .filter(|l| l.world.is_some() && !l.hidden && !l.locked)
             .map(|l| l.node.id.clone())
             .collect();
         let ids = scene.at_selection_level(ids, &[]);
@@ -3562,7 +3582,7 @@ impl CboardApp {
             return;
         };
         let cid = self.next_client_id();
-        match scene.group_ops(&self.selected_layers, &cid) {
+        match scene.group_ops(&scene.unlocked(&self.selected_layers), &cid) {
             Ok(ops) if ops.len() > MAX_OPS_PER_CALL => self.toast(
                 ToastKind::Warn,
                 format!("Too many layers to group at once (limit {MAX_OPS_PER_CALL})"),
@@ -3582,7 +3602,7 @@ impl CboardApp {
         let Some(scene) = self.regroupable_scene(cx) else {
             return;
         };
-        let (ops, released) = scene.ungroup_ops(&self.selected_layers);
+        let (ops, released) = scene.ungroup_ops(&scene.unlocked(&self.selected_layers));
         if ops.len() > MAX_OPS_PER_CALL {
             self.toast(
                 ToastKind::Warn,
@@ -3620,7 +3640,7 @@ impl CboardApp {
         else {
             return;
         };
-        let ops = scene.move_selection_ops(&self.selected_layers, dx, dy);
+        let ops = scene.move_selection_ops(&scene.pickable(&self.selected_layers), dx, dy);
         if ops.is_empty() {
             return;
         }
@@ -4900,6 +4920,7 @@ impl CboardApp {
                 self.open_rename_layer_modal(id, current_name, None, cx);
             }
             LeftRailEvent::DeleteLayer(id) => self.delete_layer_by_id(id, cx),
+            LeftRailEvent::ToggleFlag { ids, flag } => self.toggle_layer_flag(&ids, flag, cx),
         }
     }
 
@@ -4918,6 +4939,10 @@ impl CboardApp {
             }
             CanvasViewportEvent::CommitCreate { tool, world_box } => {
                 self.commit_canvas_create(tool, world_box, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::CommitPreset { preset, center } => {
+                self.commit_canvas_preset(preset, center, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
             CanvasViewportEvent::CommitTextEdit {
@@ -5685,6 +5710,20 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &CanvasUngroup, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.canvas_ungroup(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasToggleHidden, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.toggle_selection_flag(crate::scene::Flag::Hidden, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasToggleLocked, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.toggle_selection_flag(crate::scene::Flag::Locked, cx);
                 } else {
                     cx.propagate();
                 }

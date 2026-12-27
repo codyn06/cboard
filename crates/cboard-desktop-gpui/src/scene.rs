@@ -1,5 +1,6 @@
 pub use crate::color_picker::{parse_css_color, parse_css_color_or_none, ParsedCssColor};
 use cboard_canvas::design::{world_boxes, LocalNode};
+use cboard_canvas::flags::{hidden_ids, locked_ids, HIDDEN, LOCKED};
 use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX_ZOOM, MIN_ZOOM};
 use cboard_core::{
     scene::{SceneNodeKind, SceneOp, PROTECTED_META},
@@ -12,7 +13,15 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
+mod flags;
+pub use flags::Flag;
+mod frames;
+mod grid;
+pub use grid::{
+    grid_color, grid_lines, grid_shown, grid_size, GRID_COLOR, GRID_SIZE, MAX_GRID_SIZE,
+};
 mod groups;
+pub use frames::{preset_frame_ops, DevicePreset, DEVICE_PRESETS};
 pub use groups::GroupRefusal;
 
 pub const ZOOM_STEP: f64 = 1.25;
@@ -253,6 +262,9 @@ pub struct Layer {
     pub kind: Option<SceneNodeKind>,
     pub shape: Shape,
     pub depth: usize,
+    /// Its own flag or one on something around it.
+    pub hidden: bool,
+    pub locked: bool,
     pub local: Option<Aabb>,
     pub world: Option<Aabb>,
     pub style: LayerStyle,
@@ -411,6 +423,8 @@ enum ClipParent {
         id: String,
         origin: Option<Point>,
         group: bool,
+        hidden: bool,
+        locked: bool,
     },
 }
 
@@ -489,6 +503,8 @@ impl DesignScene {
                 kind,
                 shape,
                 depth,
+                hidden: false,
+                locked: false,
                 local: bounds_from_meta(&n.meta),
                 world: world.get(n.id.as_str()).copied(),
                 style,
@@ -500,6 +516,25 @@ impl DesignScene {
 
         groups::measure(&mut layers, &origins, root);
 
+        let flagged = || {
+            layers
+                .iter()
+                .map(|l| (l.node.id.as_str(), l.node.parent.as_deref(), &l.node.meta))
+        };
+        let shut: Vec<(bool, bool)> = {
+            let (hidden, locked) = (hidden_ids(flagged()), locked_ids(flagged()));
+            layers
+                .iter()
+                .map(|l| {
+                    let id = l.node.id.as_str();
+                    (hidden.contains(id), locked.contains(id))
+                })
+                .collect()
+        };
+        for (layer, (hidden, locked)) in layers.iter_mut().zip(shut) {
+            (layer.hidden, layer.locked) = (hidden, locked);
+        }
+
         let by_id: HashMap<String, usize> = layers
             .iter()
             .enumerate()
@@ -510,18 +545,30 @@ impl DesignScene {
             children.entry(l.parent().to_owned()).or_default().push(i);
         }
 
-        let items = layers
-            .iter()
-            .enumerate()
-            .filter_map(|(z, l)| {
-                Some(Item {
-                    id: l.node.id.clone(),
-                    kind: l.kind,
-                    z: z as i64,
-                    bounds: l.world?,
-                })
-            })
-            .collect();
+        // Hidden layers are left out, so nothing draws, hits or snaps to them. A group reaches as
+        // far as what it shows.
+        let mut shown: HashMap<&str, Aabb> = HashMap::new();
+        let mut items = Vec::with_capacity(layers.len());
+        for (z, l) in layers.iter().enumerate().rev() {
+            let bounds = if l.kind == Some(SceneNodeKind::Group) {
+                shown.get(l.node.id.as_str()).copied()
+            } else {
+                l.world
+            };
+            let Some(bounds) = bounds.filter(|_| !l.hidden) else {
+                continue;
+            };
+            let around = shown.get(l.parent()).copied();
+            if let Some(all) = aabb_union(around.into_iter().chain([bounds])) {
+                shown.insert(l.parent(), all);
+            }
+            items.push(Item {
+                id: l.node.id.clone(),
+                kind: l.kind,
+                z: z as i64,
+                bounds,
+            });
+        }
 
         Self {
             root: root.to_owned(),
@@ -646,7 +693,10 @@ impl DesignScene {
             .visible(&Aabb::from_corners(p, p))
             .into_iter()
             .rev()
-            .find(|i| i.kind == Some(SceneNodeKind::Frame))
+            // A new layer in a locked frame could not be picked up again.
+            .find(|i| {
+                i.kind == Some(SceneNodeKind::Frame) && self.get(&i.id).is_some_and(|l| !l.locked)
+            })
             .map(|i| (i.id.clone(), i.bounds.min))
             .unwrap_or_else(|| (self.root.clone(), Point::new(0.0, 0.0)))
     }
@@ -665,6 +715,7 @@ impl DesignScene {
     pub fn layers_in_rect(&self, marquee: &Aabb) -> Vec<String> {
         self.layers
             .iter()
+            .filter(|l| !l.hidden && !l.locked)
             .filter(|l| l.world.is_some_and(|w| w.intersects(marquee)))
             .map(|l| l.node.id.clone())
             .collect()
@@ -684,7 +735,12 @@ impl DesignScene {
     }
 
     pub fn bounds(&self) -> Option<Aabb> {
-        aabb_union(self.layers.iter().filter_map(|l| l.world))
+        aabb_union(
+            self.layers
+                .iter()
+                .filter(|l| !l.hidden)
+                .filter_map(|l| l.world),
+        )
     }
 
     pub fn is_empty(&self) -> bool {
@@ -779,6 +835,9 @@ impl DesignScene {
 
     /// [`field_ops`], minding that a group's `x`, `y` place its contents and `w`, `h` scale them.
     pub fn field_ops(&self, layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
+        if layer.locked && ["x", "y", "w", "h"].contains(&key) {
+            return None;
+        }
         let ops = field_ops(layer, key, raw)?;
         if layer.kind != Some(SceneNodeKind::Group) {
             return Some(ops);
@@ -853,6 +912,8 @@ impl DesignScene {
                     id: layer.parent().to_owned(),
                     origin: self.parent_origin(id),
                     group: self.is_group(layer.parent()),
+                    hidden: self.get(layer.parent()).is_some_and(|p| p.hidden),
+                    locked: self.get(layer.parent()).is_some_and(|p| p.locked),
                 }
             } else if let Some(&i) = at.get(layer.parent()) {
                 ClipParent::Copied(i)
@@ -899,8 +960,16 @@ impl DesignScene {
                 let mut meta = item.meta.clone();
                 let parent = match &item.parent {
                     ClipParent::Copied(i) => format!("${}", ids[*i]),
-                    ClipParent::Outside { id, origin, group } => {
-                        let here = *id == self.root || self.get(id).is_some();
+                    ClipParent::Outside {
+                        id,
+                        origin,
+                        group,
+                        hidden,
+                        locked,
+                    } => {
+                        // A copy in a hidden or locked parent could not be seen or moved.
+                        let shut = self.get(id).is_some_and(|l| l.hidden || l.locked);
+                        let here = *id == self.root || (self.get(id).is_some() && !shut);
                         let now = self.origin(id);
                         let regrouped =
                             *group && self.is_group(id) && now.is_some() && origin.is_some();
@@ -916,6 +985,12 @@ impl DesignScene {
                         if kept {
                             id.clone()
                         } else {
+                            // It keeps what it had from the parent it leaves.
+                            for (key, had) in [(HIDDEN, *hidden), (LOCKED, *locked)] {
+                                if had {
+                                    meta.insert(key.to_owned(), json!(true));
+                                }
+                            }
                             self.root.clone()
                         }
                     }
@@ -1294,6 +1369,9 @@ pub fn field_ops(layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
         }
         "radius" | "opacity" | "stroke_width" | "font_size" if raw.is_empty() => set(Value::Null),
         "radius" => set(json!(num().filter(|v| *v >= 0.0)?.clamp(0.0, MAX_RADIUS))),
+        GRID_SIZE if layer.kind != Some(SceneNodeKind::Frame) => None,
+        GRID_SIZE if raw.is_empty() => set(Value::Null),
+        GRID_SIZE => set(json!(num().filter(|v| *v > 0.0)?.clamp(1.0, MAX_GRID_SIZE))),
         "opacity" => {
             let pct = raw.strip_suffix('%').unwrap_or(raw).trim();
             let v = pct.parse::<f64>().ok().filter(|v| v.is_finite())?;
@@ -1379,6 +1457,14 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
         }
         "stroke_width" => fmt_num(Some(f64::from(layer.style.stroke_width))),
         "font_size" => fmt_num(Some(f64::from(layer.style.font_size))),
+        GRID_SIZE => fmt_num(Some(grid_size(&layer.node.meta))),
+        GRID_COLOR => layer
+            .node
+            .meta
+            .get(GRID_COLOR)
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_owned(),
         "text" => layer.node.text.clone(),
         _ => String::new(),
     }

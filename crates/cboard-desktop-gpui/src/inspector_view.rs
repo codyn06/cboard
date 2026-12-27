@@ -1,5 +1,7 @@
 //! Cached right-hand `PROPERTIES` inspector for the GPUI Canvas workspace.
 
+mod frame;
+
 use crate::{
     canvas_view::shape_icon,
     scene::{field_value, parse_css_color, DesignScene, Layer, Shape},
@@ -33,6 +35,7 @@ pub enum InspectorField {
     StrokeWidth,
     FontSize,
     TextContent,
+    GridSize,
 }
 
 impl InspectorField {
@@ -47,6 +50,7 @@ impl InspectorField {
             Self::StrokeWidth => "stroke_width",
             Self::FontSize => "font_size",
             Self::TextContent => "text",
+            Self::GridSize => crate::scene::GRID_SIZE,
         }
     }
 }
@@ -55,6 +59,7 @@ impl InspectorField {
 pub enum ColorTarget {
     Fill,
     Stroke,
+    Grid,
 }
 
 impl ColorTarget {
@@ -62,6 +67,7 @@ impl ColorTarget {
         match self {
             Self::Fill => "fill",
             Self::Stroke => "stroke",
+            Self::Grid => crate::scene::GRID_COLOR,
         }
     }
 
@@ -69,11 +75,12 @@ impl ColorTarget {
         match self {
             Self::Fill => "Fill Color",
             Self::Stroke => "Stroke Color",
+            Self::Grid => "Grid Color",
         }
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum InspectorEvent {
     CommitField {
         node_id: String,
@@ -90,6 +97,14 @@ pub enum InspectorEvent {
         target: ColorTarget,
     },
     DeleteSelection,
+    ToggleGrid {
+        node_id: String,
+    },
+    SetFrameSize {
+        node_id: String,
+        w: f64,
+        h: f64,
+    },
 }
 
 pub struct InspectorView {
@@ -98,6 +113,7 @@ pub struct InspectorView {
     scene: Option<Arc<DesignScene>>,
     selected_layers: Vec<String>,
     active_color_target: Option<ColorTarget>,
+    presets_open: bool,
 
     x_input: Entity<InputState>,
     y_input: Entity<InputState>,
@@ -108,6 +124,7 @@ pub struct InspectorView {
     stroke_width_input: Entity<InputState>,
     font_size_input: Entity<InputState>,
     text_input: Entity<InputState>,
+    grid_size_input: Entity<InputState>,
 
     dirty_fields: HashSet<InspectorField>,
     force_sync_field: Option<InspectorField>,
@@ -131,6 +148,7 @@ impl InspectorView {
         let stroke_width_input = cx.new(|cx| InputState::new(window, cx));
         let font_size_input = cx.new(|cx| InputState::new(window, cx));
         let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
+        let grid_size_input = cx.new(|cx| InputState::new(window, cx));
 
         let mut subs = Vec::new();
         for (field, entity) in [
@@ -143,6 +161,7 @@ impl InspectorView {
             (InspectorField::StrokeWidth, &stroke_width_input),
             (InspectorField::FontSize, &font_size_input),
             (InspectorField::TextContent, &text_input),
+            (InspectorField::GridSize, &grid_size_input),
         ] {
             let sub = cx.subscribe(entity, move |this, input, ev: &InputEvent, cx| {
                 if this.syncing_inputs {
@@ -173,6 +192,7 @@ impl InspectorView {
             scene: None,
             selected_layers: Vec::new(),
             active_color_target: None,
+            presets_open: false,
             x_input,
             y_input,
             w_input,
@@ -182,6 +202,7 @@ impl InspectorView {
             stroke_width_input,
             font_size_input,
             text_input,
+            grid_size_input,
             dirty_fields: HashSet::new(),
             force_sync_field: None,
             force_sync_all: false,
@@ -192,7 +213,7 @@ impl InspectorView {
         }
     }
 
-    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 9] {
+    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 10] {
         [
             (InspectorField::X, &self.x_input),
             (InspectorField::Y, &self.y_input),
@@ -203,6 +224,7 @@ impl InspectorView {
             (InspectorField::StrokeWidth, &self.stroke_width_input),
             (InspectorField::FontSize, &self.font_size_input),
             (InspectorField::TextContent, &self.text_input),
+            (InspectorField::GridSize, &self.grid_size_input),
         ]
     }
 
@@ -388,6 +410,8 @@ impl InspectorView {
         let fill_swatch = parse_css_color(&fill_disp);
         let stroke_swatch = parse_css_color(&stroke_disp);
         let has_box = layer.local.is_some();
+        // A locked layer keeps its place and size.
+        let placeable = editable && !layer.locked;
         // A group paints nothing of its own.
         let is_group = layer.kind == Some(SceneNodeKind::Group);
 
@@ -467,14 +491,14 @@ impl InspectorView {
                         "inspector-x",
                         "X",
                         &self.x_input,
-                        editable && has_box,
+                        placeable && has_box,
                     ))
                     .child(labeled_input(
                         p,
                         "inspector-y",
                         "Y",
                         &self.y_input,
-                        editable && has_box,
+                        placeable && has_box,
                     ))
                     .into_any_element(),
             ))
@@ -489,17 +513,21 @@ impl InspectorView {
                         "inspector-w",
                         "W",
                         &self.w_input,
-                        editable && has_box,
+                        placeable && has_box,
                     ))
                     .child(labeled_input(
                         p,
                         "inspector-h",
                         "H",
                         &self.h_input,
-                        editable && has_box,
+                        placeable && has_box,
                     ))
                     .into_any_element(),
             ))
+            .when(layer.shape == Shape::Frame, |this| {
+                this.children(self.frame_sections(p, layer, placeable, cx))
+                    .child(self.grid_section(p, layer, cx))
+            })
             .when(!is_group, |this| {
                 this.child(prop_section(
                     p,
@@ -585,7 +613,7 @@ impl InspectorView {
                         .into_any_element(),
                 ))
             })
-            .when(editable, |this| {
+            .when(placeable, |this| {
                 this.child(
                     div()
                         .pt(px(10.0))
@@ -623,10 +651,12 @@ impl InspectorView {
         let trigger_id = match target {
             ColorTarget::Fill => "inspector-fill-trigger",
             ColorTarget::Stroke => "inspector-stroke-trigger",
+            ColorTarget::Grid => "inspector-grid-color-trigger",
         };
         let clear_id = match target {
             ColorTarget::Fill => "inspector-fill-clear",
             ColorTarget::Stroke => "inspector-stroke-clear",
+            ColorTarget::Grid => "inspector-grid-color-clear",
         };
         let active = self.active_color_target == Some(target);
         let editable = self.editable;

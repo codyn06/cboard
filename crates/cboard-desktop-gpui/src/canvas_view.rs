@@ -1,3 +1,9 @@
+mod grid;
+mod layer_flags;
+mod presets;
+mod spacing;
+pub(crate) use presets::row as preset_row;
+
 use crate::context_menu::PendingPress;
 use crate::{
     color_picker::{rgba_to_hex, ColorPickerView},
@@ -12,9 +18,10 @@ use crate::{
     theme::{hex, palette, AppThemeMode, Palette},
 };
 use cboard_canvas::design::{handle_at, handle_point, resize, to_local, Handle, HANDLES};
+use cboard_canvas::snap::GapGuide;
 use cboard_canvas::snap::{
-    snap_move, snap_resize, snap_scope, visible_targets, Axis, SnapConfig, SnapGuide, SnapKind,
-    DEFAULT_SCREEN_THRESHOLD,
+    snap_move_spaced, snap_resize_spaced, snap_scope, visible_targets, Axis, SnapConfig, SnapGuide,
+    SnapKind, DEFAULT_SCREEN_THRESHOLD,
 };
 use cboard_canvas::{Aabb, Camera, Point};
 use gpui_kit::TestSupportExt as _;
@@ -196,8 +203,15 @@ pub enum LeftRailEvent {
     CreatePage,
     RenamePage(DesignPage),
     DeletePage(DesignPage),
-    RenameLayer { id: String, current_name: String },
+    RenameLayer {
+        id: String,
+        current_name: String,
+    },
     DeleteLayer(String),
+    ToggleFlag {
+        ids: Vec<String>,
+        flag: crate::scene::Flag,
+    },
 }
 
 impl EventEmitter<LeftRailEvent> for LeftRailView {}
@@ -454,6 +468,7 @@ impl LeftRailView {
                 let collapsed = self.collapsed_layers.contains(id);
                 Some(render_layer_row(
                     layer,
+                    self.editable,
                     selected,
                     has_children,
                     collapsed,
@@ -757,6 +772,16 @@ impl LeftRailView {
         menu: RailContextMenu,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let flag_items = match &menu.target {
+            RailContextTarget::Layer { id, .. } => self
+                .scene
+                .as_ref()
+                .and_then(|s| s.get(id))
+                .cloned()
+                .map(|layer| layer_flags::menu_items(p, &layer, cx))
+                .unwrap_or_default(),
+            RailContextTarget::Page(_) => Vec::new(),
+        };
         let rename_target = menu.target.clone();
         let delete_target = menu.target;
         deferred(
@@ -830,6 +855,7 @@ impl LeftRailView {
                                             .child("Rename"),
                                     ),
                             )
+                            .children(flag_items)
                             .child(
                                 div()
                                     .id("rail-ctx-delete")
@@ -887,6 +913,10 @@ pub enum CanvasViewportEvent {
         tool: CanvasTool,
         world_box: Aabb,
     },
+    CommitPreset {
+        preset: &'static crate::scene::DevicePreset,
+        center: Point,
+    },
     CommitTextEdit {
         id: String,
         old_text: String,
@@ -931,6 +961,7 @@ enum CanvasDrag {
         cur_dx: f64,
         cur_dy: f64,
         scope: HashSet<String>,
+        parent: Option<String>,
     },
     Resize {
         id: String,
@@ -940,6 +971,7 @@ enum CanvasDrag {
         start_world: Point,
         last_world: Point,
         scope: HashSet<String>,
+        parent: Option<String>,
     },
     Create {
         tool: CanvasTool,
@@ -974,6 +1006,7 @@ pub struct CanvasViewportView {
     space_held: bool,
     drag: CanvasDrag,
     active_guides: Vec<SnapGuide>,
+    active_gaps: Vec<GapGuide>,
     preview_boxes: HashMap<String, Aabb>,
     preview_color: Option<(String, ColorTarget, PaintColor)>,
     eyedropper: bool,
@@ -1041,6 +1074,7 @@ impl CanvasViewportView {
             space_held: false,
             drag: CanvasDrag::None,
             active_guides: Vec::new(),
+            active_gaps: Vec::new(),
             preview_boxes: HashMap::new(),
             preview_color: None,
             eyedropper: false,
@@ -1136,6 +1170,10 @@ impl CanvasViewportView {
 
     pub fn active_guides(&self) -> &[SnapGuide] {
         &self.active_guides
+    }
+
+    pub fn active_gaps(&self) -> &[GapGuide] {
+        &self.active_gaps
     }
 
     pub fn preview_box(&self, id: &str) -> Option<Aabb> {
@@ -1284,16 +1322,17 @@ impl CanvasViewportView {
         self.eyedropper_hover = None;
         if root_changed || self.scene.is_none() {
             self.active_guides.clear();
+            self.active_gaps.clear();
             self.preview_boxes.clear();
             self.preview_color = None;
             self.drag = CanvasDrag::None;
         } else if let Some(scene_ref) = self.scene.as_ref() {
             let missing_drag_target = match &self.drag {
-                CanvasDrag::MovePending { hit_id, .. } => scene_ref.get(hit_id).is_none(),
+                CanvasDrag::MovePending { hit_id, .. } => !scene_ref.is_pickable(hit_id),
                 CanvasDrag::Move { roots, .. } => {
-                    roots.iter().any(|(id, _)| scene_ref.get(id).is_none())
+                    roots.iter().any(|(id, _)| !scene_ref.is_pickable(id))
                 }
-                CanvasDrag::Resize { id, .. } => scene_ref.get(id).is_none(),
+                CanvasDrag::Resize { id, .. } => !scene_ref.is_pickable(id),
                 _ => false,
             };
             if missing_drag_target {
@@ -1360,6 +1399,7 @@ impl CanvasViewportView {
         self.pending_fit.set(pending_fit);
         self.drag = CanvasDrag::None;
         self.active_guides.clear();
+        self.active_gaps.clear();
         self.preview_boxes.clear();
         self.preview_color = None;
         self.eyedropper = false;
@@ -1566,7 +1606,7 @@ impl CanvasViewportView {
 
         if click_count >= 2 {
             // The first press took the group; this one goes a level in.
-            let deeper = scene.hit_test(world).and_then(|hit| {
+            let deeper = scene.pick_at(world).and_then(|hit| {
                 let target = scene.selection_target(&hit.node.id, &self.selected_layers);
                 scene.enter_group(&target, &hit.node.id)
             });
@@ -1581,7 +1621,7 @@ impl CanvasViewportView {
         }
         // Double-click on a Text node enters inline text editing.
         if click_count >= 2 && self.editable {
-            if let Some(hit) = scene.hit_test(world) {
+            if let Some(hit) = scene.pick_at(world) {
                 let target = scene.selection_target(&hit.node.id, &self.selected_layers);
                 if hit.shape == Shape::Text && target == hit.node.id {
                     let layer = hit.clone();
@@ -1598,7 +1638,10 @@ impl CanvasViewportView {
         }
 
         // Check 8 resize handles on single selected node first.
-        if self.editable && self.selected_layers.len() == 1 {
+        if self.editable
+            && self.selected_layers.len() == 1
+            && scene.is_pickable(&self.selected_layers[0])
+        {
             let sel_id = self.selected_layers[0].clone();
             if let Some(layer) = scene.get(&sel_id) {
                 if let Some(sel_box) = layer.world {
@@ -1617,6 +1660,7 @@ impl CanvasViewportView {
                                 start_world: world,
                                 last_world: world,
                                 scope,
+                                parent: parent.map(str::to_owned),
                             };
                             cx.notify();
                             return;
@@ -1627,7 +1671,7 @@ impl CanvasViewportView {
         }
 
         // Hit-test topmost layer under pointer.
-        if let Some(hit) = scene.hit_test(world) {
+        if let Some(hit) = scene.pick_at(world) {
             let hit_id = scene.selection_target(&hit.node.id, &self.selected_layers);
             if modifiers.shift {
                 if let Some(pos_idx) = self.selected_layers.iter().position(|id| id == &hit_id) {
@@ -1762,7 +1806,7 @@ impl CanvasViewportView {
             self.drag = CanvasDrag::None;
             return;
         };
-        let root_ids = scene.effective_roots(&self.selected_layers);
+        let root_ids = scene.effective_roots(&scene.pickable(&self.selected_layers));
         let mut roots = Vec::new();
         let mut descendants = Vec::new();
         let mut orig_union: Option<Aabb> = None;
@@ -1806,6 +1850,7 @@ impl CanvasViewportView {
             cur_dx: 0.0,
             cur_dy: 0.0,
             scope,
+            parent: scope_parent,
         };
     }
 
@@ -1828,6 +1873,7 @@ impl CanvasViewportView {
                 cur_dx,
                 cur_dy,
                 scope,
+                parent,
             } => {
                 *last_world = world;
                 let raw_dx = world.x - start_world.x;
@@ -1839,18 +1885,23 @@ impl CanvasViewportView {
                     orig_union.height(),
                 );
                 let targets = visible_targets(&scene.index, &view_world, scope);
+                let grid = scene.grid_inside(parent.as_deref(), zoom);
                 let cfg = SnapConfig {
                     enabled: !modifiers.alt,
                     screen_threshold: DEFAULT_SCREEN_THRESHOLD,
                     zoom,
-                    grid: None,
+                    grid: grid.map(|(_, size)| size),
+                    grid_origin: grid.map_or(Point::new(0.0, 0.0), |(origin, _)| origin),
                 };
-                let res = snap_move(moving, &targets, &cfg);
+                let neighbours =
+                    spacing::neighbours(&targets, spacing::container(scene, parent.as_deref()));
+                let res = snap_move_spaced(moving, &targets, &neighbours, &cfg);
                 let final_dx = raw_dx + res.dx;
                 let final_dy = raw_dy + res.dy;
                 *cur_dx = final_dx;
                 *cur_dy = final_dy;
                 self.active_guides = res.guides;
+                self.active_gaps = res.gaps;
                 self.preview_boxes.clear();
                 for (id, orig) in roots.iter().chain(descendants.iter()) {
                     self.preview_boxes.insert(
@@ -1873,6 +1924,7 @@ impl CanvasViewportView {
                 start_world,
                 last_world,
                 scope,
+                parent,
             } => {
                 *last_world = world;
                 let keep_aspect = modifiers.shift;
@@ -1886,15 +1938,20 @@ impl CanvasViewportView {
                 );
                 let is_corner = matches!(handle, Handle::NE | Handle::SE | Handle::SW | Handle::NW);
                 let targets = visible_targets(&scene.index, &view_world, scope);
+                let grid = scene.grid_inside(parent.as_deref(), zoom);
                 let cfg = SnapConfig {
                     enabled: !modifiers.alt && !(keep_aspect && is_corner),
                     screen_threshold: DEFAULT_SCREEN_THRESHOLD,
                     zoom,
-                    grid: None,
+                    grid: grid.map(|(_, size)| size),
+                    grid_origin: grid.map_or(Point::new(0.0, 0.0), |(origin, _)| origin),
                 };
-                let res = snap_resize(raw, *handle, MIN_SIZE, &targets, &cfg);
+                let neighbours =
+                    spacing::neighbours(&targets, spacing::container(scene, parent.as_deref()));
+                let res = snap_resize_spaced(raw, *handle, MIN_SIZE, &targets, &neighbours, &cfg);
                 *cur = res.rect;
                 self.active_guides = res.guides;
+                self.active_gaps = res.gaps;
                 self.preview_boxes.clear();
                 self.preview_boxes.insert(id.clone(), res.rect);
                 if let Some(origin) = scene.parent_origin(id).filter(|_| scene.is_group(id)) {
@@ -1914,6 +1971,7 @@ impl CanvasViewportView {
         }
         self.drag = CanvasDrag::None;
         self.active_guides.clear();
+        self.active_gaps.clear();
         self.preview_boxes.clear();
         cx.notify();
         true
@@ -1953,6 +2011,7 @@ impl CanvasViewportView {
         }
         let prev = std::mem::replace(&mut self.drag, CanvasDrag::None);
         self.active_guides.clear();
+        self.active_gaps.clear();
         self.preview_boxes.clear();
 
         let zoom = self.camera.get().zoom();
@@ -2161,6 +2220,7 @@ impl Render for CanvasViewportView {
         let scene_gen = self.scene_gen;
         let paint_selected = self.selected_layers.clone();
         let paint_guides = self.active_guides.clone();
+        let paint_gaps = self.active_gaps.clone();
         let paint_previews = self.preview_boxes.clone();
         let paint_color_preview = self.preview_color.clone();
         let editing_node_id = self.editing_text.as_ref().map(|s| s.node_id.clone());
@@ -2346,6 +2406,7 @@ impl Render for CanvasViewportView {
                                 &paint_previews,
                                 paint_color_preview.as_ref(),
                                 &paint_guides,
+                                &paint_gaps,
                                 editing_node_id.as_deref(),
                                 drag_overlay,
                                 paint_camera,
@@ -2527,6 +2588,12 @@ impl Render for CanvasViewportView {
                         ),
                 )
             })
+            .when(
+                self.tool == CanvasTool::Frame
+                    && self.editable
+                    && self.scene.as_ref().is_some_and(|s| s.can_restructure()),
+                |this| this.child(presets::render(p, cx)),
+            )
             // Inline TextNode editor overlay
             .when_some(inline_rect, |this, (ix, iy, iw, ih)| {
                 this.child(
@@ -2991,6 +3058,7 @@ fn render_resize_handle(
 
 pub fn render_layer_row(
     layer: &Layer,
+    editable: bool,
     selected: bool,
     has_children: bool,
     collapsed: bool,
@@ -3007,9 +3075,16 @@ pub fn render_layer_row(
     } else {
         palette.text_3
     };
+    let row_group = SharedString::from(format!("layer-group-{}", layer.node.id));
+    let buttons = if editable {
+        layer_flags::row_buttons(palette, layer, row_group.clone(), cx)
+    } else {
+        Vec::new()
+    };
     div()
         .id(format!("layer-row-{}", layer.node.id))
         .test_support()
+        .group(row_group)
         .h(px(28.0))
         .w_full()
         .pl(px(indent))
@@ -3129,6 +3204,8 @@ pub fn render_layer_row(
         .child(shape_icon(layer.shape, icon_color))
         .child(
             div()
+                .flex_1()
+                .when(layer.hidden, |this| this.opacity(0.45))
                 .min_w_0()
                 .text_size(px(12.5))
                 .text_color(if selected {
@@ -3141,6 +3218,7 @@ pub fn render_layer_row(
                 .truncate()
                 .child(layer.name()),
         )
+        .children(buttons)
         .into_any_element()
 }
 
@@ -3177,6 +3255,7 @@ fn paint_scene_canvas(
     preview_boxes: &HashMap<String, Aabb>,
     preview_color: Option<&(String, ColorTarget, PaintColor)>,
     guides: &[SnapGuide],
+    gaps: &[GapGuide],
     editing_node_id: Option<&str>,
     drag_overlay: Option<DragOverlay>,
     camera: Camera,
@@ -3226,7 +3305,8 @@ fn paint_scene_canvas(
             to_paint.sort_unstable_by_key(|(z, _, _)| *z);
         }
         for (z, id, world_box) in to_paint {
-            let Some(layer) = scene.get(&id) else {
+            // A layer being dragged along with its frame is drawn from the previews.
+            let Some(layer) = scene.get(&id).filter(|l| !l.hidden) else {
                 continue;
             };
             let color_override = preview_color
@@ -3252,25 +3332,29 @@ fn paint_scene_canvas(
                 window,
                 cx,
             );
+            if layer.shape == Shape::Frame {
+                let preview = color_override
+                    .filter(|(target, _)| *target == ColorTarget::Grid)
+                    .map(|(_, paint)| paint);
+                grid::paint(layer, &world_box, preview, vp, camera, palette, window);
+            }
         }
 
-        if selected_ids.len() == 1 {
-            let id = &selected_ids[0];
-            if let Some(sel_box) = preview_boxes
-                .get(id)
-                .copied()
-                .or_else(|| scene.get(id).and_then(|l| l.world))
-            {
-                paint_selection_box(sel_box, origin_x, origin_y, camera, palette, true, window);
+        let outline = |id: &str| {
+            let layer = scene.get(id).filter(|l| !l.hidden)?;
+            preview_boxes.get(id).copied().or(layer.world)
+        };
+        if let [id] = selected_ids {
+            if let Some(sel_box) = outline(id) {
+                let handles = scene.is_pickable(id);
+                paint_selection_box(
+                    sel_box, origin_x, origin_y, camera, palette, handles, window,
+                );
             }
         } else if selected_ids.len() > 1 {
             let mut union: Option<Aabb> = None;
             for id in selected_ids {
-                if let Some(b) = preview_boxes
-                    .get(id)
-                    .copied()
-                    .or_else(|| scene.get(id).and_then(|l| l.world))
-                {
+                if let Some(b) = outline(id) {
                     paint_selection_box(b, origin_x, origin_y, camera, palette, false, window);
                     union = aabb_union(union.into_iter().chain([b]));
                 }
@@ -3283,6 +3367,8 @@ fn paint_scene_canvas(
         if let Some(overlay) = drag_overlay {
             paint_drag_overlay(overlay, origin_x, origin_y, camera, palette, window);
         }
+
+        spacing::paint_gaps(gaps, origin_x, origin_y, camera, palette, window);
 
         if !guides.is_empty() {
             paint_snap_guides(guides, origin_x, origin_y, camera, palette, window);
