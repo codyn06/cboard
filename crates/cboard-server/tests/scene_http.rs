@@ -487,3 +487,13 @@ async fn design_canvas_ops_round_trip() {
     assert_eq!(r.status, 200);
     assert!(ids(&app.get(&url).await.json()).is_empty());
 }
+
+#[tokio::test]
+async fn the_scene_reply_lists_the_project_styles() {
+    let (mut app, p) = owner_app().await;
+    let ops = json!([{"op": "set_style", "name": "Title", "value": {"font_size": 24}}]);
+    let r = app.post(&format!("/v1/projects/{p}/scene/ops"), ops).await;
+    assert_eq!(r.status, 200, "{}", r.json());
+    let r = app.get(&format!("/v1/projects/{p}/scene")).await;
+    assert_eq!(r.json()["styles"], json!({"Title": {"font_size": 24}}));
+}

@@ -135,6 +135,14 @@ marks show the equal gaps. Hold `Alt` to place it freely.
 colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
 the cells are too small to read, it is neither drawn nor snapped to.
 
+**Styles.** A style is a named colour or text size saved in the project. Under fill, stroke and text
+size in the inspector, the **Style** button lists them: choose one to apply it, or type a name and
+choose **New style from this** to save the layer's current value. With a linked layer selected you can
+**Rename** the style, change it with **Save value**, **Detach** the layer, or **Delete style**. Changing
+a style changes every layer that uses it, on every page. Changing a layer's colour or size yourself
+detaches it. Deleting a style leaves its layers as they look. Copies stay linked. Undo takes back a
+style change from the page you made it on. Agents find styles with `get_design_tokens`.
+
 ## Export
 
 Export works in a read-only project and includes text you are still typing. If you type a file name

@@ -15,6 +15,7 @@ pub mod repo_doc;
 pub mod repo_path;
 pub mod scene;
 pub mod seams;
+pub mod style;
 pub mod text;
 pub mod time;
 pub mod undo;

@@ -121,6 +121,7 @@ fn seed_canvas(
                 title: "Flows".into(),
             },
         ],
+        styles: Default::default(),
     };
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {
