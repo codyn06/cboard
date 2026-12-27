@@ -1,7 +1,9 @@
+use crate::presence::TAG_EPHEMERAL;
 use crate::{
     model::{ConnState, ProjectEntry},
     scene::{SceneOpsReply, SceneResponse},
 };
+use cboard_core::presence::Ephemeral;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
 use reqwest::Method;
@@ -35,6 +37,8 @@ pub enum WsEvent {
     Conn(ConnState),
     SceneChanged,
     GraphChanged,
+    /// Someone else's cursor, selection or view.
+    Presence(Ephemeral),
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,6 +182,8 @@ pub struct ApiClient {
     auth: Arc<Mutex<AuthState>>,
     auth_lock: Arc<AsyncMutex<()>>,
     ws_cancel: Mutex<Option<watch::Sender<bool>>>,
+    /// Presence frames on their way out of the open scene socket.
+    ws_out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
 }
 
 impl ApiClient {
@@ -219,6 +225,7 @@ impl ApiClient {
             auth: Arc::new(Mutex::new(AuthState::default())),
             auth_lock: Arc::new(AsyncMutex::new(())),
             ws_cancel: Mutex::new(None),
+            ws_out: Mutex::new(None),
         })
     }
 
@@ -756,6 +763,11 @@ impl ApiClient {
         if let Ok(mut guard) = self.ws_cancel.lock() {
             *guard = Some(cancel_tx);
         }
+        // Presence is worthless late, so little is held and the rest is dropped.
+        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(16);
+        if let Ok(mut guard) = self.ws_out.lock() {
+            *guard = Some(out_tx);
+        }
 
         let base_url = self.base_url.clone();
         let project_id = project_id.to_owned();
@@ -821,10 +833,16 @@ impl ApiClient {
                     res = connect_async(req) => res,
                 };
                 if let Ok((mut stream, _)) = connect_res {
+                    while out_rx.try_recv().is_ok() {}
                     loop {
                         tokio::select! {
                             _ = cancel_rx.changed() => {
                                 return;
+                            }
+                            Some(frame) = out_rx.recv() => {
+                                if stream.send(Message::Binary(frame.into())).await.is_err() {
+                                    break;
+                                }
                             }
                             msg = stream.next() => {
                                 match msg {
@@ -852,6 +870,13 @@ impl ApiClient {
                                                     let _ = tx.send(WsEvent::SceneChanged);
                                                 }
                                                 _ => {}
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Binary(frame))) => {
+                                        if let Some((&TAG_EPHEMERAL, payload)) = frame.split_first() {
+                                            if let Ok(msg) = Ephemeral::decode(payload) {
+                                                let _ = tx.send(WsEvent::Presence(msg));
                                             }
                                         }
                                     }
@@ -895,6 +920,15 @@ impl ApiClient {
         });
 
         rx
+    }
+
+    /// Sends a binary frame on the open scene socket, if it has room.
+    pub fn send_scene_frame(&self, frame: Vec<u8>) {
+        if let Ok(guard) = self.ws_out.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.try_send(frame);
+            }
+        }
     }
 
     pub fn stop_scene_ws(&self) {

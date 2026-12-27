@@ -1,6 +1,6 @@
 //! Ephemeral / asset-notify framing, blob size limits and quota tests for `cboard-relay`.
 
-use cboard_core::presence::AssetNotify;
+use cboard_core::presence::{AssetNotify, Ephemeral, ViewState};
 use cboard_relay::{
     build_router, build_router_with_quota, serve, RelayConfig, MAX_BLOB_BYTES, MAX_EPHEMERAL_BYTES,
     MAX_WS_FRAME_BYTES, ROOM_BLOB_QUOTA_BYTES, TAG_ASSET_NOTIFY, TAG_EPHEMERAL, TAG_UPDATE, TAG_VV,
@@ -290,5 +290,32 @@ async fn room_quota_overflow_is_rejected_with_413() {
     // Still fits.
     assert_eq!(put_blob(&base, &room, &token, vec![3u8; 400]).await, 200);
     assert_eq!(put_blob(&base, &room, &token, vec![4u8; 1]).await, 413);
+    let _ = stop.send(());
+}
+
+/// The relay never reads ephemeral payloads, so a kind added later passes through it unchanged.
+#[tokio::test]
+async fn a_view_frame_is_forwarded_byte_for_byte() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (base, stop) = start(tmp.path().join("relay.db"), None).await;
+    let (room, token) = new_room(&base).await;
+    let mut a = connect(&base, &room, &token).await;
+    let mut b = connect(&base, &room, &token).await;
+    assert_alive_and_idle(&mut a).await;
+    assert_alive_and_idle(&mut b).await;
+
+    let view = Ephemeral::View(ViewState {
+        peer: 5,
+        page_id: "page-1".into(),
+        x: 1.0,
+        y: 2.0,
+        zoom: 0.5,
+        following: 0,
+    })
+    .encode()
+    .unwrap();
+    a.send(frame(TAG_EPHEMERAL, &view)).await.unwrap();
+    let got = recv(&mut b, 30_000).await.expect("view must be relayed");
+    assert_eq!(got, [&[TAG_EPHEMERAL][..], &view].concat());
     let _ = stop.send(());
 }
