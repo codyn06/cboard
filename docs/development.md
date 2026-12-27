@@ -88,4 +88,5 @@ to the printed address, then follow [the user guide](guides/using-cboard.md).
 | `crates/cboard-cli` | The `cboard` binary |
 | `crates/cboard-canvas`, `crates/cboard-graph-layout` | Geometry, ink and graph layout, without UI code |
 | `crates/cboard-notes` | Notebook, page and block rules, and the scene rows the app reads |
+| `crates/cboard-release` | The latest published release, for the app's update check and `cboard brief` |
 | `crates/cboard-desktop-gpui` | The desktop app |

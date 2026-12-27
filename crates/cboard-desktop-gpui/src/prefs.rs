@@ -122,10 +122,21 @@ pub struct AppPrefs {
     pub annotate_ink_presets: InkPresets,
     #[serde(default)]
     pub graph_display: GraphDisplay,
+    /// Ask at start and once a day whether a newer release exists.
+    #[serde(
+        default = "default_true",
+        deserialize_with = "deserialize_on_unless_false"
+    )]
+    pub check_for_updates: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+
+/// A damaged switch is on, and costs nothing else in the file.
+fn deserialize_on_unless_false<'de, D: serde::Deserializer<'de>>(de: D) -> Result<bool, D::Error> {
+    Ok(Value::deserialize(de)?.as_bool().unwrap_or(true))
 }
 
 fn default_left_width() -> f32 {
@@ -173,6 +184,7 @@ impl Default for AppPrefs {
             ink_presets: InkPresets::default(),
             annotate_ink_presets: InkPresets::default(),
             graph_display: GraphDisplay::default(),
+            check_for_updates: true,
         }
     }
 }
@@ -303,6 +315,7 @@ mod tests {
             ink_presets: InkPresets::default(),
             annotate_ink_presets: InkPresets::default(),
             graph_display: GraphDisplay::default(),
+            check_for_updates: true,
         };
         save_prefs(&path, &prefs).unwrap();
         let loaded = load_prefs(&path);
@@ -685,6 +698,29 @@ mod tests {
                 ..AppPrefs::default()
             };
             assert_eq!(prefs.sanitized().graph_display, def, "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_update_check_switch_round_trips_and_a_bad_value_falls_back_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(GPUI_PREFS_FILE);
+        let off = AppPrefs {
+            check_for_updates: false,
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &off).unwrap();
+        assert_eq!(load_prefs(&path), off);
+        for text in [
+            "",
+            r#""check_for_updates": null"#,
+            r#""check_for_updates": "no""#,
+            r#""check_for_updates": 0"#,
+            r#""check_for_updates": {}"#,
+        ] {
+            let p = load_with(text);
+            others_kept(&p, text);
+            assert!(p.check_for_updates, "{text}");
         }
     }
 }

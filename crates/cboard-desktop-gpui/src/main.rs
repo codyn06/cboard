@@ -11,6 +11,7 @@ use cboard_desktop_gpui::{
     startup_error,
     tray::Tray,
 };
+use cboard_release::RELEASE_URL;
 use gpui_kit::QuitMode;
 use std::{
     path::PathBuf,
@@ -166,6 +167,7 @@ fn main() {
         initial_theme_override: cli.theme,
         bench_zoom_steps: cli.bench_zoom_steps,
         bench_out: cli.bench_out,
+        update_url: (!bench).then(|| RELEASE_URL.to_owned()),
     };
 
     let stop = Arc::clone(&running);
