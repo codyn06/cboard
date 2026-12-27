@@ -302,13 +302,12 @@ jobs:
           pattern: desktop-*
           merge-multiple: true
 
-      - name: Install cargo-packager
+      # The release key was made by this tool with an empty password. cargo-packager 0.11.8 uses a
+      # newer minisign, which cannot open such a key ("Wrong password for that key").
+      - name: Install the signing tool
         if: steps.plan.outputs.sign == 'true'
         shell: bash
-        run: |
-          if [ "$(cargo packager --version 2>/dev/null)" != "cargo-packager 0.11.8" ]; then
-            cargo install cargo-packager --locked --force --version 0.11.8
-          fi
+        run: npm install --prefix "$RUNNER_TEMP/signer" --ignore-scripts --no-audit --no-fund @tauri-apps/cli@2.9.0
 
       - name: Write update.json
         if: steps.plan.outputs.sign == 'true'
@@ -321,12 +320,10 @@ jobs:
         if: steps.plan.outputs.sign == 'true' && github.ref_type == 'tag'
         shell: bash
         env:
-          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          # cargo-packager reads the key and the password from these variables. Versions after 0.11.8
-          # also want --app-version.
-          cargo packager signer sign dist/update.json
+          # The tool reads the key and the password from these variables. The password is empty.
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: '"$RUNNER_TEMP/signer/node_modules/.bin/tauri" signer sign dist/update.json'
 
       # The check reads the files as the app does, with the key built into it, so a wrong secret
       # fails here instead of in every installed app. It runs without the signing key.
@@ -344,10 +341,11 @@ jobs:
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
           key="$RUNNER_TEMP/throwaway.key"
-          cargo packager signer generate --ci --password dry-run --path "$key"
+          tauri="$RUNNER_TEMP/signer/node_modules/.bin/tauri"
+          # Like the release key, it has an empty password.
+          "$tauri" signer generate --ci --password "" --write-keys "$key"
           # The same command as for a release, with the key as text too.
-          CARGO_PACKAGER_SIGN_PRIVATE_KEY="$(cat "$key")" CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD=dry-run \
-            cargo packager signer sign dist/update.json
+          TAURI_PRIVATE_KEY="$(cat "$key")" TAURI_PRIVATE_KEY_PASSWORD="" "$tauri" signer sign dist/update.json
           cargo run --release -p cboard-release --bin cboard-update-manifest -- check dist "$VERSION" "$(cat "$key.pub")"
 
       - name: Upload the update files

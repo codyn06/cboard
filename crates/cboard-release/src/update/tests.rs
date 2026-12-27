@@ -25,7 +25,7 @@ impl Signer {
         STANDARD.encode(self.0.pk.clone().to_box().unwrap().into_string())
     }
 
-    /// As `cargo packager signer sign` writes a `.sig` file.
+    /// As `tauri signer sign` writes a `.sig` file.
     fn sign(&self, bytes: &[u8]) -> String {
         let signature = minisign::sign(None, &self.0.sk, Cursor::new(bytes), None, None).unwrap();
         STANDARD.encode(signature.into_string())

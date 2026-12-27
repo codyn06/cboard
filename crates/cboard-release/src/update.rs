@@ -1,7 +1,7 @@
 //! The signed update file of a release, and downloading what it names.
 //!
 //! A release carries `update.json` and `update.json.sig`: one signature over the version and over
-//! the size and SHA-256 of each platform's file. The signature is what `cargo packager signer sign`
+//! the size and SHA-256 of each platform's file. The signature is what `tauri signer sign`
 //! writes, checked against a key built into the app.
 //!
 //! INV: nothing from a release is used before the signature over the exact bytes of `update.json`

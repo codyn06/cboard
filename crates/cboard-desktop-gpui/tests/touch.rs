@@ -312,9 +312,10 @@ fn controls_are_44_px_after_a_touch_and_as_before_after_the_mouse(cx: &mut TestA
     for width in [1400.0, 800.0] {
         cx.simulate_window_resize(ui.window.into(), size(px(width), px(820.0)));
         cx.run_until_parked();
-        for (surface, own) in [
+        for (surface, tap_at, own) in [
             (
                 Surface::Canvas,
+                0.0,
                 &[
                     "tool-select",
                     "tool-rect",
@@ -325,6 +326,7 @@ fn controls_are_44_px_after_a_touch_and_as_before_after_the_mouse(cx: &mut TestA
             ),
             (
                 Surface::Notebooks,
+                100.0,
                 &["nb-tool-pen", "nb-tool-eraser", "nb-strip-toggle"][..],
             ),
         ] {
@@ -352,8 +354,9 @@ fn controls_are_44_px_after_a_touch_and_as_before_after_the_mouse(cx: &mut TestA
             let with_mouse = sizes(cx);
             assert!(with_mouse.iter().any(|s| s.1 < 44.0), "{with_mouse:?}");
 
-            // A touch on the top edge, where nothing is.
-            tap(cx, &ui, point(px(width / 2.0), px(2.0)));
+            // A touch on the top edge, where nothing is. Two quick ones in the same place are a
+            // double click on the title bar, which maximizes the window on Linux.
+            tap(cx, &ui, point(px(width / 2.0 + tap_at), px(2.0)));
             for (id, (w, h)) in ids.iter().zip(sizes(cx)) {
                 assert!(w >= 44.0 && h >= 44.0, "{width} {id}: {w} x {h}");
                 let b = bounds(cx, &ui, id);
