@@ -10,3 +10,8 @@ cboard-canvas.workspace = true
 cboard-core.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+zip = { version = "9", default-features = false }
+
+[dev-dependencies]
+markdown = "1"
+roxmltree = "0.21"

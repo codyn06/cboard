@@ -101,6 +101,20 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
+## Export a document
+
+In **Documents**, open a document and choose **Export** beside its title, or run **Export Document as
+Word** or **Export Document as Markdown** from the command palette (Ctrl+K). The save dialog suggests
+the title as the file name. Export works in a read-only project.
+
+- **Word (`.docx`)** keeps headings, paragraphs, quotes, lists, code, dividers, text styles and
+  colours, fonts, sizes, alignment, indents and links. Open it in Word, LibreOffice or Google Docs.
+- **Markdown (`.md`)** keeps headings, quotes, lists, task boxes, code, dividers, bold, italic,
+  strikethrough and links. Markdown has no underline, colour, highlight, font, size, alignment or
+  indent outside lists, so that text is written plain.
+
+Ink drawn on a document is not exported.
+
 ## Share a project
 
 Sharing connects computers through a relay. Anyone can run one: see

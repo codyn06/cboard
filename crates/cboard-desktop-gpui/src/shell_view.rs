@@ -475,6 +475,8 @@ pub struct CboardApp {
     docs_mine: bool,
     /// A notebook (false) or document (true) to create once its view exists.
     pending_create: Option<bool>,
+    /// A document export chosen in the palette, for the Documents view once it exists.
+    pending_export: Option<cboard_notes::export::ExportFormat>,
     user_doc_selection: NotebookSelection,
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
@@ -821,6 +823,7 @@ impl CboardApp {
             // Documents opens on the user's own documents; the Workspace tab is one click away.
             docs_mine: true,
             pending_create: None,
+            pending_export: None,
             user_doc_selection: NotebookSelection::default(),
             notebook_selection: NotebookSelection::default(),
             notebooks_seed: None,
@@ -2053,6 +2056,7 @@ impl CboardApp {
         self.edit_refused = false;
         self.flush_pending_canvas_edits(cx);
         self.pending_create = None;
+        self.pending_export = None;
         self.graph = None;
         self.saved_graph_state = None;
         self.docs = None;
@@ -4656,6 +4660,11 @@ impl CboardApp {
             CommandKind::Share => self.open_share(cx),
             CommandKind::NewNotebook => self.create_notes(false, window_opt.as_deref_mut(), cx),
             CommandKind::NewDocument => self.create_notes(true, window_opt.as_deref_mut(), cx),
+            CommandKind::ExportDocument(format) => {
+                self.docs_mine = true;
+                self.pending_export = Some(format);
+                self.switch_surface(Surface::Documents, window_opt.as_deref_mut(), cx);
+            }
             CommandKind::ToggleTheme => {
                 let next = match self.theme_mode {
                     AppThemeMode::AshDark => ThemePreference::Light,
@@ -5232,6 +5241,12 @@ impl Render for CboardApp {
             if let Some(view) = target {
                 self.pending_create = None;
                 view.update(cx, |n, cx| n.create_notebook(cx));
+            }
+        }
+        if let Some(format) = self.pending_export {
+            if let Some(view) = self.user_docs.clone() {
+                self.pending_export = None;
+                view.update(cx, |n, cx| n.request_export(format, cx));
             }
         }
         let body: AnyElement = match self.surface {
