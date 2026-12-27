@@ -1296,6 +1296,11 @@ impl Titles {
         self.ends.push(self.trigrams.len());
     }
 
+    fn get(&self, head: usize) -> &[Trigram] {
+        let start = head.checked_sub(1).map_or(0, |h| self.ends[h]);
+        &self.trigrams[start..self.ends[head]]
+    }
+
     fn iter(&self) -> impl Iterator<Item = &[Trigram]> {
         let mut start = 0;
         self.ends.iter().map(move |end| {
@@ -1310,7 +1315,8 @@ impl Titles {
     /// one among any one more than that. The rarest ones give the fewest candidates.
     fn rarest(&self, probe: &Names) -> Vec<Trigram> {
         let mut rarest = probe.trigrams.clone();
-        rarest.sort_unstable_by_key(|t| self.count[usize::from(*t)]);
+        // Ties by trigram: `near_duplicates_counted` needs one order for every title.
+        rarest.sort_unstable_by_key(|t| (self.count[usize::from(*t)], *t));
         rarest.truncate(rarest.len() - (88 * rarest.len()).div_ceil(100) + 1);
         rarest
     }
@@ -1412,6 +1418,69 @@ fn duplicate_probes_counted(
         }
     }
     Ok((duplicated, compared))
+}
+
+/// The nodes `(type, title, aliases)` that the Reviewer's rule calls a probable duplicate of an
+/// earlier one, each once as `(earlier, later)` with one match that `allowed` accepts (not always the
+/// oldest), and the number of title comparisons made. One match per node: many copies of a title
+/// would otherwise make quadratically many pairs.
+pub(crate) fn near_duplicates_counted(
+    nodes: &[(&str, &str, &[String])],
+    allowed: impl Fn(usize, usize) -> bool,
+) -> (Vec<(usize, usize)>, usize) {
+    let mut found = Vec::new();
+    let mut compared = 0usize;
+    let mut by_type: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, (ty, ..)) in nodes.iter().enumerate() {
+        by_type.entry(ty).or_default().push(i);
+    }
+    for (ty, members) in by_type {
+        let mut titles = Titles::new();
+        for &i in &members {
+            titles.push(&norm_title(nodes[i].1));
+        }
+        // Positions in `members` of the earlier nodes, by name and by rare title trigram. Two similar
+        // titles share one of each other's rarest trigrams, as all are ranked in one order.
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_trigram: Vec<Vec<usize>> = vec![Vec::new(); TRIGRAMS];
+        // Per earlier node: the last node compared with it.
+        let mut checked = vec![None; members.len()];
+        for (at, &i) in members.iter().enumerate() {
+            let probe = Names::new(ty, nodes[i].1, nodes[i].2);
+            let rarest = titles.rarest(&probe);
+            let named = probe
+                .names
+                .iter()
+                .flat_map(|n| by_name.get(n).into_iter().flatten())
+                .copied()
+                .find(|&e| allowed(members[e], i));
+            let first = named.or_else(|| {
+                rarest
+                    .iter()
+                    .flat_map(|t| &by_trigram[usize::from(*t)])
+                    .copied()
+                    .find(|&e| {
+                        if checked[e] == Some(at) {
+                            return false;
+                        }
+                        checked[e] = Some(at);
+                        compared += 1;
+                        probe.similar(titles.get(e)) && allowed(members[e], i)
+                    })
+            });
+            if let Some(e) = first {
+                found.push((members[e], i));
+            }
+            for t in rarest {
+                by_trigram[usize::from(t)].push(at);
+            }
+            for name in probe.names {
+                by_name.entry(name).or_default().push(at);
+            }
+        }
+    }
+    found.sort_unstable_by_key(|&(a, b)| (b, a));
+    (found, compared)
 }
 
 /// The former probe: one SQL scan of every same-type head per probe, through the registered
