@@ -898,20 +898,19 @@ pub fn legacy_journal_key(id: &str) -> String {
     format!("journal:{id}")
 }
 
-/// Legacy ids already present in the scene (alive nodes only), with their node ids.
-pub fn legacy_ids(doc: &LoroDoc) -> HashMap<String, TreeID> {
+/// The legacy ids the scene has had so far. `None` stands for a node that was deleted: its older row
+/// is still there, and must not bring it back.
+fn legacy_ids(doc: &LoroDoc) -> HashMap<String, Option<TreeID>> {
     let tree = doc.get_tree(SCENE_TREE);
     let mut out = HashMap::new();
     for id in tree.nodes() {
-        if !alive(&tree, id) {
-            continue;
-        }
-        if let Some(l) = tree
-            .get_meta(id)
-            .ok()
-            .and_then(|m| meta_str(&m, "legacy_id"))
-        {
-            out.entry(l).or_insert(id);
+        let alive = alive(&tree, id);
+        let meta = doc.get_map(id.associated_meta_container());
+        if let Some(l) = meta_str(&meta, "legacy_id") {
+            let known = out.entry(l).or_insert(None);
+            if alive && known.is_none() {
+                *known = Some(id);
+            }
         }
     }
     out
@@ -946,7 +945,8 @@ pub fn add_legacy(
     for b in boards {
         let key = legacy_board_key(&b.id);
         let canvas = match known.get(&key) {
-            Some(id) => *id,
+            Some(Some(id)) => *id,
+            Some(None) => continue,
             None => {
                 let mut meta = Map::new();
                 meta.insert("legacy_id".into(), json!(key));
@@ -955,7 +955,7 @@ pub fn add_legacy(
                 meta.insert("archived".into(), json!(b.archived));
                 meta.insert("created_at".into(), json!(b.created_at));
                 let id = create_node(&tree, SceneNodeKind::SpatialCanvas, None, None, &meta, None)?;
-                known.insert(key, id);
+                known.insert(key, Some(id));
                 added += 1;
                 id
             }
@@ -997,7 +997,7 @@ pub fn add_legacy(
                 .filter(|_| kind == SceneNodeKind::TextNode)
                 .and_then(|v| v.get("text").and_then(Value::as_str));
             let id = create_node(&tree, kind, Some(canvas), None, &meta, text)?;
-            known.insert(key, id);
+            known.insert(key, Some(id));
             added += 1;
         }
     }
@@ -1060,7 +1060,7 @@ pub fn add_legacy(
             &meta,
             Some(&e.body_md),
         )?;
-        known.insert(key, id);
+        known.insert(key, Some(id));
         added += 1;
     }
     if added > 0 {

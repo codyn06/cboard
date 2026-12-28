@@ -1272,3 +1272,23 @@ async fn a_refused_change_with_missing_history_does_not_spoil_a_good_one() {
     assert_eq!(scene_rows(&store).await.len(), 2);
     assert_projection_is_exact(&db, &store).await;
 }
+
+#[tokio::test]
+async fn a_deleted_import_does_not_come_back() {
+    let db = legacy_db();
+    migrate_all(&db).unwrap();
+    let store = SceneStore::new(db.clone());
+    let old = |rows: Vec<cboard_sync::scene::SceneRow>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|r| r.legacy_id.is_some())
+            .map(|r| r.node_id)
+            .collect()
+    };
+    let before = old(scene_rows(&store).await);
+    let delete: Vec<SceneOp> = ops(&format!(r#"[{{"op":"delete","node":"{}"}}]"#, before[0]));
+    store.write_ops(P, &delete, Origin::Local).await.unwrap();
+    let left = old(scene_rows(&store).await).len();
+    assert!(left < before.len());
+    store.catch_up_legacy(P).await.unwrap();
+    assert_eq!(old(scene_rows(&store).await).len(), left);
+}
