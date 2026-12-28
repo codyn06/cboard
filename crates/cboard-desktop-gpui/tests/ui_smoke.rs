@@ -7,7 +7,7 @@ use cboard_desktop_gpui::{
     runtime::CopyStatus,
     scene::{CanvasTool, DesignPage, SceneNode, SceneResponse},
     settings_view::copies_line,
-    shell_view::{register_keybindings, CboardApp, LaunchConfig},
+    shell_view::{register_keybindings, CboardApp, Destination, LaunchConfig},
     theme::AppThemeMode,
 };
 use gpui_kit::{
@@ -9980,4 +9980,106 @@ fn the_database_copies_line_says_when_or_why_not() {
         copies_line(at, Some("not enough free space")),
         "The last copy failed: not enough free space"
     );
+}
+
+/// Opens `place` the way a link or a result in another tab does, and lets the views settle.
+fn open_destination(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    to: Destination,
+) {
+    step(cx, window, |_, cx| {
+        app.update(cx, |app, cx| app.open_destination(to, cx))
+    });
+    for _ in 0..4 {
+        step(cx, window, |window, cx| window.render_frame(cx));
+    }
+}
+
+fn note(document: bool, id: &str, page: Option<&str>, block: Option<&str>) -> Destination {
+    Destination::Notes {
+        document,
+        id: id.into(),
+        page: page.map(str::to_owned),
+        block: block.map(str::to_owned),
+    }
+}
+
+#[gpui_kit::test]
+fn a_place_in_a_notebook_opens_its_page_and_text_box(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    open_destination(cx, window, &app, note(false, "2@1", Some("6@1"), None));
+    step(cx, window, |_, cx| {
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        let open = (Some("2@1".into()), Some("6@1".into()));
+        assert_eq!(notebook_state(&app, cx), open);
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert!(view.scroll_top() > 500.0, "{}", view.scroll_top());
+    });
+    // The tab is open now: a text box names its page by itself.
+    open_destination(cx, window, &app, note(false, "2@1", None, Some("7@1")));
+    step(cx, window, |_, cx| {
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert!(view.scroll_top() < 100.0, "{}", view.scroll_top());
+    });
+    // One that is gone says so and leaves the tab usable.
+    open_destination(cx, window, &app, note(false, "99@1", None, None));
+    step(cx, window, |window, cx| {
+        assert!(window.try_find("nb-notice").is_some());
+        assert_eq!(notebook_state(&app, cx).0.as_deref(), Some("1@1"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_place_in_a_document_scrolls_to_its_text(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app_with_config(cx, LaunchConfig::default());
+    seed_canvas(cx, window, &app, &project_id);
+    let mut scene = documents_scene();
+    for i in 0..80 {
+        scene.nodes.push(
+            serde_json::from_value(json!({"id": format!("{}@2", i), "kind": "RichBlock",
+                "parent": "5@1", "position": i + 2, "text": format!("Line {i}"),
+                "meta": {"block": "paragraph"}}))
+            .unwrap(),
+        );
+    }
+    step(cx, window, |_, cx| {
+        app.update(cx, |app, cx| app.seed_notebooks_for_test(scene, cx))
+    });
+    open_destination(
+        cx,
+        window,
+        &app,
+        note(true, "3@1", Some("5@1"), Some("70@2")),
+    );
+    step(cx, window, |window, cx| {
+        assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+        assert!(app.read(cx).docs_mine());
+        let top = f32::from(window.find("doc-block-70@2").bounds().top());
+        assert!((0.0..600.0).contains(&top), "{top}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_place_on_the_canvas_selects_its_layer(cx: &mut TestAppContext) {
+    let (window, app) = mount_canvas(cx);
+    step(cx, window, |window, cx| window.click("nav-tab-Graph", cx));
+    let place = |page: &str, layer: &str| Destination::Canvas {
+        page: page.into(),
+        layer: Some(layer.into()),
+    };
+    open_destination(cx, window, &app, place("page-1", "rect-card"));
+    step(cx, window, |_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.current_surface(), Surface::Canvas);
+        assert_eq!(app.selected_layer_id(), Some("rect-card"));
+    });
+    open_destination(cx, window, &app, place("gone", "x"));
+    step(cx, window, |_, cx| {
+        assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
+        let toasts = app.read(cx).toasts();
+        assert_eq!(toasts[0].message, "That page is no longer here.");
+    });
 }

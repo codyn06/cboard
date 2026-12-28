@@ -134,6 +134,8 @@ actions!(
 mod canvas_features;
 mod components;
 mod layout_glue;
+mod open;
+pub use open::Destination;
 mod present;
 pub use present::Presented;
 mod styles;
@@ -570,6 +572,8 @@ pub struct CboardApp {
     pending_ws_refetch: bool,
     /// A main component to select once the page it is on has loaded.
     pending_main: Option<String>,
+    /// The note to open once its view exists (the next render).
+    pending_note: Option<Destination>,
     next_client_seq: u64,
     canvas_clipboard: Option<CanvasClipboard>,
     conn: ConnState,
@@ -990,6 +994,7 @@ impl CboardApp {
             next_write_id: 0,
             pending_ws_refetch: false,
             pending_main: None,
+            pending_note: None,
             next_client_seq: 0,
             canvas_clipboard: None,
             conn: if connect_live {
@@ -1305,6 +1310,8 @@ impl CboardApp {
                         LeaveTo::Home => app.switch_surface_now(Surface::Home, None, cx),
                         LeaveTo::Page(id) => app.switch_page_now(id, cx),
                     }
+                } else {
+                    app.pending_main = None;
                 }
             });
         })
@@ -2245,6 +2252,8 @@ impl CboardApp {
         self.flush_pending_canvas_edits(cx);
         self.pending_create = None;
         self.pending_export = None;
+        self.pending_main = None;
+        self.pending_note = None;
         self.graph = None;
         self.saved_graph_state = None;
         self.docs = None;
@@ -5474,18 +5483,7 @@ impl Render for CboardApp {
                     .detach();
                     // A cite chip: a repo doc opens in Workspace docs, a graph node in the graph.
                     cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
-                        match crate::doc_text::parse_target(&ev.0) {
-                            crate::doc_text::CiteTarget::Workspace(path) => {
-                                this.open_doc_path = Some(path);
-                                this.docs_mine = false;
-                                this.switch_surface(Surface::Documents, None, cx);
-                            }
-                            crate::doc_text::CiteTarget::Graph(id) => {
-                                this.jump = Some(id);
-                                this.switch_surface(Surface::Graph, None, cx);
-                            }
-                            crate::doc_text::CiteTarget::Document(_) => {}
-                        }
+                        this.open_cite(&ev.0, cx)
                     })
                     .detach();
                     self.user_docs = Some(view);
@@ -5526,18 +5524,7 @@ impl Render for CboardApp {
                 })
                 .detach();
                 cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
-                    match crate::doc_text::parse_target(&ev.0) {
-                        crate::doc_text::CiteTarget::Workspace(path) => {
-                            this.open_doc_path = Some(path);
-                            this.docs_mine = false;
-                            this.switch_surface(Surface::Documents, None, cx);
-                        }
-                        crate::doc_text::CiteTarget::Graph(id) => {
-                            this.jump = Some(id);
-                            this.switch_surface(Surface::Graph, None, cx);
-                        }
-                        crate::doc_text::CiteTarget::Document(_) => {}
-                    }
+                    this.open_cite(&ev.0, cx)
                 })
                 .detach();
                 self.notebooks = Some(view);
@@ -5583,10 +5570,7 @@ impl Render for CboardApp {
                         })
                         .detach();
                         cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
-                            this.open_doc_path = Some(ev.0.clone());
-                            // A repo file is a workspace doc, not one of the user's documents.
-                            this.docs_mine = false;
-                            this.switch_surface(Surface::Documents, None, cx);
+                            this.open_destination(Destination::Workspace(ev.0.clone()), cx);
                         })
                         .detach();
                         cx.subscribe(&view, |this, _, ev: &OpenBoardElement, cx| {
@@ -5613,8 +5597,7 @@ impl Render for CboardApp {
                     if self.docs.is_none() {
                         let docs = cx.new(|cx| DocsView::new(api, project, cx));
                         cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
-                            this.jump = Some(ev.0.clone());
-                            this.switch_surface(Surface::Graph, None, cx);
+                            this.open_destination(Destination::Node(ev.0.clone()), cx);
                         })
                         .detach();
                         cx.subscribe(&docs, |this, _, ev: &StartDocsSidebarResize, cx| {
@@ -5647,6 +5630,7 @@ impl Render for CboardApp {
                 view.update(cx, |n, cx| n.create_notebook(cx));
             }
         }
+        self.open_pending_note(cx);
         self.run_pending_export(cx);
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
