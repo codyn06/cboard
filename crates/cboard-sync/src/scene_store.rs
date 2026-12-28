@@ -84,6 +84,15 @@ fn random_peer() -> u64 {
     (u64::from_le_bytes(b) & 0x7fff_ffff_ffff_ffff).max(2)
 }
 
+/// Runs work that takes long without holding up the other tasks of this async thread. The work is not
+/// a task of its own: dropping a request then leaves no write stored that nobody was told about.
+fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    match tokio::runtime::Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(tokio::runtime::RuntimeFlavor::MultiThread) => tokio::task::block_in_place(work),
+        _ => work(),
+    }
+}
+
 struct Loaded {
     doc: LoroDoc,
     peer: u64,
@@ -341,8 +350,7 @@ impl SceneStore {
     ) -> Result<T, SceneError> {
         let slot = self.slot(project);
         let mut guard = slot.lock().await;
-        let loaded = self.ensure_loaded(&mut guard, project)?;
-        Ok(f(&loaded.doc))
+        blocking(|| Ok(f(&self.ensure_loaded(&mut guard, project)?.doc)))
     }
 
     /// Applies agent or local operations atomically.
@@ -429,7 +437,17 @@ impl SceneStore {
     ) -> Result<WriteOutcome, SceneError> {
         let slot = self.slot(project);
         let mut guard = slot.lock().await;
-        let loaded = self.ensure_loaded(&mut guard, project)?;
+        blocking(|| self.mutate_loaded(&mut guard, project, origin, change))
+    }
+
+    fn mutate_loaded(
+        &self,
+        guard: &mut tokio::sync::MutexGuard<'_, Option<Loaded>>,
+        project: &str,
+        origin: Origin,
+        change: impl FnOnce(&LoroDoc) -> Result<(Vec<Created>, Option<Projected>), SceneError>,
+    ) -> Result<WriteOutcome, SceneError> {
+        let loaded = self.ensure_loaded(guard, project)?;
         let fork = loaded.doc.fork();
         fork.set_peer_id(loaded.peer)
             .map_err(|e| storage(format!("{e:?}")))?;

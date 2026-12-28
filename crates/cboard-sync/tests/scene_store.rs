@@ -1179,3 +1179,38 @@ async fn a_failed_write_leaves_the_differential_projection_untouched() {
     assert_eq!(rowids(&db), ids);
     assert!(fts_matches(&db, "Lost").is_empty());
 }
+
+/// A write waiting for the database, or computing, must leave the async threads to other tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_slow_write_does_not_hold_up_other_tasks() {
+    let db = base_db();
+    let store = Arc::new(SceneStore::new(db.clone()));
+    let (locked_tx, locked) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn({
+        let db = db.clone();
+        move || {
+            let _writer = db.writer();
+            locked_tx.send(()).unwrap();
+            let _ = held.recv();
+        }
+    });
+    locked.recv().unwrap();
+    let write = tokio::spawn({
+        let store = store.clone();
+        async move {
+            let one = ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#);
+            store.write_ops(P, &one, Origin::Local).await
+        }
+    });
+    // Queued behind the write on the only worker thread. That thread also runs Tokio's timers, so the
+    // test waits without them.
+    let (ran_tx, ran) = std::sync::mpsc::channel();
+    tokio::spawn(async move { ran_tx.send(()) });
+    let ran = ran.recv_timeout(std::time::Duration::from_secs(5));
+    assert!(!write.is_finished(), "the write waits for the database");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    write.await.unwrap().unwrap();
+    assert!(ran.is_ok(), "another task ran while the write waited");
+}
