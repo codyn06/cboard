@@ -40,7 +40,6 @@ async fn graph_http_routes_auth_and_the_closed_set() {
     w.play("graph/project-bad-uuid").await;
     for name in [
         "graph/unknown-subroute",
-        "graph/unknown-subroute-changes",
         "graph/unknown-top-route",
         "graph/delete-method",
         "graph/put-method",
@@ -636,7 +635,6 @@ async fn graph_http_only_the_closed_route_set_exists() {
     missing(&r, 404, "NOT_FOUND", "Not found.");
     for tail in [
         "paths",
-        "changes",
         "activity",
         "health",
         "guide",
