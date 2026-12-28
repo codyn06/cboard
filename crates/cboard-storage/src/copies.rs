@@ -82,13 +82,13 @@ pub fn copy(db_path: &Path, kind: Kind, env: &Env<'_>) -> Result<PathBuf, DbErro
     copy_locked(db_path, kind, env)
 }
 
-/// Makes a daily copy when the newest one is a day old.
+/// Makes a daily copy when the newest copy of any kind is a day old.
 pub fn daily_if_due(db_path: &Path, env: &Env<'_>) -> Result<Option<PathBuf>, DbError> {
     let _lock = lock(db_path)?;
     // A copy from ahead of the clock does not count, or a clock set back would stop the copies.
     let fresh = list(&dir_for(db_path)).iter().any(|c| {
         let age = env.now.unix_ms() - c.at.unix_ms();
-        c.kind == Kind::Daily && age > -HOUR_MS && age < DAY_MS
+        age > -HOUR_MS && age < DAY_MS
     });
     if fresh {
         return Ok(None);
@@ -174,7 +174,9 @@ fn write_copy(db_path: &Path, partial: &Path) -> Result<(), DbError> {
     target.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
     let check: String = target.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
     if check != "ok" {
-        return Err(failed(format!("the copy did not pass its check: {check}")));
+        return Err(failed(format!(
+            "the copy did not pass its check, so the database may be damaged: {check}"
+        )));
     }
     target.close().map_err(|(_, e)| e)?;
     Ok(())

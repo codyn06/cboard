@@ -85,7 +85,7 @@ fn copy_first(
         Err(_) if highest.is_none() => Ok(None),
         Err(e) => Err(DbError::Setup(format!(
             "cboard could not copy the database before updating it: {e}. Nothing was changed. \
-             Free some disk space or check the folder {}, then start cboard again.",
+             Solve this, then start cboard again. The copies are in {}.",
             copies::dir_for(path).display()
         ))),
     }
