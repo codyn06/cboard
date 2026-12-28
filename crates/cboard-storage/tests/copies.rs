@@ -265,9 +265,10 @@ fn a_daily_copy_is_made_once_a_day() {
     assert!(due(NOON));
     assert!(!due(NOON + 23 * HOUR));
     assert!(due(NOON + 24 * HOUR));
-    // A migration copy does not count.
+    // A migration copy is that day's copy: under the size limit a daily one could push it out.
     copies::copy(&path, Kind::Migration(6), &env(NOON + 3 * DAY)).unwrap();
-    assert!(due(NOON + 3 * DAY + HOUR));
+    assert!(!due(NOON + 3 * DAY + HOUR));
+    assert!(due(NOON + 4 * DAY));
 }
 
 #[test]
@@ -335,7 +336,7 @@ fn a_copy_that_fails_its_check_is_removed() {
     let why = copies::copy(&path, Kind::Daily, &env(NOON))
         .unwrap_err()
         .to_string();
-    assert!(why.contains("check"), "{why}");
+    assert!(why.contains("the database may be damaged"), "{why}");
     assert_eq!(names(&path), [""; 0]);
 }
 
