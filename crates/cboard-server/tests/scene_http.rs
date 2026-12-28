@@ -497,3 +497,158 @@ async fn the_scene_reply_lists_the_project_styles() {
     let r = app.get(&format!("/v1/projects/{p}/scene")).await;
     assert_eq!(r.json()["styles"], json!({"Title": {"font_size": 24}}));
 }
+
+// ---- Idempotency-Key (#427) ------------------------------------------------------------------
+
+const KEY: &str = "0193e4a0-0000-7000-8000-000000000001";
+
+fn keyed(app: &TestApp, p: &str, key: &str, ops: &Value) -> Request<Body> {
+    let mut r = app.request("POST", &format!("/v1/projects/{p}/scene/ops"), Some(ops));
+    r.headers_mut()
+        .insert("idempotency-key", key.parse().unwrap());
+    r
+}
+
+async fn send_keyed(app: &mut TestApp, p: &str, key: &str, ops: &Value) -> Resp {
+    let r = keyed(app, p, key, ops);
+    app.send(r).await
+}
+
+fn page(title: &str) -> Value {
+    json!([{"op": "create", "kind": "SpatialCanvas", "client_id": "c", "meta": {"title": title}}])
+}
+
+async fn count(app: &mut TestApp, p: &str) -> usize {
+    ids(&app.get(&format!("/v1/projects/{p}/scene")).await.json()).len()
+}
+
+#[tokio::test]
+async fn a_repeated_key_gets_the_first_reply_and_stores_once() {
+    let (mut app, p) = owner_app().await;
+    let first = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    assert_eq!(first.status, 200);
+    let again = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    assert_eq!((again.status, again.json()), (200, first.json()));
+    assert_eq!(count(&mut app, &p).await, 1);
+
+    // Without a key, or with another one, the same ops are a new write.
+    let path = format!("/v1/projects/{p}/scene/ops");
+    assert_eq!(app.post(&path, page("A")).await.status, 200);
+    let other = KEY.replace("0001", "0002");
+    let r = send_keyed(&mut app, &p, &other, &page("A")).await;
+    assert_eq!(r.status, 200);
+    assert_eq!(count(&mut app, &p).await, 3);
+
+    // The reply is forgotten after a while.
+    app.advance_secs(16 * 60);
+    let late = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    assert_eq!(late.status, 200);
+    assert_ne!(late.json(), first.json());
+}
+
+#[tokio::test]
+async fn a_key_is_checked_and_belongs_to_one_body_and_one_project() {
+    let (mut app, p) = owner_app().await;
+    let r = send_keyed(&mut app, &p, "not-a-uuid", &page("A")).await;
+    assert_eq!(r.status, 400);
+    assert_eq!(count(&mut app, &p).await, 0);
+
+    let first = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    let r = send_keyed(&mut app, &p, KEY, &page("B")).await;
+    assert_eq!(r.status, 409);
+    assert_eq!(r.error().0, "IDEMPOTENCY_KEY_REUSED");
+    assert_eq!(count(&mut app, &p).await, 1);
+
+    let q = app.project("Other").await;
+    let r = send_keyed(&mut app, &q, KEY, &page("B")).await;
+    assert_eq!(r.status, 200);
+    assert_ne!(r.json(), first.json());
+    assert_eq!(count(&mut app, &q).await, 1);
+}
+
+#[tokio::test]
+async fn a_refused_write_is_not_remembered() {
+    let (mut app, p) = owner_app().await;
+    let bad = json!([{"op": "delete", "node": "7@7"}]);
+    let r = send_keyed(&mut app, &p, KEY, &bad).await;
+    assert_eq!(r.status, 400);
+    let r = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    assert_eq!(r.status, 200, "{}", r.json());
+    assert_eq!(count(&mut app, &p).await, 1);
+}
+
+#[tokio::test]
+async fn a_remembered_reply_needs_the_right_to_write() {
+    let (mut app, p) = owner_app().await;
+    let first = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    assert_eq!(first.status, 200);
+    let owner = app.other_user("Owner");
+    app.set_role(&p, &owner, Some("owner"));
+    let user = app.user.clone();
+    app.set_role(&p, &user, Some("viewer"));
+    let r = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    assert_eq!(r.status, 403, "{}", r.json());
+}
+
+/// Keeps the project's scene busy, so a write waits, until the result is dropped.
+fn hold_scene(app: &TestApp, p: &str) -> std::sync::mpsc::Sender<()> {
+    let (hold, wait) = std::sync::mpsc::channel::<()>();
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (st, p) = (app.state.clone().unwrap(), p.to_owned());
+    tokio::spawn(async move {
+        let blocked = st.scene.read(&p, move |_| {
+            held.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        blocked.await.unwrap();
+    });
+    is_held.recv().unwrap();
+    hold
+}
+
+fn send_apart(app: &TestApp, r: Request<Body>) -> tokio::task::JoinHandle<Value> {
+    use tower::ServiceExt;
+    let router = app.router.clone();
+    tokio::spawn(async move {
+        let res = router.oneshot(r).await.unwrap();
+        assert_eq!(res.status(), 200);
+        let body = axum::body::to_bytes(res.into_body(), usize::MAX).await;
+        serde_json::from_slice(&body.unwrap()).unwrap()
+    })
+}
+
+const A_MOMENT: std::time::Duration = std::time::Duration::from_millis(200);
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_repeat_waits_for_the_write_still_running() {
+    let (mut app, p) = owner_app().await;
+    let hold = hold_scene(&app, &p);
+    let first = send_apart(&app, keyed(&app, &p, KEY, &page("A")));
+    tokio::time::sleep(A_MOMENT).await;
+    let again = send_apart(&app, keyed(&app, &p, KEY, &page("A")));
+    tokio::time::sleep(A_MOMENT).await;
+    assert!(!first.is_finished() && !again.is_finished());
+    drop(hold);
+    assert_eq!(first.await.unwrap(), again.await.unwrap());
+    assert_eq!(count(&mut app, &p).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_write_whose_client_hung_up_is_finished_and_remembered() {
+    let (mut app, p) = owner_app().await;
+    let hold = hold_scene(&app, &p);
+    let first = send_apart(&app, keyed(&app, &p, KEY, &page("A")));
+    tokio::time::sleep(A_MOMENT).await;
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    drop(hold);
+    let started = std::time::Instant::now();
+    while count(&mut app, &p).await == 0 {
+        assert!(started.elapsed().as_secs() < 10, "the write was dropped");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let again = send_keyed(&mut app, &p, KEY, &page("A")).await;
+    assert_eq!(again.status, 200);
+    let shown = app.get(&format!("/v1/projects/{p}/scene")).await.json();
+    assert_eq!(ids(&shown), [created(&again, "c")]);
+}

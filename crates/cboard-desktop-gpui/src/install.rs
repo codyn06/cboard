@@ -422,7 +422,7 @@ pub fn read_note(note: &Path) -> Option<(String, String)> {
 
 pub fn write_note(note: &Path, version: &str, reason: &str) {
     if let Err(e) = fs::write(note, format!("{version}\n{reason}")) {
-        eprintln!("cboard: cannot write {}: {e}", note.display());
+        cboard_core::log_error!("cboard: cannot write {}: {e}", note.display());
     }
 }
 

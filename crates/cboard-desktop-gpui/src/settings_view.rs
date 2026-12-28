@@ -34,6 +34,8 @@ pub struct SettingsViewProps<'a> {
     pub project_role: Option<&'a str>,
     pub active_project_id: Option<&'a str>,
     pub active_project_title: Option<&'a str>,
+    /// Whether the open project is shared through a relay; `None` while unknown.
+    pub project_synced: Option<bool>,
     pub workspace_root: Option<&'a Option<String>>,
     pub workspace_loading: bool,
     pub workspace_editing: bool,
@@ -94,7 +96,7 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
                     0.0,
                 ))
                 .child(settings_row(render_lan_card(p, &props), 18.0, 0.0))
-                .child(settings_row(render_relay_card(p, &props), 18.0, 0.0))
+                .child(settings_row(render_relay_card(p, &props, cx), 18.0, 0.0))
                 .child(settings_row(render_shortcuts_card(p, &props), 18.0, 0.0))
                 .child(settings_row(
                     render_server_mcp_card(p, &props, cx),
@@ -369,6 +371,9 @@ fn render_general_card(
                     ),
             )
         })
+        .when(props.data_dir.is_some(), |this| {
+            this.child(render_log_row(p, cx))
+        })
         .when(props.embedded_server, |this| {
             this.child(render_tray_row(p, props, cx))
         })
@@ -388,6 +393,44 @@ fn render_general_card(
         card_title(p, AssetIcon::Monitor, "General"),
         body,
     )
+}
+
+fn render_log_row(p: Palette, cx: &mut Context<CboardApp>) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(p.text)
+                        .child("Log file"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_3)
+                        .child("Errors and crashes. It stays on this computer."),
+                ),
+        )
+        .child(
+            div().flex_none().child(
+                Button::new("settings-open-logs")
+                    .secondary()
+                    .small()
+                    .label("Open log folder")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_log_folder(cx))),
+            ),
+        )
+        .into_any_element()
 }
 
 fn render_workspace_card(
@@ -901,22 +944,13 @@ fn render_lan_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
     )
 }
 
-fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
-    let title = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(card_title(p, AssetIcon::Cloud, "Remote / Relay server"))
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(badge(p, "Optional · not connected", p.text_3))
-                .child(badge(p, "Planned", p.warn)),
-        );
+fn render_relay_card(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let open = props.active_project_id.is_some();
+    let title = card_title(p, AssetIcon::Cloud, "Remote / Relay server");
 
     let body = div()
         .w_full()
@@ -928,17 +962,27 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
                 .text_size(px(12.5))
-                .text_color(p.text_2)
-                .child("Connect this machine to a relay or hosted server to sync with other people. cboard keeps working locally without it."),
+                .child(
+                    div()
+                        .text_color(p.text)
+                        .child(relay_status(open, props.project_synced)),
+                )
+                .child(div().text_color(p.text_2).child(
+                    "Share a project through a relay to sync with other people. cboard keeps working locally without it.",
+                )),
         )
         .child(
             div().flex_none().child(
-                Button::new("relay-connect-disabled")
+                Button::new("settings-relay-share")
                     .secondary()
                     .small()
-                    .label("Connect…")
-                    .disabled(true),
+                    .label("Share…")
+                    .disabled(!open)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_share(cx))),
             ),
         );
 
@@ -949,6 +993,18 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
         title,
         body,
     )
+}
+
+/// What the relay card says about the open project.
+///
+/// INV: `synced` is `None` while the project's state is unknown; nothing is claimed then.
+fn relay_status(open: bool, synced: Option<bool>) -> &'static str {
+    match (open, synced) {
+        (false, _) => "Open a project to share it through a relay.",
+        (true, None) => "Checking…",
+        (true, Some(false)) => "Not shared through a relay.",
+        (true, Some(true)) => "This project is shared through a relay.",
+    }
 }
 
 /// (keys, what they do), as bound in `register_keybindings` and the views' key handlers.
@@ -1147,4 +1203,24 @@ fn render_server_mcp_card(
         card_title(p, AssetIcon::Server, "Server & MCP"),
         body,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relay_status_names_every_state() {
+        let line = relay_status;
+        assert_eq!(
+            line(false, None),
+            "Open a project to share it through a relay."
+        );
+        assert_eq!(line(true, None), "Checking…");
+        assert_eq!(line(true, Some(false)), "Not shared through a relay.");
+        assert_eq!(
+            line(true, Some(true)),
+            "This project is shared through a relay."
+        );
+    }
 }

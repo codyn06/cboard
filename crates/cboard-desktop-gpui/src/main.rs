@@ -145,7 +145,11 @@ fn main() {
                 let show = request_tx.clone();
                 let on_show = move || lifecycle::show_for_launch(&show, SHOW_WAIT);
                 match claim(&data_dir, INSTANCE_WAIT, on_show) {
-                    Ok(Claim::First(instance)) => Some(instance),
+                    Ok(Claim::First(instance)) => {
+                        // Only the first instance, so two processes never rotate one file.
+                        cboard_core::log::start(&data_dir.join("logs"), env!("CARGO_PKG_VERSION"));
+                        Some(instance)
+                    }
                     Ok(Claim::Shown) => return,
                     Err(e) => fail(&e),
                 }
@@ -211,7 +215,7 @@ fn main() {
                 })
             })
             .and_then(|tray| {
-                tray.map_err(|e| eprintln!("cboard: no tray icon: {e}"))
+                tray.map_err(|e| cboard_core::log_error!("cboard: no tray icon: {e}"))
                     .ok()
             });
         let tray_shown = move || tray.as_ref().is_some_and(Tray::is_shown);

@@ -7412,6 +7412,7 @@ impl NotebooksView {
 mod tests {
     use super::*;
     use crate::{
+        api::faults::{Fault, Faults},
         notebooks_model::{LoadState, PendingStrokes},
         runtime::EmbeddedServer,
     };
@@ -7782,6 +7783,274 @@ mod tests {
             });
         })
         .unwrap();
+    }
+
+    /// An empty document open in a view of its own, whose writes go through a proxy.
+    struct Served {
+        view: Entity<NotebooksView>,
+        api: Arc<ApiClient>,
+        faults: Faults,
+        reader: ApiClient,
+        rt: tokio::runtime::Runtime,
+        project: String,
+        nb: String,
+        st: NotebookState,
+        server: EmbeddedServer,
+        _data: tempfile::TempDir,
+    }
+
+    impl Served {
+        fn open(cx: &mut TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            cx.update(gpui_kit::init);
+            let data = tempfile::tempdir().unwrap();
+            let server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+            let reader = ApiClient::new(server.base_url.clone()).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let mut st = NotebookState::for_documents(Default::default());
+            let (project, nb) = rt.block_on(async {
+                let project = reader.create_project("Docs", "private").await.unwrap().id;
+                let ops = crate::notebooks_model::create_document_ops("Doc");
+                reader.write_scene_ops(&project, ops).await.unwrap();
+                st.apply_list(&reader.fetch_notes_scene(&project, None).await.unwrap());
+                let nb = st.selection.notebook.clone().unwrap();
+                load_pages(&reader, &project, &nb, &mut st).await;
+                (project, nb)
+            });
+            let faults = Faults::before(&server.base_url);
+            let api = Arc::new(ApiClient::new(faults.base_url.clone()).unwrap());
+            let mut view = None;
+            let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+                let v = cx.new(|cx| {
+                    let open = st.selection.clone();
+                    let api = Some(Arc::clone(&api));
+                    NotebooksView::new_documents(api, project.clone(), open, None, window, cx)
+                });
+                view = Some(v.clone());
+                Root::new(v, window, cx)
+            });
+            let view = view.expect("view built");
+            until(cx, "no document", |cx| {
+                cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                    .unwrap();
+                view.read_with(cx, |v, _| !v.state.pages.is_empty())
+            });
+            Self {
+                view,
+                api,
+                faults,
+                reader,
+                rt,
+                project,
+                nb,
+                st,
+                server,
+                _data: data,
+            }
+        }
+
+        fn edit(
+            &self,
+            cx: &mut TestAppContext,
+            f: impl FnOnce(&mut NotebooksView, &mut Context<NotebooksView>),
+        ) {
+            self.view.update(cx, f);
+        }
+
+        /// Types `text` and starts its save.
+        fn save(&self, cx: &mut TestAppContext, text: &str) {
+            self.edit(cx, |v, cx| {
+                v.ed_type(text, false, cx);
+                v.ed_flush(cx);
+            });
+        }
+
+        /// Waits until the view knows of `n` failures in a row. No retry starts meanwhile.
+        fn wait_for_failure(&self, cx: &mut TestAppContext, n: u32) {
+            until(cx, "no failure", |cx| {
+                self.view
+                    .read_with(cx, |v, _| v.ed.failures == n && !v.ed.in_flight)
+            });
+        }
+
+        /// Lets the retries run until everything is saved.
+        fn wait_for_save(&self, cx: &mut TestAppContext) {
+            until(cx, "not saved", |cx| {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(1));
+                self.view.read_with(cx, |v, _| !v.unsaved())
+            });
+        }
+
+        fn wait_for_answers(&self, cx: &mut TestAppContext) {
+            until(cx, "no answer", |_| self.api.writes_in_flight() == 0);
+        }
+
+        fn stored(&mut self) -> Vec<String> {
+            let load = load_pages(&self.reader, &self.project, &self.nb, &mut self.st);
+            self.rt.block_on(load);
+            let blocks = self.st.pages[0].blocks.iter();
+            blocks.map(|b| text_of(&b.spans)).collect()
+        }
+
+        /// The server and the screen hold these lines, under the same ids.
+        fn check(&mut self, cx: &mut TestAppContext, lines: &[String]) {
+            assert_eq!(self.stored(), lines);
+            let ids = |p: &cboard_notes::notes::Page| {
+                p.blocks.iter().map(|b| b.id.clone()).collect::<Vec<_>>()
+            };
+            let shown = self.view.read_with(cx, |v, _| ids(&v.state.pages[0]));
+            assert_eq!(shown, ids(&self.st.pages[0]));
+            assert!(self.faults.done());
+            self.server.shutdown();
+        }
+    }
+
+    fn until(
+        cx: &mut TestAppContext,
+        what: &str,
+        mut done: impl FnMut(&mut TestAppContext) -> bool,
+    ) {
+        let started = std::time::Instant::now();
+        loop {
+            cx.run_until_parked();
+            if done(cx) {
+                return;
+            }
+            assert!(started.elapsed().as_secs() < 40, "{what}");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// More lines than one write carries.
+    fn many_lines() -> Vec<String> {
+        (0..450).map(|i| format!("Line {i}")).collect()
+    }
+
+    #[gpui_kit::test]
+    fn exit_sends_a_document_again_when_the_save_before_it_failed(cx: &mut TestAppContext) {
+        let mut t = Served::open(cx);
+        t.edit(cx, |v, cx| {
+            v.ed_type("One", false, cx);
+            // The server refuses a colour that is not a hex code.
+            let span = &mut v.state.pages[0].blocks[0].spans[0];
+            span.marks.insert("color".into(), serde_json::json!("red"));
+            v.ed_flush(cx);
+            v.state.pages[0].blocks[0].spans[0].marks.clear();
+            v.ed_type(" more", false, cx);
+            v.save_before_exit(cx);
+        });
+        t.wait_for_answers(cx);
+        assert_eq!(t.stored(), ["One more"]);
+        assert_eq!(t.api.failed_writes(), 1);
+        t.server.shutdown();
+    }
+
+    #[gpui_kit::test]
+    fn a_large_paste_whose_second_write_fails_is_stored_once(cx: &mut TestAppContext) {
+        for fault in [Fault::Break, Fault::Refuse, Fault::LoseAnswer] {
+            let mut t = Served::open(cx);
+            t.faults.plan(&[Fault::Pass, fault]);
+            t.save(cx, &many_lines().join("\n"));
+            t.wait_for_failure(cx, 1);
+            t.wait_for_save(cx);
+            t.check(cx, &many_lines());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn exit_stores_a_large_paste_once_when_its_second_write_fails(cx: &mut TestAppContext) {
+        for fault in [Fault::Break, Fault::LoseAnswer] {
+            let mut t = Served::open(cx);
+            t.faults.plan(&[Fault::Pass, fault]);
+            t.save(cx, &many_lines().join("\n"));
+            t.edit(cx, |v, cx| {
+                v.ed_type("!", false, cx);
+                v.save_before_exit(cx);
+            });
+            t.wait_for_answers(cx);
+            let mut lines = many_lines();
+            lines.last_mut().unwrap().push('!');
+            assert_eq!(t.stored(), lines);
+            t.server.shutdown();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_save_whose_answer_is_lost_is_stored_once(cx: &mut TestAppContext) {
+        let mut t = Served::open(cx);
+        t.faults.plan(&[Fault::LoseAnswer]);
+        t.save(cx, "One\nTwo");
+        t.wait_for_failure(cx, 1);
+        assert_eq!(t.stored(), ["One", "Two"], "stored, though it looks failed");
+        t.wait_for_save(cx);
+        t.check(cx, &["One", "Two"].map(String::from));
+    }
+
+    #[gpui_kit::test]
+    fn edits_between_a_failed_save_and_its_retry_are_stored_once(cx: &mut TestAppContext) {
+        for fault in [Fault::LoseAnswer, Fault::Break] {
+            let mut t = Served::open(cx);
+            t.faults.plan(&[fault]);
+            t.save(cx, "One\nTwo\nThree\nFour");
+            t.wait_for_failure(cx, 1);
+            t.edit(cx, |v, cx| {
+                v.ed_type(" more\nFive", false, cx);
+                // "One" goes, and "Two" moves to the end, as a cut and a paste do it.
+                let blocks = &mut v.state.pages[0].blocks;
+                blocks.remove(0);
+                let mut moved = blocks.remove(0);
+                moved.id = v.ed.ids.next();
+                blocks.push(moved);
+                v.ed_changed(cx);
+            });
+            t.wait_for_save(cx);
+            t.check(cx, &["Three", "Four more", "Five", "Two"].map(String::from));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_undone_before_the_retry_is_taken_back_on_the_server(cx: &mut TestAppContext) {
+        let mut t = Served::open(cx);
+        t.save(cx, "One");
+        t.wait_for_save(cx);
+        t.faults.plan(&[Fault::LoseAnswer]);
+        t.save(cx, "\nTwo");
+        t.wait_for_failure(cx, 1);
+        t.edit(cx, |v, cx| {
+            v.state.pages[0].blocks.pop();
+            v.ed_changed(cx);
+        });
+        t.wait_for_save(cx);
+        t.check(cx, &["One".to_owned()]);
+    }
+
+    #[gpui_kit::test]
+    fn an_edit_after_the_last_retry_does_not_store_the_text_twice(cx: &mut TestAppContext) {
+        let mut t = Served::open(cx);
+        t.faults
+            .plan(&[Fault::LoseAnswer, Fault::Break, Fault::Break, Fault::Break]);
+        t.save(cx, "One\nTwo");
+        for n in 1..=4 {
+            t.wait_for_failure(cx, n);
+            if n < 4 {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_secs(2 << (n - 1)));
+            }
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(60));
+        t.wait_for_failure(cx, 4);
+        assert_eq!(t.api.failed_writes(), 4, "no more retries");
+        t.edit(cx, |v, cx| {
+            assert!(v.error.as_deref().unwrap().contains("kept here"));
+            v.ed_type("\nThree", false, cx);
+        });
+        t.wait_for_save(cx);
+        t.check(cx, &["One", "Two", "Three"].map(String::from));
     }
 
     async fn load_pages(api: &ApiClient, project: &str, nb: &str, st: &mut NotebookState) {

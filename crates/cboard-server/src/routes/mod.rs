@@ -6,7 +6,7 @@ pub(crate) mod graph;
 mod pdf;
 mod picture;
 mod projects;
-mod scene;
+pub(crate) mod scene;
 mod sync;
 pub mod workspace;
 

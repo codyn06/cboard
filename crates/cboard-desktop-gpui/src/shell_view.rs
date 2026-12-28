@@ -1194,6 +1194,9 @@ impl CboardApp {
     /// The system ends the app now: sends what is typed and gives the server a moment to take it.
     pub fn save_before_exit(&mut self, cx: &mut Context<Self>) {
         self.commit_unsaved(cx);
+        for view in self.notes_views().collect::<Vec<_>>() {
+            view.update(cx, |v, cx| v.save_before_exit(cx));
+        }
         let deadline = Instant::now() + EXIT_WAIT;
         while self.api.as_ref().is_some_and(|a| a.writes_in_flight() > 0)
             && Instant::now() < deadline
@@ -1548,7 +1551,7 @@ impl CboardApp {
             return;
         };
         if let Err(e) = save_prefs(path, &self.prefs) {
-            eprintln!("cboard-desktop-gpui: failed to save prefs: {e}");
+            cboard_core::log_error!("cboard-desktop-gpui: failed to save prefs: {e}");
         }
     }
 
@@ -2474,6 +2477,21 @@ impl CboardApp {
         });
     }
 
+    /// Creates the folder first: nothing may have been logged yet.
+    pub fn open_log_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.data_dir.as_ref().map(|d| d.join("logs")) else {
+            return;
+        };
+        let url = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::path::absolute(&dir))
+            .ok()
+            .and_then(|dir| reqwest::Url::from_directory_path(dir).ok());
+        match url {
+            Some(url) => cx.open_url(url.as_str()),
+            None => self.toast(ToastKind::Error, "Could not open the log folder.", cx),
+        }
+    }
+
     /// Opens the Share dialog for the open project and loads who has access.
     pub fn open_share(&mut self, cx: &mut Context<Self>) {
         let Some(pid) = self.active_project_id.clone() else {
@@ -3055,6 +3073,7 @@ impl CboardApp {
         if surface == Surface::Settings {
             self.mcp_copied = false;
             self.refresh_session_and_health(cx);
+            self.refresh_projects(cx);
         } else {
             self.workspace_editing = false;
             self.workspace_error = None;
@@ -5621,6 +5640,11 @@ impl Render for CboardApp {
                     project_role: self.project_role.as_deref(),
                     active_project_id: self.active_project_id.as_deref(),
                     active_project_title: active_title.as_deref(),
+                    project_synced: self
+                        .projects
+                        .iter()
+                        .find(|p| Some(&p.id) == self.active_project_id.as_ref())
+                        .map(|p| p.synced),
                     workspace_root: self.workspace_root.as_ref(),
                     workspace_loading: self.workspace_loading,
                     workspace_editing: self.workspace_editing,
@@ -8016,5 +8040,221 @@ mod tests {
         });
         frame(cx, window, |_, _| {});
         assert_eq!(shown(cx), (toggled, toggled));
+    }
+
+    /// My documents with one empty document open, on a server in this process.
+    struct ServedDoc {
+        window: gpui_kit::WindowHandle<Root>,
+        app: Entity<CboardApp>,
+        api: Arc<ApiClient>,
+        /// A client of its own for the test, so the app's runtime can be held up.
+        reader: ApiClient,
+        rt: tokio::runtime::Runtime,
+        project: String,
+        doc: String,
+        server: crate::runtime::EmbeddedServer,
+        faults: crate::api::faults::Faults,
+        _data: tempfile::TempDir,
+    }
+
+    impl ServedDoc {
+        fn open(cx: &mut TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            let data = tempfile::tempdir().unwrap();
+            let server = crate::runtime::EmbeddedServer::start(data.path(), Some(0)).unwrap();
+            let reader = ApiClient::new(server.base_url.clone()).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (project, doc) = rt.block_on(async {
+                let project = reader.create_project("Docs", "private").await.unwrap().id;
+                let ops = crate::notebooks_model::create_document_ops("Doc");
+                let reply = reader.write_scene_ops(&project, ops).await.unwrap();
+                let made = reply.created.iter();
+                let doc = made
+                    .filter(|c| c.client_id.as_deref() == Some("nb"))
+                    .map(|c| c.node_id.clone())
+                    .next();
+                (project, doc.unwrap())
+            });
+            let faults = crate::api::faults::Faults::before(&server.base_url);
+            let api = Arc::new(ApiClient::new(faults.base_url.clone()).unwrap());
+            let (window, app) = test_app(cx);
+            app.update(cx, |a, cx| {
+                a.api = Some(Arc::clone(&api));
+                a.active_project_id = Some(project.clone());
+                a.user_doc_selection.notebook = Some(doc.clone());
+                a.switch_surface(Surface::Documents, None, cx);
+            });
+            set_conn(cx, &app, ConnState::Live);
+            let started = Instant::now();
+            loop {
+                frame(cx, window, |_, _| ());
+                if cx.read(|cx| !notes(&app, cx).read(cx).state().pages.is_empty()) {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "no document");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            frame(cx, window, |window, cx| {
+                window.click_at("doc-sheet", point(px(50.0), px(200.0)), cx)
+            });
+            Self {
+                window,
+                app,
+                api,
+                reader,
+                rt,
+                project,
+                doc,
+                server,
+                faults,
+                _data: data,
+            }
+        }
+
+        /// Types lines without letting the view handle any answer of the server.
+        fn type_lines(&self, cx: &mut TestAppContext, lines: &[&str]) {
+            cx.update_window(self.window.into(), |_, window, cx| {
+                for (i, line) in lines.iter().enumerate() {
+                    if i > 0 {
+                        window.press("enter", cx);
+                        window.render_frame(cx);
+                    }
+                    window.input(line, cx);
+                    window.render_frame(cx);
+                }
+            })
+            .unwrap();
+        }
+
+        fn start_save(&self, cx: &mut TestAppContext) {
+            self.app.update(cx, |a, cx| a.commit_unsaved(cx));
+        }
+
+        /// Holds both threads of the app's runtime, so no write is sent until the result is dropped.
+        fn hold_network(&self) -> std::sync::mpsc::Sender<()> {
+            let held = Arc::new(std::sync::Barrier::new(3));
+            let (hold, wait) = std::sync::mpsc::channel();
+            let wait = Arc::new(std::sync::Mutex::new(wait));
+            for _ in 0..2 {
+                let (held, wait) = (Arc::clone(&held), Arc::clone(&wait));
+                self.api.spawn_future(async move {
+                    held.wait();
+                    let _ = wait.lock().unwrap().recv();
+                });
+            }
+            held.wait();
+            hold
+        }
+
+        fn wait_for_answers(&self) {
+            let started = Instant::now();
+            while self.api.writes_in_flight() > 0 {
+                assert!(started.elapsed() < Duration::from_secs(20), "no answer");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        /// The text of each block the server holds.
+        fn stored(&self) -> Vec<String> {
+            let read = self
+                .reader
+                .fetch_notes_scene(&self.project, Some(&self.doc));
+            let scene = self.rt.block_on(read).unwrap();
+            let mut st = crate::notebooks_model::NotebookState::for_documents(Default::default());
+            st.selection.notebook = Some(self.doc.clone());
+            st.apply_pages(&self.doc, &scene);
+            let blocks = st.pages[0].blocks.iter();
+            blocks.map(crate::doc_editor::text_of).collect()
+        }
+
+        /// Exits, then lets the view handle its answers: they must not send anything twice.
+        fn exit_and_check(&mut self, cx: &mut TestAppContext, expected: &[&str], failed: usize) {
+            self.app.update(cx, |a, cx| a.save_before_exit(cx));
+            assert_eq!(self.stored(), expected, "stored when the exit went on");
+            assert_eq!(self.api.writes_in_flight(), 0);
+            for _ in 0..5 {
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+                self.wait_for_answers();
+            }
+            assert_eq!(self.stored(), expected, "stored after the late answers");
+            assert_eq!(self.api.failed_writes(), failed);
+            self.server.shutdown();
+        }
+    }
+
+    fn let_go_soon(hold: std::sync::mpsc::Sender<()>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(hold);
+        })
+    }
+
+    #[gpui_kit::test]
+    fn exit_waits_for_the_save_of_a_document(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        t.type_lines(cx, &["One", "Two"]);
+        let release = let_go_soon(t.hold_network());
+        t.exit_and_check(cx, &["One", "Two"], 0);
+        release.join().unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn exit_sends_document_text_typed_during_an_earlier_save(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        let hold = t.hold_network();
+        t.type_lines(cx, &["One", "Two"]);
+        t.start_save(cx);
+        assert_eq!(t.api.writes_in_flight(), 1, "a document save counts");
+        t.type_lines(cx, &[" more", "Three"]);
+        let release = let_go_soon(hold);
+        t.exit_and_check(cx, &["One", "Two more", "Three"], 0);
+        release.join().unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn exit_sends_document_text_typed_before_an_answer_was_handled(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        t.type_lines(cx, &["One", "Two"]);
+        t.start_save(cx);
+        let started = Instant::now();
+        while t.stored() != ["One", "Two"] {
+            assert!(started.elapsed() < Duration::from_secs(20), "not stored");
+        }
+        t.wait_for_answers();
+        assert!(cx.read(|cx| notes(&t.app, cx).read(cx).unsaved()));
+        t.type_lines(cx, &[" more", "Three"]);
+        t.exit_and_check(cx, &["One", "Two more", "Three"], 0);
+    }
+
+    #[gpui_kit::test]
+    fn exit_stores_document_text_once_when_an_answer_is_lost(cx: &mut TestAppContext) {
+        use crate::api::faults::Fault;
+        for fault in [Fault::LoseAnswer, Fault::Break, Fault::Refuse] {
+            let mut t = ServedDoc::open(cx);
+            t.faults.plan(&[fault]);
+            t.type_lines(cx, &["One", "Two"]);
+            t.start_save(cx);
+            t.type_lines(cx, &[" more", "Three"]);
+            t.exit_and_check(cx, &["One", "Two more", "Three"], 1);
+            assert!(t.faults.done());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_document_save_that_fails_counts_as_failed(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        t.type_lines(cx, &["One"]);
+        t.server.shutdown();
+        t.start_save(cx);
+        let started = Instant::now();
+        while t.api.failed_writes() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(20), "not counted");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((t.api.failed_writes(), t.api.writes_in_flight()), (1, 0));
     }
 }

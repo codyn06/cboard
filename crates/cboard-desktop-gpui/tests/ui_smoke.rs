@@ -213,9 +213,9 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
         window.render_frame(cx);
 
-        // Remote/Relay Connect button stays aligned inside its section card bounds
+        // Remote/Relay Share button stays aligned inside its section card bounds
         let relay_card = window.find("settings-sec-relay").bounds();
-        let relay_btn = window.find("relay-connect-disabled").bounds();
+        let relay_btn = window.find("settings-relay-share").bounds();
         assert!(relay_btn.left() >= relay_card.left());
         assert!(relay_btn.right() <= relay_card.right());
 
@@ -380,9 +380,9 @@ fn settings_theme_persistence_and_workspace_edit_round_trip(cx: &mut TestAppCont
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
         window.render_frame(cx);
 
-        // Remote/Relay Connect button stays aligned inside its section card bounds
+        // Remote/Relay Share button stays aligned inside its section card bounds
         let relay_card = window.find("settings-sec-relay").bounds();
-        let relay_btn = window.find("relay-connect-disabled").bounds();
+        let relay_btn = window.find("settings-relay-share").bounds();
         assert!(relay_btn.left() >= relay_card.left());
         assert!(relay_btn.right() <= relay_card.right());
 
@@ -9863,4 +9863,40 @@ fn a_notebook_export_has_the_box_still_being_typed_and_works_from_the_palette(
     assert!(std::fs::read(dir.path().join("n.pdf"))
         .unwrap()
         .starts_with(b"%PDF"));
+}
+
+#[gpui_kit::test]
+fn settings_relay_card_button_opens_the_share_dialog(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.click("settings-btn", cx);
+        window.render_frame(cx);
+        window.click("settings-nav-Remote / Relay", cx);
+        window.render_frame(cx);
+        window.click("settings-relay-share", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_some());
+        assert!(window.try_find("share-dialog").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn settings_has_a_button_that_opens_the_log_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = LaunchConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..LaunchConfig::default()
+    };
+    let (window, _app) = mount_notebooks_with(cx, config);
+    step(cx, window, |window, cx| {
+        window.click("settings-btn", cx);
+        window.render_frame(cx);
+        window.click("settings-open-logs", cx);
+    });
+    assert!(dir.path().join("logs").is_dir());
+    let url = cx.opened_url().expect("folder opened");
+    assert!(
+        url.starts_with("file://") && url.ends_with("/logs/"),
+        "{url}"
+    );
 }

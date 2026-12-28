@@ -14,7 +14,7 @@ fn message(error: &str, data_dir: &Path) -> String {
 /// the system has none to show.
 pub fn show(error: &str, data_dir: &Path) {
     let text = message(error, data_dir);
-    eprintln!("{text}");
+    cboard_core::log_error!("{text}");
     dialog(&text);
 }
 
