@@ -1,7 +1,7 @@
 //! A grid per frame, kept in the frame's meta: `grid_shown`, `grid_size` (world px) and
 //! `grid_color`.
 
-use super::{parse_css_color, DesignScene};
+use super::{parse_css_color, DesignScene, Layer};
 use cboard_canvas::flags::is_set;
 use cboard_canvas::{Aabb, Point};
 use cboard_core::scene::{SceneNodeKind, SceneOp};
@@ -65,23 +65,32 @@ impl DesignScene {
     /// The grid a layer in `parent` snaps to: the origin and cell size of the nearest frame's,
     /// while it is drawn.
     pub fn grid_inside(&self, parent: Option<&str>, zoom: f64) -> Option<(Point, f64)> {
-        let parent = parent?;
-        let frame = std::iter::once(parent.to_owned())
-            .chain(self.ancestors(parent))
-            .filter_map(|id| self.get(&id))
-            .find(|l| l.kind == Some(SceneNodeKind::Frame))?;
+        let frame = self.frame_around(parent?)?;
         let size = grid_size(&frame.node.meta);
         (grid_shown(&frame.node.meta) && !frame.hidden && readable(size, zoom))
             .then_some((frame.world?.min, size))
     }
 
+    /// `id` or the nearest frame around it.
+    pub(super) fn frame_around(&self, id: &str) -> Option<&Layer> {
+        std::iter::once(id.to_owned())
+            .chain(self.ancestors(id))
+            .filter_map(|id| self.get(&id))
+            .find(|l| l.kind == Some(SceneNodeKind::Frame))
+    }
+
     pub fn grid_toggle_ops(&self, id: &str) -> Vec<SceneOp> {
+        self.frame_toggle_ops(id, GRID_SHOWN)
+    }
+
+    /// Turns the frame's `key` on, or takes it off.
+    pub fn frame_toggle_ops(&self, id: &str, key: &str) -> Vec<SceneOp> {
         self.get(id)
             .filter(|l| l.kind == Some(SceneNodeKind::Frame))
             .map(|l| SceneOp::SetMeta {
                 node: id.to_owned(),
-                key: GRID_SHOWN.to_owned(),
-                value: if grid_shown(&l.node.meta) {
+                key: key.to_owned(),
+                value: if is_set(&l.node.meta, key) {
                     Value::Null
                 } else {
                     Value::Bool(true)

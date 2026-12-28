@@ -96,7 +96,7 @@ fn the_palette_finds_text_and_opens_the_place(cx: &mut TestAppContext) {
             {"op": "create", "kind": "SpatialCanvas", "client_id": "p1", "parent": "$nb"},
             {"op": "create", "kind": "SpatialCanvas", "client_id": "p2", "parent": "$nb"},
             {"op": "create", "kind": "RichBlock", "client_id": "b", "parent": "$p2",
-             "text": "The heron can zoom", "meta": {"block": "paragraph"}}
+             "text": "The heron can zoom in css", "meta": {"block": "paragraph"}}
         ]))
         .await
         .unwrap();
@@ -196,6 +196,17 @@ fn the_palette_finds_text_and_opens_the_place(cx: &mut TestAppContext) {
     until(cx, "back on the canvas", |cx| {
         ui.shows(cx, "canvas-viewport")
             && cx.read(|cx| ui.app.read(cx).current_surface() == Surface::Canvas)
+    });
+
+    // "Copy as CSS" is offered while a layer is selected; the last row is still the hit.
+    ui.press(cx, "ctrl-k");
+    ui.type_query(cx, "css");
+    ui.wait_for(cx, &note);
+    ui.press(cx, "up");
+    ui.press(cx, "enter");
+    until(cx, "the hit below the command opened", |cx| {
+        ui.shows(cx, "palette-backdrop");
+        cx.read(|cx| ui.app.read(cx).current_surface() == Surface::Notebooks)
     });
     server.shutdown();
 }

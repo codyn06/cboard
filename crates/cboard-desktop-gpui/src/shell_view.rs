@@ -20,8 +20,8 @@ use crate::{
     lifecycle::{self, Place},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, is_refused_error, push_toast, remaining_spin_duration,
-        status_pill, step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
+        filter_commands, is_refused_error, push_toast, remaining_spin_duration, status_pill,
+        step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
     notebooks_model::{InkPresets, NotebookSelection},
@@ -134,6 +134,7 @@ actions!(
 
 mod canvas_features;
 mod components;
+mod css;
 mod docs_tabs;
 use docs_tabs::DocsTab;
 mod layout_glue;
@@ -759,6 +760,13 @@ impl CboardApp {
             }
         });
 
+        // Alt let go in another window is never reported here.
+        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.viewport.update(cx, |vp, cx| vp.set_alt(false, cx));
+            }
+        });
+
         let sub_bounds = cx.observe_window_bounds(window, |this, window, _cx| {
             let b = window.bounds();
             let w = f32::from(b.size.width);
@@ -888,6 +896,12 @@ impl CboardApp {
             }
             InspectorEvent::Component(action) => {
                 this.run_component_action(action.clone(), cx);
+            }
+            InspectorEvent::CopyCss => {
+                this.copy_layer_css(cx);
+            }
+            InspectorEvent::ToggleColumns { node_id } => {
+                this.toggle_frame_columns(node_id, cx);
             }
             InspectorEvent::ToggleGrid { node_id } => {
                 this.toggle_frame_grid(node_id, cx);
@@ -1066,6 +1080,7 @@ impl CboardApp {
                 sub_share_admin,
                 sub_appearance,
                 sub_bounds,
+                sub_active,
                 sub_rail,
                 sub_viewport,
                 sub_inspector,
@@ -5006,11 +5021,7 @@ impl CboardApp {
     }
 
     fn activate_selected_palette_command(&mut self, cx: &mut Context<Self>) {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
+        let all = self.palette_commands();
         let shown = filter_commands(&all, &self.palette_query);
         match shown.get(self.palette_index) {
             Some(cmd) => {
@@ -5064,6 +5075,7 @@ impl CboardApp {
             CommandKind::Undo => self.trigger_undo(cx),
             CommandKind::Group => self.canvas_group(cx),
             CommandKind::WrapStack => self.canvas_wrap_stack(cx),
+            CommandKind::CopyCss => self.copy_layer_css(cx),
             CommandKind::Ungroup => self.canvas_ungroup(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
@@ -6152,6 +6164,10 @@ impl Render for CboardApp {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                this.viewport
+                    .update(cx, |vp, cx| vp.set_alt(ev.modifiers.alt, cx));
+            }))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,
@@ -6249,9 +6265,7 @@ impl Render for CboardApp {
             .when(self.palette_open, |this| {
                 this.child(render_palette(
                     p,
-                    &self.projects,
-                    self.active_project_id.is_some(),
-                    self.theme_mode.is_dark(),
+                    self.palette_commands(),
                     &self.palette_input,
                     &self.palette_scroll,
                     &self.palette_query,

@@ -1,9 +1,11 @@
+mod columns;
 mod components;
 pub use components::{ComponentAction, ComponentDrag};
 pub(crate) mod export;
 mod grid;
 mod layer_flags;
 mod links;
+mod measure;
 pub(crate) mod present;
 mod presets;
 mod spacing;
@@ -1062,6 +1064,7 @@ pub struct CanvasViewportView {
     paints: Rc<Cell<usize>>,
     /// Where the pointer last was over the canvas, in window coordinates.
     pointer: Option<gpui_kit::Point<Pixels>>,
+    measure: measure::Measure,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -1135,6 +1138,7 @@ impl CanvasViewportView {
             left_rail_renders,
             paints: Rc::new(Cell::new(0)),
             pointer: None,
+            measure: Default::default(),
             _subscriptions: vec![sub_inline],
         }
     }
@@ -2000,6 +2004,7 @@ impl CanvasViewportView {
                     zoom,
                     grid: grid.map(|(_, size)| size),
                     grid_origin: grid.map_or(Point::new(0.0, 0.0), |(origin, _)| origin),
+                    columns: scene.columns_inside(parent.as_deref(), zoom),
                 };
                 let neighbours =
                     spacing::neighbours(&targets, spacing::container(scene, parent.as_deref()));
@@ -2067,6 +2072,7 @@ impl CanvasViewportView {
                     zoom,
                     grid: grid.map(|(_, size)| size),
                     grid_origin: grid.map_or(Point::new(0.0, 0.0), |(origin, _)| origin),
+                    columns: scene.columns_inside(parent.as_deref(), zoom),
                 };
                 let neighbours =
                     spacing::neighbours(&targets, spacing::container(scene, parent.as_deref()));
@@ -2357,6 +2363,9 @@ impl Render for CanvasViewportView {
         let paint_selected = self.selected_layers.clone();
         let paint_guides = self.active_guides.clone();
         let paint_gaps = self.active_gaps.clone();
+        // Also here, so zooming or another edit under a still pointer is followed.
+        self.measure.shown = self.measure_now();
+        let paint_measure = self.measure.shown.clone();
         let paint_previews = self.preview_boxes.clone();
         let paint_color_preview = self.preview_color.clone();
         let editing_node_id = self.editing_text.as_ref().map(|s| s.node_id.clone());
@@ -2476,6 +2485,8 @@ impl Render for CanvasViewportView {
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
                 // Read at the next presence tick; nothing here needs drawing.
                 this.pointer = Some(ev.position);
+                this.measure.over = true;
+                this.set_alt(ev.modifiers.alt, cx);
                 if this.is_dragging() || this.eyedropper {
                     this.handle_mouse_move(ev, cx);
                     // Hover-only moves must keep reaching the shell (sidebar resize drags).
@@ -2485,6 +2496,10 @@ impl Render for CanvasViewportView {
                 }
             }))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.measure.over = false;
+                    this.refresh_distances(cx);
+                }
                 if !*hovered && this.eyedropper_hover.take().is_some() {
                     cx.notify();
                 }
@@ -2555,6 +2570,7 @@ impl Render for CanvasViewportView {
                                 paint_color_preview.as_ref(),
                                 &paint_guides,
                                 &paint_gaps,
+                                &paint_measure,
                                 editing_node_id.as_deref(),
                                 drag_overlay,
                                 paint_camera,
@@ -3453,6 +3469,7 @@ fn paint_scene_canvas(
     preview_color: Option<&(String, ColorTarget, PaintColor)>,
     guides: &[SnapGuide],
     gaps: &[GapGuide],
+    distances: &measure::Shown,
     editing_node_id: Option<&str>,
     drag_overlay: Option<DragOverlay>,
     camera: Camera,
@@ -3533,6 +3550,7 @@ fn paint_scene_canvas(
                 let preview = color_override
                     .filter(|(target, _)| *target == ColorTarget::Grid)
                     .map(|(_, paint)| paint);
+                columns::paint(layer, &world_box, vp, camera, palette, window);
                 grid::paint(layer, &world_box, preview, vp, camera, palette, window);
             }
         }
@@ -3581,6 +3599,8 @@ fn paint_scene_canvas(
         if !guides.is_empty() {
             paint_snap_guides(guides, origin_x, origin_y, camera, palette, window);
         }
+
+        measure::paint(distances, origin_x, origin_y, camera, palette, window, cx);
     });
 }
 

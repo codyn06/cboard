@@ -1,5 +1,5 @@
 use crate::{
-    model::{build_commands, filter_commands, CommandKind, ProjectEntry},
+    model::{filter_commands, CommandKind, PaletteCommand},
     palette_search::{self, SearchStatus},
     shell_view::CboardApp,
     theme::Palette,
@@ -21,9 +21,7 @@ pub fn new_palette_input(window: &mut Window, cx: &mut Context<CboardApp>) -> En
 #[allow(clippy::too_many_arguments)]
 pub fn render_palette(
     palette: Palette,
-    projects: &[ProjectEntry],
-    has_active_project: bool,
-    is_dark: bool,
+    all: Vec<PaletteCommand>,
     input: &Entity<InputState>,
     scroll: &ScrollHandle,
     query: &str,
@@ -31,7 +29,6 @@ pub fn render_palette(
     results: &SearchStatus,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
-    let all = build_commands(projects, has_active_project, is_dark);
     let shown = filter_commands(&all, query);
     let rows = shown.len() + results.hits().len();
     let clamped_sel = selected_idx.min(rows.saturating_sub(1));
@@ -145,6 +142,7 @@ pub fn render_palette(
                                         CommandKind::Group
                                         | CommandKind::Ungroup
                                         | CommandKind::WrapStack
+                                        | CommandKind::CopyCss
                                         | CommandKind::Present => IconName::Frame,
                                         CommandKind::RefreshProjects => IconName::RefreshCw,
                                         CommandKind::Quit => IconName::Close,

@@ -2,7 +2,7 @@
 
 use super::{CboardApp, Destination};
 use crate::{
-    model::{build_commands, filter_commands},
+    model::filter_commands,
     palette_search::{child_index, fetch, SearchStatus, MIN_CHARS},
 };
 use gpui_kit::{Context, Task, Window};
@@ -76,12 +76,7 @@ impl CboardApp {
     }
 
     fn palette_command_count(&self) -> usize {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
-        filter_commands(&all, &self.palette_query).len()
+        filter_commands(&self.palette_commands(), &self.palette_query).len()
     }
 
     pub(super) fn palette_row_count(&self) -> usize {

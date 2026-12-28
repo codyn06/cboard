@@ -154,9 +154,19 @@ locked contents with it.
 **Equal spacing.** While you move or resize, a layer snaps to the gap its neighbours already have, and
 marks show the equal gaps. Hold `Alt` to place it freely.
 
+**Measuring.** With a layer selected, hold `Alt` and point at another one to see the distances
+between the two in page units; where they overlap or one holds the other, you see the space between
+their matching sides. Point at the frame around the selection, or at empty space in it, to see the
+distances to its four edges. Several selected layers are measured as one box.
+
 **Grids.** A selected frame has a **Grid** section in the inspector: show it, and set its size and
 colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
 the cells are too small to read, it is neither drawn nor snapped to.
+
+**Columns.** In the same section, **Show columns** adds columns across the frame: set their
+**Count**, the **Margin** at both sides and the **Gutter** between them. They show as light bands under
+the frame's contents, and moving or resizing a layer in the frame snaps to their edges. When the
+margins and gutters leave no room, or the columns are too narrow to read, none are drawn.
 
 **Auto layout.** Select a frame and, under **Layout** in the inspector, choose **Row** or **Column**.
 Its layers line up in the order they stood in. Set the gap, the padding, where they align and how they
@@ -187,6 +197,11 @@ choose **New style from this** to save the layer's current value. With a linked 
 a style changes every layer that uses it, on every page. Changing a layer's colour or size yourself
 detaches it. Deleting a style leaves its layers as they look. Copies stay linked. Undo takes back a
 style change from the page you made it on. Agents find styles with `get_design_tokens`.
+
+**Copy as CSS.** With one layer selected, use **Copy as CSS** in the inspector or the command palette.
+It copies the layer's size, fill, border, corners and opacity, the text settings of a text, and a row
+or column as flexbox; the position only when no row or column places the layer. Colours from styles
+come as their values, and colours left to the theme are not written.
 
 **Components.** Select layers and press `Ctrl+Alt+K`, or choose **Create component** from a row of the
 layer list or from the inspector, to make them a main component. A component can sit on the page or in
