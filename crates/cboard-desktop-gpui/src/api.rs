@@ -1128,10 +1128,11 @@ pub(crate) struct WriteError {
 
 impl WriteError {
     /// Whether the server surely did not store the write. If `sent_before`, that takes an answer
-    /// about the operations themselves: a 403 or 404 comes before the server looks for the key.
+    /// about the operations themselves, which are the same each time: a 403 or 404 comes before the
+    /// server looks for the key.
     pub fn refused(&self, sent_before: bool) -> bool {
         match self.status {
-            Some(400) => true,
+            Some(400 | 413) => true,
             Some(408) => false,
             Some(s) => !sent_before && (400..500).contains(&s),
             None => false,
@@ -1289,7 +1290,8 @@ mod tests {
         };
         for status in [400, 403, 404, 409, 413] {
             assert!(refused(Some(status), false), "{status}");
-            assert_eq!(refused(Some(status), true), status == 400, "{status}");
+            let about_the_ops = matches!(status, 400 | 413);
+            assert_eq!(refused(Some(status), true), about_the_ops, "{status}");
         }
         for status in [None, Some(408), Some(500), Some(503)] {
             assert!(!refused(status, false) && !refused(status, true));
