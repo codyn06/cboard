@@ -1,0 +1,10 @@
+# cargo-deny settings. CI runs `cargo deny check advisories` (.github/workflows/audit.yml).
+# Remove an exception when its reason no longer holds: cargo-deny warns when one is not needed.
+
+[advisories]
+ignore = [
+  { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained, with no known fault. gpui needs it, so only gpui can replace it." },
+  { id = "RUSTSEC-2026-0459", reason = "Needs a database and -wal file written by someone else; cboard opens only its own. Fixed by rusqlite 0.41 or later. Upgrade before cboard opens files from elsewhere (#422)." },
+  { id = "RUSTSEC-2026-0620", reason = "Only builds made with nightly Rust are affected, and cboard is built with stable. x25519-dalek 2 does not allow the fixed version." },
+  { id = "RUSTSEC-2026-0724", reason = "Fixed in zbus 5.19.1, which cboard uses; the advisory lists only 6.9.0 so far." },
+]
