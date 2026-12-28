@@ -2,18 +2,22 @@
 //! projection (`scene_nodes`, `scene_links`, FTS), and the legacy whiteboard/journal import.
 //!
 //! Every write (agent ops, local edits, remote imports, legacy catch-up) takes the project's
-//! async lock, applies the change to a fork of the in-memory document, commits oplog +
-//! projection in one SQLite transaction, and only then swaps the fork in. An error at any step
-//! drops the fork, so memory and SQLite never diverge.
+//! async lock, takes the document out of its slot, changes it, and commits oplog + projection in
+//! one SQLite transaction. Only then does the document go back. An error at any step drops it, and
+//! the next use loads it from SQLite again, so memory and SQLite never diverge.
+//!
+//! The projection is worked out from what the document reports as changed (#424). It is built in
+//! full, and compared with every stored row, on the first write after a load.
 
 use crate::scene::{
-    add_legacy, apply_ops_projected, ensure_repo_doc, layout, only_scene_roots, prepare_doc,
-    project as project_rows, sync_backlinks, Created, LegacyBoard, LegacyElement,
-    LegacyJournalEntry, LinkRow, Projected, SceneRow,
+    add_legacy, edit, ensure_repo_doc,
+    index::{Index, Part, Touched},
+    layout, only_scene_roots, prepare_doc, project as project_rows, Created, LegacyBoard,
+    LegacyElement, LegacyJournalEntry, LinkRow, SceneRow,
 };
 use cboard_core::scene::{SceneError, SceneOp};
 use cboard_storage::{Db, DbError};
-use loro::{ExportMode, LoroDoc};
+use loro::{ExportMode, LoroDoc, Subscription};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
 use std::sync::{
@@ -63,6 +67,16 @@ fn storage(e: impl std::fmt::Display) -> SceneError {
     SceneError::Storage(e.to_string())
 }
 
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// What a write does to the projection tables.
+enum Changed {
+    All(Vec<SceneRow>, Vec<LinkRow>),
+    Part(Part),
+}
+
 /// `Db::write` needs an error type built from `rusqlite::Error`.
 struct TxError(SceneError);
 
@@ -99,6 +113,11 @@ struct Loaded {
     /// Whether `project_crdt_state` has a row for this project.
     persisted: bool,
     last_seq: i64,
+    /// What the stored rows were built from; `None` until the first write.
+    index: Option<Index>,
+    /// What changed since a write began, filled by the document's events.
+    touched: Arc<Mutex<Touched>>,
+    _events: Subscription,
 }
 
 type Slot = Arc<tokio::sync::Mutex<Option<Loaded>>>;
@@ -108,6 +127,8 @@ pub struct SceneStore {
     slots: Mutex<HashMap<String, Slot>>,
     compact_after: i64,
     fault: Mutex<Option<Fault>>,
+    /// Projections built in full so far (lets tests see that a small write does not build one).
+    full_projections: AtomicU64,
     /// Remote imports rejected so far (lets tests wait for a rejection instead of sleeping).
     rejected_remote: AtomicU64,
 }
@@ -158,11 +179,22 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
         doc.import(&blob).map_err(|e| storage(format!("{e:?}")))?;
         last_seq = seq;
     }
+    let touched: Arc<Mutex<Touched>> = Arc::default();
+    let events = Arc::clone(&touched);
+    let _events = doc.subscribe_root(Arc::new(move |event| {
+        events
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .note(&event);
+    }));
     Ok(Loaded {
         doc,
         peer,
         persisted,
         last_seq,
+        index: None,
+        touched,
+        _events,
     })
 }
 
@@ -298,6 +330,96 @@ fn write_rows(
     Ok(())
 }
 
+/// Writes the rows and links one write changed. A row whose content turns out the same is left
+/// alone. Every link's `target_layer` is checked again, because its target may have been added to
+/// or removed from the scene or the graph since.
+fn write_part(conn: &Connection, project: &str, part: &Part) -> Result<(), SceneError> {
+    let mut put = conn
+        .prepare_cached(
+            "INSERT INTO scene_nodes(project_id, node_id, parent_id, kind, position, depth, title, text, meta, legacy_id, valid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(project_id, node_id) DO UPDATE SET
+               parent_id = excluded.parent_id, kind = excluded.kind, position = excluded.position,
+               depth = excluded.depth, title = excluded.title, text = excluded.text,
+               meta = excluded.meta, legacy_id = excluded.legacy_id, valid = excluded.valid
+             WHERE parent_id IS NOT excluded.parent_id OR kind <> excluded.kind
+                OR position <> excluded.position OR depth <> excluded.depth
+                OR title <> excluded.title OR text <> excluded.text OR meta <> excluded.meta
+                OR legacy_id IS NOT excluded.legacy_id OR valid <> excluded.valid",
+        )
+        .map_err(storage)?;
+    for r in &part.rows {
+        put.execute(params![
+            project,
+            r.node_id,
+            r.parent_id,
+            r.kind,
+            r.position,
+            r.depth,
+            r.title,
+            r.text,
+            r.meta.to_string(),
+            r.legacy_id,
+            r.valid as i64
+        ])
+        .map_err(storage)?;
+    }
+    let mut place = conn
+        .prepare_cached(
+            "UPDATE scene_nodes SET parent_id = ?3, position = ?4, depth = ?5, valid = ?6
+              WHERE project_id = ?1 AND node_id = ?2",
+        )
+        .map_err(storage)?;
+    for p in &part.places {
+        place
+            .execute(params![
+                project,
+                p.node_id,
+                p.parent_id,
+                p.position,
+                p.depth,
+                p.valid as i64
+            ])
+            .map_err(storage)?;
+    }
+    let mut unlink = conn
+        .prepare_cached("DELETE FROM scene_links WHERE project_id = ?1 AND source_node_id = ?2")
+        .map_err(storage)?;
+    let mut del = conn
+        .prepare_cached("DELETE FROM scene_nodes WHERE project_id = ?1 AND node_id = ?2")
+        .map_err(storage)?;
+    for gone in &part.gone {
+        del.execute(params![project, gone]).map_err(storage)?;
+        unlink.execute(params![project, gone]).map_err(storage)?;
+    }
+    let mut link = conn
+        .prepare_cached(
+            "INSERT INTO scene_links(project_id, source_node_id, link_kind, target, target_layer)
+             VALUES (?1, ?2, ?3, ?4, 'unknown')",
+        )
+        .map_err(storage)?;
+    for (source, links) in &part.links {
+        unlink.execute(params![project, source]).map_err(storage)?;
+        for (kind, target) in links {
+            link.execute(params![project, source, kind.as_str(), target])
+                .map_err(storage)?;
+        }
+    }
+    conn.prepare_cached(
+        "WITH now(id, layer) AS MATERIALIZED (
+           SELECT rowid, CASE
+                    WHEN EXISTS (SELECT 1 FROM graph_node_heads WHERE project_id = ?1 AND id = target) THEN 'graph'
+                    WHEN EXISTS (SELECT 1 FROM scene_nodes WHERE project_id = ?1 AND node_id = target AND valid = 1) THEN 'scene'
+                    ELSE 'unknown' END
+             FROM scene_links WHERE project_id = ?1)
+         UPDATE scene_links SET target_layer = now.layer FROM now
+          WHERE scene_links.rowid = now.id AND target_layer <> now.layer",
+    )
+    .and_then(|mut st| st.execute([project]))
+    .map_err(storage)?;
+    Ok(())
+}
+
 impl SceneStore {
     pub(crate) fn db(&self) -> &Arc<Db> {
         &self.db
@@ -309,6 +431,7 @@ impl SceneStore {
             slots: Mutex::new(HashMap::new()),
             compact_after: COMPACT_AFTER,
             fault: Mutex::new(None),
+            full_projections: AtomicU64::new(0),
             rejected_remote: AtomicU64::new(0),
         }
     }
@@ -332,12 +455,12 @@ impl SceneStore {
 
     fn ensure_loaded<'a>(
         &self,
-        guard: &'a mut tokio::sync::MutexGuard<'_, Option<Loaded>>,
+        guard: &'a mut Option<Loaded>,
         project: &str,
     ) -> Result<&'a mut Loaded, SceneError> {
         if guard.is_none() {
             let conn = self.db.writer();
-            **guard = Some(load(&conn, project)?);
+            *guard = Some(load(&conn, project)?);
         }
         Ok(guard.as_mut().expect("loaded above"))
     }
@@ -360,10 +483,7 @@ impl SceneStore {
         ops: &[SceneOp],
         origin: Origin,
     ) -> Result<WriteOutcome, SceneError> {
-        self.mutate(project, origin, |doc| {
-            apply_ops_projected(doc, ops).map(|(created, p)| (created, Some(p)))
-        })
-        .await
+        self.mutate(project, origin, |doc| edit(doc, ops)).await
     }
 
     /// The valid `RepoDoc` for a canonical repo doc `path`, created under the project lock when
@@ -377,7 +497,7 @@ impl SceneStore {
         let mut found = None;
         self.mutate(project, Origin::Local, |doc| {
             found = Some(ensure_repo_doc(doc, path)?);
-            Ok((Vec::new(), None))
+            Ok(Vec::new())
         })
         .await?;
         Ok(found.expect("set by the successful change"))
@@ -389,23 +509,38 @@ impl SceneStore {
         project: &str,
         bytes: &[u8],
     ) -> Result<WriteOutcome, SceneError> {
-        let out = self
-            .mutate(project, Origin::Remote, |doc| {
+        let slot = self.slot(project);
+        let mut guard = slot.lock().await;
+        let out = blocking(|| {
+            // Loro keeps a change whose history is missing until that history comes. It is not in
+            // SQLite, it can make every later local write fail, and its names can make every later
+            // import look foreign. A document that may hold one is loaded again.
+            let mut keep = false;
+            let out = self.mutate_loaded(&mut guard, project, Origin::Remote, |doc| {
                 let before = doc.state_frontiers();
-                doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
+                let status = doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
                 if !only_scene_roots(doc) {
                     return Err(storage("remote update is not a scene document"));
                 }
                 layout::settle(doc, &before)?;
-                let projected = sync_backlinks(doc)?;
-                doc.commit();
-                Ok((Vec::new(), Some(projected)))
-            })
-            .await;
+                keep = status.pending.is_none();
+                Ok(Vec::new())
+            });
+            if !keep {
+                *guard = None;
+            }
+            out
+        });
+        drop(guard);
         if out.is_err() {
             self.rejected_remote.fetch_add(1, Ordering::Relaxed);
         }
         out
+    }
+
+    #[doc(hidden)]
+    pub fn full_projections(&self) -> u64 {
+        self.full_projections.load(Ordering::Relaxed)
     }
 
     #[doc(hidden)]
@@ -422,7 +557,7 @@ impl SceneStore {
         let mut added = 0;
         self.mutate(project, Origin::Migration, |doc| {
             added = add_legacy(doc, &boards, &journal)?;
-            Ok((Vec::new(), None))
+            Ok(Vec::new())
         })
         .await?;
         Ok(added)
@@ -432,8 +567,7 @@ impl SceneStore {
         &self,
         project: &str,
         origin: Origin,
-        // The projection of the changed document when `change` already computed it.
-        change: impl FnOnce(&LoroDoc) -> Result<(Vec<Created>, Option<Projected>), SceneError>,
+        change: impl FnOnce(&LoroDoc) -> Result<Vec<Created>, SceneError>,
     ) -> Result<WriteOutcome, SceneError> {
         let slot = self.slot(project);
         let mut guard = slot.lock().await;
@@ -442,42 +576,86 @@ impl SceneStore {
 
     fn mutate_loaded(
         &self,
-        guard: &mut tokio::sync::MutexGuard<'_, Option<Loaded>>,
+        guard: &mut Option<Loaded>,
         project: &str,
         origin: Origin,
-        change: impl FnOnce(&LoroDoc) -> Result<(Vec<Created>, Option<Projected>), SceneError>,
+        change: impl FnOnce(&LoroDoc) -> Result<Vec<Created>, SceneError>,
     ) -> Result<WriteOutcome, SceneError> {
-        let loaded = self.ensure_loaded(guard, project)?;
-        let fork = loaded.doc.fork();
-        fork.set_peer_id(loaded.peer)
-            .map_err(|e| storage(format!("{e:?}")))?;
-        prepare_doc(&fork);
-        let (created, projected) = change(&fork)?;
-        let update = fork
-            .export(ExportMode::updates(&loaded.doc.oplog_vv()))
-            .map_err(|e| storage(format!("{e:?}")))?;
-        let changed = fork.oplog_vv() != loaded.doc.oplog_vv();
-        if !changed {
+        self.ensure_loaded(guard, project)?;
+        // INV: the slot is empty while the document is ahead of SQLite, so an error or a panic
+        // below leaves nothing behind that was not stored.
+        let mut loaded = guard.take().expect("loaded above");
+        let before = loaded.doc.oplog_vv();
+        *lock(&loaded.touched) = Touched::default();
+        let created = match change(&loaded.doc) {
+            Ok(created) => created,
+            Err(e) => {
+                let doc = &loaded.doc;
+                if doc.get_pending_txn_len() == 0 && doc.oplog_vv() == before {
+                    *guard = Some(loaded);
+                }
+                return Err(e);
+            }
+        };
+        loaded.doc.commit();
+        if loaded.doc.oplog_vv() == before {
+            *guard = Some(loaded);
             return Ok(WriteOutcome {
                 created,
                 update: Vec::new(),
             });
         }
-        let (rows, links) = projected.unwrap_or_else(|| project_rows(&fork));
+        let changed = self.project_change(&mut loaded)?;
+        loaded.doc.commit();
+        let update = loaded
+            .doc
+            .export(ExportMode::updates(&before))
+            .map_err(|e| storage(format!("{e:?}")))?;
+        loaded.last_seq = self.store(&loaded, project, origin, &update, &changed)?;
+        loaded.persisted = true;
+        *guard = Some(loaded);
+        Ok(WriteOutcome { created, update })
+    }
+
+    /// Works out the rows the change reached and brings the backlinks of the document up to date.
+    fn project_change(&self, loaded: &mut Loaded) -> Result<Changed, SceneError> {
+        let doc = &loaded.doc;
+        let touched = std::mem::take(&mut *lock(&loaded.touched));
+        if let Some(mut index) = loaded.index.take() {
+            if let Some(part) = index.update(doc, &touched) {
+                index.write_backlinks(doc, &part, &touched)?;
+                loaded.index = Some(index);
+                return Ok(Changed::Part(part));
+            }
+        }
+        self.full_projections.fetch_add(1, Ordering::Relaxed);
+        let (index, rows, links) = Index::build(doc);
+        index.write_all_backlinks(doc)?;
+        loaded.index = Some(index);
+        Ok(Changed::All(rows, links))
+    }
+
+    /// Commits the update and the rows it changed. Returns the new last oplog entry.
+    fn store(
+        &self,
+        loaded: &Loaded,
+        project: &str,
+        origin: Origin,
+        update: &[u8],
+        changed: &Changed,
+    ) -> Result<i64, SceneError> {
         let fault = *self.fault.lock().unwrap_or_else(|p| p.into_inner());
-        let compact_after = self.compact_after;
-        let (persisted, seq) = (loaded.persisted, loaded.last_seq + 1);
-        let peer = loaded.peer;
-        let new_seq = self
-            .db
+        let doc = &loaded.doc;
+        let seq = loaded.last_seq + 1;
+        self.db
             .write(|conn| -> Result<i64, TxError> {
             let mut next = seq;
-            if !persisted {
+            if !loaded.persisted {
                 // First write: the snapshot is the whole document; no oplog yet.
-                let snap = fork.export(ExportMode::Snapshot).map_err(|e| storage(format!("{e:?}")))?;
+                let snap = doc.export(ExportMode::Snapshot).map_err(|e| storage(format!("{e:?}")))?;
                 conn.execute(
                     "INSERT INTO project_crdt_state(project_id, snapshot, peer_id) VALUES (?1, ?2, ?3)",
-                    params![project, snap, peer as i64],
+                    params![project, snap, loaded.peer as i64],
                 )
                 .map_err(storage)?;
                 if fault == Some(Fault::AfterFirstSnapshot) {
@@ -493,8 +671,8 @@ impl SceneStore {
                 if fault == Some(Fault::AfterOplog) {
                     return Err(TxError(SceneError::Storage("injected fault after oplog".into())));
                 }
-                if seq >= compact_after {
-                    let snap = fork.export(ExportMode::Snapshot).map_err(|e| storage(format!("{e:?}")))?;
+                if seq >= self.compact_after {
+                    let snap = doc.export(ExportMode::Snapshot).map_err(|e| storage(format!("{e:?}")))?;
                     conn.execute(
                         "UPDATE project_crdt_state SET snapshot = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE project_id = ?1",
                         params![project, snap],
@@ -508,14 +686,13 @@ impl SceneStore {
                     next = 0;
                 }
             }
-            write_rows(conn, project, &rows, &links)?;
+            match changed {
+                Changed::All(rows, links) => write_rows(conn, project, rows, links)?,
+                Changed::Part(part) => write_part(conn, project, part)?,
+            }
             Ok(next)
         })
-            .map_err(|e| e.0)?;
-        loaded.doc = fork;
-        loaded.persisted = true;
-        loaded.last_seq = new_seq;
-        Ok(WriteOutcome { created, update })
+            .map_err(|e| e.0)
     }
 }
 
