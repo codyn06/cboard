@@ -135,6 +135,7 @@ fn main() {
     let bench = cli.bench_zoom_steps.is_some();
 
     let mut running = None;
+    let mut copies = None;
     let server_url = match cli.server_url {
         Some(external) => external,
         None => {
@@ -156,6 +157,7 @@ fn main() {
             };
             let server = EmbeddedServer::start(&data_dir, cli.port).unwrap_or_else(|e| fail(&e));
             let url = server.base_url.clone();
+            copies = Some(server.copies.clone());
             running = Some(Running {
                 _server: server,
                 _instance: instance,
@@ -185,6 +187,7 @@ fn main() {
         cli_tool: (!bench && embedded_server)
             .then(cli_tool::Places::detect)
             .flatten(),
+        copies,
     };
 
     let stop = Arc::clone(&running);

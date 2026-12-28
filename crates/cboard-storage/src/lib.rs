@@ -2,6 +2,7 @@
 
 pub mod access;
 pub mod boards;
+pub mod copies;
 pub mod db;
 pub mod graph;
 pub mod import;

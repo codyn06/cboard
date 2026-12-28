@@ -14,6 +14,9 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+use cboard_storage::copies::DailyCopies;
+pub use cboard_storage::copies::{self, CopyStatus};
+
 pub const DEFAULT_MCP_PORT: u16 = 3847;
 const DB_FILE: &str = "cboard.db";
 const SESSION_KEY_FILE: &str = "session.key";
@@ -188,6 +191,8 @@ pub struct EmbeddedServer {
     pub mcp_url: String,
     pub port: u16,
     pub data_dir: PathBuf,
+    pub copies: CopyStatus,
+    daily_copies: Option<DailyCopies>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -239,11 +244,16 @@ impl EmbeddedServer {
             }
         });
 
+        let copies = CopyStatus::default();
+        let daily_copies = copies::start_daily(data_dir.join(DB_FILE), copies.clone());
+
         Ok(Self {
             base_url: format!("http://127.0.0.1:{actual_port}"),
             mcp_url: format!("http://127.0.0.1:{actual_port}/mcp"),
             port: actual_port,
             data_dir: data_dir.to_path_buf(),
+            copies,
+            daily_copies: Some(daily_copies),
             shutdown_tx: Some(shutdown_tx),
             runtime: Some(runtime),
         })
@@ -252,6 +262,8 @@ impl EmbeddedServer {
     /// Deterministically shuts down the embedded server and waits up to `SERVER_SHUTDOWN_TIMEOUT`
     /// so the bound loopback port is released cleanly before process exit or restart.
     pub fn shutdown(&mut self) {
+        // Stops the checks; a copy in progress is not waited for.
+        self.daily_copies = None;
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -297,6 +309,24 @@ mod tests {
         };
         assert!(resolve_data_dir_with_env(os_env).ends_with("cboard"));
         assert!(resolve_config_dir_with_env(os_env).ends_with("cboard"));
+    }
+
+    #[test]
+    fn embedded_server_reports_the_copy_already_there_and_makes_none_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        std::fs::write(backups.join("cboard-2026-01-10T12-00-00.000Z-daily.db"), "").unwrap();
+        let server = EmbeddedServer::start(dir.path(), Some(0)).unwrap();
+        assert_eq!(
+            server.copies.last_copy().map(|t| t.to_string()).as_deref(),
+            Some("2026-01-10T12:00:00.000Z")
+        );
+        let made = std::fs::read_dir(&backups)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension() == Some("db".as_ref()))
+            .count();
+        assert_eq!(made, 1);
     }
 
     #[test]

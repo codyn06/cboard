@@ -347,6 +347,10 @@ Uninstalling the app leaves the command there. Delete it yourself if you do not 
 The app writes errors and crashes to `logs/cboard.log` in its data folder; the file stays on your
 computer. **Settings > General > Open log folder** opens the folder.
 
+cboard copies the database into `backups` in the data folder, once a day while the app or `cboard serve`
+runs and before an update changes its layout, and keeps the last 7 daily and the last 2 update copies, at
+most 5 GB together. A copy on the same disk does not protect you against a failed disk.
+
 ## Moving from v0.3.0
 
 - The browser app is gone, and so are `cboard serve --open`, `--web-dir` and `--web-dist`.
