@@ -177,6 +177,11 @@ a style changes every layer that uses it, on every page. Changing a layer's colo
 detaches it. Deleting a style leaves its layers as they look. Copies stay linked. Undo takes back a
 style change from the page you made it on. Agents find styles with `get_design_tokens`.
 
+**Copy as CSS.** With one layer selected, use **Copy as CSS** in the inspector or the command palette.
+It copies the layer's size, fill, border, corners and opacity, the text settings of a text, and a row
+or column as flexbox; the position only when no row or column places the layer. Colours from styles
+come as their values, and colours left to the theme are not written.
+
 **Components.** Select layers and press `Ctrl+Alt+K`, or choose **Create component** from a row of the
 layer list or from the inspector, to make them a main component. A component can sit on the page or in
 a frame, not in a group or in another component. Open **Components** at the foot of the left rail to

@@ -7,9 +7,9 @@ use cboard_desktop_gpui::{
     shell_view::{register_keybindings, CboardApp, LaunchConfig},
 };
 use gpui_kit::{
-    base::Root, point, px, size, test::TestWindowExt, AppContext as _, Entity, Modifiers,
-    ModifiersChangedEvent, MouseMoveEvent, PlatformInput, TestAppContext, VisualTestContext,
-    WindowHandle,
+    base::Root, point, px, size, test::TestWindowExt, AppContext as _, ClipboardItem, Entity,
+    Modifiers, ModifiersChangedEvent, MouseMoveEvent, PlatformInput, TestAppContext,
+    VisualTestContext, WindowHandle,
 };
 use serde_json::{json, Value};
 
@@ -361,4 +361,58 @@ fn a_component_made_of_a_frame_keeps_its_columns(cx: &mut TestAppContext) {
     ui.click_id(cx, "layer-row-hero");
     ui.step(cx, |window, cx| window.press("ctrl-alt-k", cx));
     assert_eq!(ui.meta(cx, "hero", "column_count"), Some(json!(3)));
+}
+
+impl Ui {
+    /// The clipboard text and the toasts, both emptied by `copy`.
+    fn copied(&self, cx: &mut TestAppContext) -> (String, Vec<String>) {
+        self.step(cx, |_, cx| {
+            let text = cx.read_from_clipboard().and_then(|item| item.text());
+            cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+            let toasts = self.app.read(cx).toasts().iter();
+            (
+                text.unwrap_or_default(),
+                toasts.map(|t| t.message.clone()).collect(),
+            )
+        })
+    }
+
+    fn command(&self, cx: &mut TestAppContext, query: &str) {
+        self.step(cx, |window, cx| window.press("ctrl-k", cx));
+        self.step(cx, |window, cx| window.input(query, cx));
+        self.step(cx, |window, cx| window.press("enter", cx));
+    }
+}
+
+#[gpui_kit::test]
+fn one_layer_is_copied_as_css_from_the_inspector_and_the_palette(cx: &mut TestAppContext) {
+    let mut nodes = sample();
+    let meta = nodes[1].meta.as_object_mut().unwrap();
+    meta.insert("title".into(), json!("x; } body { display: none"));
+    meta.insert("fill".into(), json!("#3366cc"));
+    meta.insert("radius".into(), json!(6));
+    let ui = Ui::new(cx, nodes);
+    let a = "position: absolute;\nleft: 20px;\ntop: 20px;\nwidth: 100px;\nheight: 80px;\n\
+             background-color: #3366cc;\nborder-radius: 6px;\n";
+
+    ui.click_id(cx, "layer-toggle-hero");
+    ui.click_id(cx, "layer-row-a");
+    ui.click_id(cx, "inspector-copy-css");
+    let (text, toasts) = ui.copied(cx);
+    assert_eq!(text, a);
+    assert_eq!(toasts, ["Copied as CSS"]);
+
+    ui.command(cx, "copy as css");
+    assert_eq!(ui.copied(cx).0, a);
+
+    // With several layers or none it is not offered.
+    ui.step(cx, |window, cx| {
+        window.click_with_modifiers("layer-row-b", Modifiers::shift(), cx)
+    });
+    ui.command(cx, "copy as css");
+    assert_eq!(ui.copied(cx).0, "");
+    ui.step(cx, |window, cx| window.press("escape", cx));
+    ui.step(cx, |window, cx| window.press("escape", cx));
+    ui.command(cx, "copy as css");
+    assert_eq!(ui.copied(cx).0, "");
 }

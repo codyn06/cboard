@@ -116,6 +116,7 @@ pub enum InspectorEvent {
         slot: StyleSlot,
         action: StyleAction,
     },
+    CopyCss,
     ToggleColumns {
         node_id: String,
     },
@@ -690,6 +691,14 @@ impl InspectorView {
                 ))
             })
             .child(self.component_section(p, layer, cx))
+            .child(
+                Button::new("inspector-copy-css")
+                    .small()
+                    .label("Copy as CSS")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(InspectorEvent::CopyCss);
+                    })),
+            )
             .when(placeable, |this| {
                 this.child(
                     div()

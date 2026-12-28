@@ -19,8 +19,8 @@ use crate::{
     lifecycle::{self, Place},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, is_refused_error, push_toast, remaining_spin_duration,
-        status_pill, step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
+        filter_commands, is_refused_error, push_toast, remaining_spin_duration, status_pill,
+        step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
     notebooks_model::{InkPresets, NotebookSelection},
@@ -133,6 +133,7 @@ actions!(
 
 mod canvas_features;
 mod components;
+mod css;
 mod layout_glue;
 mod open;
 pub use open::Destination;
@@ -888,6 +889,9 @@ impl CboardApp {
             }
             InspectorEvent::Component(action) => {
                 this.run_component_action(action.clone(), cx);
+            }
+            InspectorEvent::CopyCss => {
+                this.copy_layer_css(cx);
             }
             InspectorEvent::ToggleColumns { node_id } => {
                 this.toggle_frame_columns(node_id, cx);
@@ -4992,11 +4996,7 @@ impl CboardApp {
     }
 
     fn step_palette_index(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
+        let all = self.palette_commands();
         let count = filter_commands(&all, &self.palette_query).len();
         self.palette_index = step_selection(self.palette_index, count, forward);
         self.palette_scroll.scroll_to_item(self.palette_index);
@@ -5007,11 +5007,7 @@ impl CboardApp {
     }
 
     fn activate_selected_palette_command(&mut self, cx: &mut Context<Self>) {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
+        let all = self.palette_commands();
         let shown = filter_commands(&all, &self.palette_query);
         if shown.is_empty() {
             return;
@@ -5067,6 +5063,7 @@ impl CboardApp {
             CommandKind::Undo => self.trigger_undo(cx),
             CommandKind::Group => self.canvas_group(cx),
             CommandKind::WrapStack => self.canvas_wrap_stack(cx),
+            CommandKind::CopyCss => self.copy_layer_css(cx),
             CommandKind::Ungroup => self.canvas_ungroup(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
@@ -5300,11 +5297,7 @@ impl CboardApp {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_open {
-            let all = build_commands(
-                &self.projects,
-                self.active_project_id.is_some(),
-                self.theme_mode.is_dark(),
-            );
+            let all = self.palette_commands();
             let count = filter_commands(&all, &self.palette_query).len();
             match ev.keystroke.key.as_str() {
                 "down" => {
@@ -6250,9 +6243,7 @@ impl Render for CboardApp {
             .when(self.palette_open, |this| {
                 this.child(render_palette(
                     p,
-                    &self.projects,
-                    self.active_project_id.is_some(),
-                    self.theme_mode.is_dark(),
+                    self.palette_commands(),
                     &self.palette_input,
                     &self.palette_scroll,
                     &self.palette_query,
