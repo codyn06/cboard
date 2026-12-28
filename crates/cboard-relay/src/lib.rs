@@ -22,10 +22,10 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, Weak,
     },
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 use tokio::sync::{mpsc, watch};
 
@@ -39,6 +39,9 @@ pub const MAX_EPHEMERAL_BYTES: usize = 64 * 1024;
 const MIN_MERGE_BYTES: usize = 256 * 1024;
 /// What a row costs in storage and load time besides its update.
 const ROW_COST: usize = 128;
+
+/// A room that nobody used for this long leaves memory. Its updates stay in the database.
+const ROOM_IDLE_TIME: Duration = Duration::from_secs(10 * 60);
 
 /// Binary WS frame tags shared with `cboard-sync`.
 pub const TAG_VV: u8 = 0x01;
@@ -63,6 +66,8 @@ struct RoomState {
     tail_bytes: usize,
     merging: bool,
     peers: HashMap<u64, mpsc::UnboundedSender<Message>>,
+    /// When the room was loaded or the last client left.
+    last_used: Instant,
     revoked: bool,
     shutdown_tx: watch::Sender<bool>,
 }
@@ -179,9 +184,20 @@ struct AppState {
     admin_key: Option<String>,
     blob_quota: i64,
     max_ws_frame_bytes: usize,
+    /// Has the only document of each room. Lock it before a room or the database.
     rooms: Mutex<HashMap<String, Arc<Mutex<RoomState>>>>,
+    /// Held by the one load a room may have at a time.
+    loads: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    idle_timer_runs: AtomicBool,
     next_conn_id: AtomicU64,
+    room_idle_time: Duration,
+    /// Runs before each stored update goes into the document of a room that loads.
+    #[cfg(test)]
+    while_loading: Mutex<Option<LoadHook>>,
 }
+
+#[cfg(test)]
+type LoadHook = Arc<dyn Fn(&AppState) + Send + Sync>;
 
 fn now_iso() -> String {
     let ms = SystemTime::now()
@@ -276,17 +292,48 @@ pub fn build_router_with_limits(
     blob_quota: i64,
     max_ws_frame_bytes: usize,
 ) -> Result<Router, String> {
+    let state = new_state(cfg, blob_quota, max_ws_frame_bytes, ROOM_IDLE_TIME)?;
+    Ok(router(state))
+}
+
+/// Like [`build_router`] with an explicit time until an unused room leaves memory (used by tests).
+pub fn build_router_with_idle_time(
+    cfg: RelayConfig,
+    room_idle_time: Duration,
+) -> Result<Router, String> {
+    let state = new_state(
+        cfg,
+        ROOM_BLOB_QUOTA_BYTES,
+        MAX_WS_FRAME_BYTES,
+        room_idle_time,
+    )?;
+    Ok(router(state))
+}
+
+fn new_state(
+    cfg: RelayConfig,
+    blob_quota: i64,
+    max_ws_frame_bytes: usize,
+    room_idle_time: Duration,
+) -> Result<Arc<AppState>, String> {
     let conn = init_db(&cfg.db_path)?;
-    let state = Arc::new(AppState {
+    Ok(Arc::new(AppState {
         db: Mutex::new(conn),
         admin_key: cfg.admin_key.filter(|k| !k.is_empty()),
         blob_quota,
         max_ws_frame_bytes: max_ws_frame_bytes.max(2),
         rooms: Mutex::new(HashMap::new()),
+        loads: Mutex::new(HashMap::new()),
+        idle_timer_runs: AtomicBool::new(false),
         next_conn_id: AtomicU64::new(1),
-    });
+        room_idle_time,
+        #[cfg(test)]
+        while_loading: Mutex::new(None),
+    }))
+}
 
-    Ok(Router::new()
+fn router(state: Arc<AppState>) -> Router {
+    Router::new()
         .route("/healthz", get(healthz))
         .route("/rooms", post(create_room))
         .route("/rooms/{room_id}", delete(delete_room))
@@ -298,7 +345,7 @@ pub fn build_router_with_limits(
                 .head(head_blob)
                 .layer(DefaultBodyLimit::max(MAX_BLOB_BYTES)),
         )
-        .with_state(state))
+        .with_state(state)
 }
 
 pub async fn serve(
@@ -332,39 +379,72 @@ fn verify_room_token(st: &AppState, room_id: &str, headers: &HeaderMap) -> Resul
     }
 }
 
-fn get_or_load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>>, StatusCode> {
-    {
-        let rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(r) = rooms.get(room_id) {
-            return Ok(Arc::clone(r));
-        }
+fn room_in_memory(st: &AppState, room_id: &str) -> Option<Arc<Mutex<RoomState>>> {
+    let rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
+    rooms.get(room_id).map(Arc::clone)
+}
+
+/// The lock that a load of this room must hold.
+fn load_lock(st: &AppState, room_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut loads = st.loads.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(lock) = loads.get(room_id).and_then(Weak::upgrade) {
+        return lock;
     }
-    let (doc, max_seq, base_bytes, tail_bytes) = {
-        let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
-        let doc = LoroDoc::new();
-        let mut stmt = conn
-            .prepare("SELECT seq, update_blob FROM room_updates WHERE room_id = ?1 ORDER BY seq")
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let rows = stmt
-            .query_map([room_id], |r| {
-                Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-        let mut max_seq = 0i64;
-        let (mut largest, mut total) = (0usize, 0usize);
-        for row in rows {
-            let (seq, blob) = row.map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-            let _ = doc.import(&blob);
-            max_seq = max_seq.max(seq);
-            largest = largest.max(blob.len() + ROW_COST);
-            total += blob.len() + ROW_COST;
+    loads.retain(|_, lock| lock.strong_count() > 0);
+    let lock = Arc::default();
+    loads.insert(room_id.to_owned(), Arc::downgrade(&lock));
+    lock
+}
+
+async fn get_or_load_room(
+    st: &Arc<AppState>,
+    room_id: &str,
+) -> Result<Arc<Mutex<RoomState>>, StatusCode> {
+    if let Some(room) = room_in_memory(st, room_id) {
+        return Ok(room);
+    }
+    start_idle_timer(st);
+    let turn = load_lock(st, room_id).lock_owned().await;
+    let (st, room_id) = (Arc::clone(st), room_id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        // Kept here, because the load goes on when the client that asked for it leaves.
+        let _turn = turn;
+        match room_in_memory(&st, &room_id) {
+            Some(room) => Ok(room),
+            None => load_room(&st, &room_id),
         }
-        (doc, max_seq, largest, total - largest)
-    };
+    })
+    .await
+    .unwrap_or(Err(StatusCode::INTERNAL_SERVER_ERROR))
+}
+
+/// Builds a room from its stored updates. The caller holds the room's load lock and the room is not
+/// in memory, so no update can be stored for it meanwhile.
+fn load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>>, StatusCode> {
+    let rows: Vec<(i64, Vec<u8>)> = st
+        .db
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .prepare("SELECT seq, update_blob FROM room_updates WHERE room_id = ?1 ORDER BY seq")
+        .and_then(|mut stmt| {
+            stmt.query_map([room_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let doc = LoroDoc::new();
+    let mut max_seq = 0i64;
+    let (mut largest, mut total) = (0usize, 0usize);
+    for (seq, blob) in rows {
+        #[cfg(test)]
+        run_load_hook(st);
+        let _ = doc.import(&blob);
+        max_seq = max_seq.max(seq);
+        largest = largest.max(blob.len() + ROW_COST);
+        total += blob.len() + ROW_COST;
+    }
     let mut rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(r) = rooms.get(room_id) {
-        return Ok(Arc::clone(r));
-    }
+    // `delete_room` deletes the row first and then looks in `rooms`, so it finds this room or this
+    // finds the row gone.
     let exists: bool = {
         let conn = st.db.lock().unwrap_or_else(|p| p.into_inner());
         conn.query_row(
@@ -381,15 +461,65 @@ fn get_or_load_room(st: &AppState, room_id: &str) -> Result<Arc<Mutex<RoomState>
     let room = Arc::new(Mutex::new(RoomState {
         doc,
         next_seq: max_seq + 1,
-        base_bytes,
-        tail_bytes,
+        base_bytes: largest,
+        tail_bytes: total - largest,
         merging: false,
         peers: HashMap::new(),
+        last_used: Instant::now(),
         revoked: false,
         shutdown_tx,
     }));
     rooms.insert(room_id.to_owned(), Arc::clone(&room));
     Ok(room)
+}
+
+/// Frees idle rooms from now on, until the relay is dropped. Starts with the first load, because a
+/// router can be built where no task can run yet.
+fn start_idle_timer(st: &Arc<AppState>) {
+    if st.idle_timer_runs.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let every = (st.room_idle_time / 10).max(Duration::from_millis(1));
+    let st = Arc::downgrade(st);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(every).await;
+            let Some(st) = st.upgrade() else { break };
+            free_idle_rooms(&st, st.room_idle_time);
+        }
+    });
+}
+
+/// Takes the rooms that nobody uses out of memory. A client that is about to join a room and a
+/// running merge both hold its `Arc`, and new ones are only given out under the `rooms` lock.
+fn free_idle_rooms(st: &AppState, idle_time: Duration) {
+    let mut freed = Vec::new();
+    {
+        let mut rooms = st.rooms.lock().unwrap_or_else(|p| p.into_inner());
+        let idle: Vec<String> = rooms
+            .iter_mut()
+            .filter_map(|(id, room)| {
+                let r = Arc::get_mut(room)?
+                    .get_mut()
+                    .unwrap_or_else(|p| p.into_inner());
+                let unused = r.peers.is_empty() && !r.merging;
+                (unused && r.last_used.elapsed() >= idle_time).then(|| id.clone())
+            })
+            .collect();
+        freed.extend(idle.iter().filter_map(|id| rooms.remove(id)));
+    }
+    if !freed.is_empty() {
+        // A large document takes a while to drop.
+        tokio::task::spawn_blocking(move || drop(freed));
+    }
+}
+
+#[cfg(test)]
+fn run_load_hook(st: &AppState) {
+    let hook = st.while_loading.lock().unwrap().clone();
+    if let Some(hook) = hook {
+        hook(st);
+    }
 }
 
 fn json_res(status: StatusCode, value: serde_json::Value) -> Response {
@@ -486,7 +616,7 @@ async fn ws_room(
     if let Err(code) = verify_room_token(&st, &room_id, &headers) {
         return code.into_response();
     }
-    let room = match get_or_load_room(&st, &room_id) {
+    let room = match get_or_load_room(&st, &room_id).await {
         Ok(r) => r,
         Err(code) => return code.into_response(),
     };
@@ -791,6 +921,7 @@ async fn handle_socket(
     {
         let mut r = room.lock().unwrap_or_else(|p| p.into_inner());
         r.peers.remove(&conn_id);
+        r.last_used = Instant::now();
     }
     drop(tx);
     if tokio::time::timeout(std::time::Duration::from_millis(200), &mut writer)
@@ -1002,5 +1133,170 @@ mod merge_tests {
             .unwrap();
         assert!(!store_merge(&db, "r", &merge).unwrap());
         assert_eq!(count(), 0);
+    }
+}
+
+#[cfg(test)]
+mod idle_room_tests {
+    use super::*;
+    use std::sync::{atomic::AtomicUsize, mpsc as std_mpsc};
+
+    /// A relay with the room `r`, which has three stored updates.
+    fn relay(idle: Duration) -> (tempfile::TempDir, Arc<AppState>) {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = RelayConfig {
+            db_path: tmp.path().join("relay.db"),
+            admin_key: None,
+        };
+        let st = new_state(cfg, ROOM_BLOB_QUOTA_BYTES, MAX_WS_FRAME_BYTES, idle).unwrap();
+        {
+            let db = st.db.lock().unwrap();
+            db.execute("INSERT INTO rooms VALUES ('r', '', '')", [])
+                .unwrap();
+            let doc = LoroDoc::new();
+            for seq in 1..=3 {
+                let before = doc.oplog_vv();
+                doc.get_text("t").insert(0, "a").unwrap();
+                doc.commit();
+                let update = doc.export(ExportMode::updates(&before)).unwrap();
+                db.execute(
+                    "INSERT INTO room_updates VALUES ('r', ?1, 7, ?2, '')",
+                    params![seq, update],
+                )
+                .unwrap();
+            }
+        }
+        (tmp, st)
+    }
+
+    fn on_load(st: &AppState, hook: impl Fn(&AppState) + Send + Sync + 'static) {
+        *st.while_loading.lock().unwrap() = Some(Arc::new(hook));
+    }
+
+    fn in_memory(st: &AppState) -> usize {
+        st.rooms.lock().unwrap().len()
+    }
+
+    const LONG: Duration = Duration::from_secs(3600);
+
+    #[tokio::test]
+    async fn a_room_is_freed_only_when_nobody_can_use_it() {
+        // The timer of this relay never comes; the test frees rooms itself.
+        let (_tmp, st) = relay(LONG);
+        let room = get_or_load_room(&st, "r").await.unwrap();
+        drop(room);
+        free_idle_rooms(&st, LONG);
+        assert_eq!(in_memory(&st), 1, "not idle for long enough");
+
+        // A client has the room, but is not one of its peers yet.
+        let room = get_or_load_room(&st, "r").await.unwrap();
+        free_idle_rooms(&st, Duration::ZERO);
+        let again = get_or_load_room(&st, "r").await.unwrap();
+        assert!(Arc::ptr_eq(&room, &again));
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        room.lock().unwrap().peers.insert(1, tx);
+        drop((room, again));
+        free_idle_rooms(&st, Duration::ZERO);
+        assert_eq!(in_memory(&st), 1, "a peer is connected");
+
+        let room = get_or_load_room(&st, "r").await.unwrap();
+        room.lock().unwrap().peers.clear();
+        drop(room);
+        free_idle_rooms(&st, Duration::ZERO);
+        assert_eq!(in_memory(&st), 0);
+
+        let room = get_or_load_room(&st, "r").await.unwrap();
+        let r = room.lock().unwrap();
+        assert_eq!(r.doc.get_text("t").to_string(), "aaa");
+        assert_eq!(r.next_seq, 4);
+    }
+
+    #[tokio::test]
+    async fn the_database_is_free_while_a_room_loads() {
+        let (_tmp, st) = relay(LONG);
+        let (free, busy) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let (f, b) = (Arc::clone(&free), Arc::clone(&busy));
+        on_load(&st, move |st| {
+            let seen = if st.db.try_lock().is_ok() { &f } else { &b };
+            seen.fetch_add(1, Ordering::SeqCst);
+        });
+        get_or_load_room(&st, "r").await.unwrap();
+        assert_eq!(busy.load(Ordering::SeqCst), 0);
+        assert_eq!(free.load(Ordering::SeqCst), 3);
+    }
+
+    /// The first client gives up while its room loads. The next one must wait for that load: with
+    /// two at once, the slower one could bring back a document without the newest updates.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_room_loads_once_even_when_the_first_client_leaves() {
+        let (_tmp, st) = relay(LONG);
+        let (started_tx, started) = std_mpsc::channel();
+        let (go, wait) = std_mpsc::channel::<()>();
+        let wait = Mutex::new(wait);
+        let imports = Arc::new(AtomicUsize::new(0));
+        let n = Arc::clone(&imports);
+        on_load(&st, move |_| {
+            if n.fetch_add(1, Ordering::SeqCst) == 0 {
+                started_tx.send(()).unwrap();
+                let _ = wait.lock().unwrap().recv();
+            }
+        });
+        let load = |st: &Arc<AppState>| {
+            let st = Arc::clone(st);
+            tokio::spawn(async move { get_or_load_room(&st, "r").await })
+        };
+        let first = load(&st);
+        tokio::task::spawn_blocking(move || started.recv().unwrap())
+            .await
+            .unwrap();
+        first.abort();
+        let others = [load(&st), load(&st), load(&st)];
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(imports.load(Ordering::SeqCst), 1);
+        go.send(()).unwrap();
+
+        let mut rooms = Vec::new();
+        for other in others {
+            rooms.push(other.await.unwrap().unwrap());
+        }
+        assert!(rooms.iter().all(|r| Arc::ptr_eq(r, &rooms[0])));
+        assert_eq!(imports.load(Ordering::SeqCst), 3, "one load of three rows");
+    }
+
+    #[tokio::test]
+    async fn a_room_deleted_while_it_loads_stays_deleted() {
+        let (_tmp, st) = relay(LONG);
+        on_load(&st, |st| {
+            let db = st.db.try_lock().expect("the database is free");
+            db.execute("DELETE FROM rooms WHERE room_id = 'r'", [])
+                .unwrap();
+        });
+        let loaded = get_or_load_room(&st, "r").await;
+        assert_eq!(loaded.err(), Some(StatusCode::NOT_FOUND));
+        assert_eq!(in_memory(&st), 0);
+    }
+
+    #[tokio::test]
+    async fn the_timer_frees_rooms_and_ends_with_the_relay() {
+        let (_tmp, st) = relay(Duration::from_millis(1));
+        get_or_load_room(&st, "r").await.unwrap();
+        for _ in 0..1000 {
+            if in_memory(&st) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(in_memory(&st), 0);
+
+        let weak = Arc::downgrade(&st);
+        drop(st);
+        for _ in 0..1000 {
+            if weak.strong_count() == 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("something still holds the relay");
     }
 }
