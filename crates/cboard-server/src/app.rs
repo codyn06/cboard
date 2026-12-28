@@ -418,8 +418,8 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
     }
     if start_background && tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
-        // Phase B of the scene migration: legacy rows written since the last start (the board
-        // and journal MCP tools still write them) are added to each project's scene.
+        // Phase B of the scene migration: legacy rows written since the last start (sync with
+        // an older version and `cboard db import` still write them) are added to each project's scene.
         let st = Arc::clone(&state);
         tokio::spawn(async move {
             let found = blocking(&st, |st| Ok(st.scene.projects_to_catch_up())).await;

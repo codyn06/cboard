@@ -1278,7 +1278,7 @@ async fn a_refused_change_with_missing_history_does_not_spoil_a_good_one() {
 async fn a_deleted_import_does_not_come_back() {
     let db = legacy_db();
     migrate_all(&db).unwrap();
-    let store = SceneStore::new(db.clone());
+    let store = SceneStore::new(db.clone()).with_compact_after(2);
     let old = |rows: Vec<cboard_sync::scene::SceneRow>| -> Vec<String> {
         rows.into_iter()
             .filter(|r| r.legacy_id.is_some())
@@ -1292,6 +1292,22 @@ async fn a_deleted_import_does_not_come_back() {
     assert!(left < before.len());
     store.catch_up_legacy(P).await.unwrap();
     assert_eq!(old(scene_rows(&store).await).len(), left);
+
+    // The next start reads the deletion from the log, a later one from the snapshot.
+    for round in 0..2 {
+        let log: i64 = db
+            .writer()
+            .query_row("SELECT count(*) FROM project_crdt_oplog", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(log == 0, round == 1, "{log}");
+        let store = SceneStore::new(db.clone()).with_compact_after(2);
+        store.catch_up_legacy(P).await.unwrap();
+        assert_eq!(old(scene_rows(&store).await).len(), left, "round {round}");
+        store
+            .write_ops(P, &title("x"), Origin::Local)
+            .await
+            .unwrap();
+    }
 }
 
 const Q: &str = "019a4000-0000-7000-8000-0000000000cc";

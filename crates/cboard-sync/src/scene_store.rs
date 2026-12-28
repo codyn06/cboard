@@ -127,7 +127,8 @@ type Slot = Arc<tokio::sync::Mutex<Option<Loaded>>>;
 /// A scene on its way out of memory.
 pub struct IdleScene(#[allow(dead_code)] Loaded);
 
-/// The older rows are matched by the `legacy_id` that `add_legacy` gives their nodes.
+/// The older rows are matched by the `legacy_id` that `add_legacy` gives their nodes. A project with
+/// a deleted import is found every time, because only its document knows of the deletion.
 const CATCH_UP_SQL: &str = "
 SELECT p.id FROM projects p
  WHERE EXISTS (
