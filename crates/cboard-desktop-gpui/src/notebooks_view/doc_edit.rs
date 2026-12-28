@@ -2014,7 +2014,9 @@ impl NotebooksView {
                     Err(e) => {
                         view.ed.failures += 1;
                         view.ed.again = false;
-                        view.ed.switch_to = None;
+                        if view.ed.switch_to.take().is_some() {
+                            view.reveal = None;
+                        }
                         view.ed.create_after = false;
                         if view.ed.failures <= MAX_RETRIES {
                             view.error = Some(format!("Could not save, trying again: {e}"));

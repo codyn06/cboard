@@ -178,6 +178,8 @@ struct Reveal {
     notebook: String,
     page: Option<String>,
     block: Option<String>,
+    /// Frames spent waiting for the block to be painted.
+    frames: u8,
 }
 
 /// The open popover of a width dot: the slot it sets and its slider.
@@ -1552,6 +1554,7 @@ impl NotebooksView {
             notebook: id.to_owned(),
             page,
             block,
+            frames: 0,
         });
         self.select_notebook(id, cx);
         // Deleted, or made since the list was read: only a new read can tell.
@@ -1607,21 +1610,34 @@ impl NotebooksView {
         }
     }
 
+    fn block_to_reveal(&self) -> Option<String> {
+        let reveal = self.reveal.as_ref()?;
+        let open = self.state.selection.notebook.as_ref() == Some(&reveal.notebook);
+        if !open || self.state.pages.is_empty() {
+            return None;
+        }
+        reveal.block.clone()
+    }
+
     /// Scrolls to the text block asked for, one frame after its page.
     fn reveal_block(&mut self, window: &mut Window) {
-        let Some(block) = self.reveal.as_ref().and_then(|r| r.block.clone()) else {
+        let Some(block) = self.block_to_reveal() else {
             return;
         };
-        if self.state.pages.is_empty() {
-            return;
-        }
         let paged = !self.documents && self.pending_scroll.is_some();
         match self.block_top(&block).filter(|_| !paged) {
             Some(top) => {
                 self.reveal = None;
                 self.scroll_into_view(top);
             }
-            None => window.request_animation_frame(),
+            None => {
+                // One that never shows must not keep the window drawing.
+                self.reveal = self.reveal.take().filter(|r| r.frames < 120);
+                if let Some(reveal) = &mut self.reveal {
+                    reveal.frames += 1;
+                    window.request_animation_frame();
+                }
+            }
         }
     }
 
@@ -9199,5 +9215,34 @@ mod tests {
         let error = view.read_with(cx, |v, _| v.last_error());
         assert_eq!(error.as_deref(), Some("That notebook is no longer here."));
         server.shutdown();
+    }
+    #[gpui_kit::test]
+    fn a_place_waits_for_the_save_before_it_and_is_dropped_when_that_fails(
+        cx: &mut TestAppContext,
+    ) {
+        let mut t = Served::open(cx);
+        let ops = crate::notebooks_model::create_document_ops("Other");
+        t.rt.block_on(t.reader.write_scene_ops(&t.project, ops))
+            .unwrap();
+        t.edit(cx, |v, cx| v.refresh(cx));
+        until(cx, "the other one is not listed", |cx| {
+            t.view.read_with(cx, |v, _| v.state.list.len() == 2)
+        });
+        let other = t.view.read_with(cx, |v, _| {
+            let list = &v.state.list;
+            list.iter().find(|n| n.id != t.nb).unwrap().id.clone()
+        });
+        t.faults.plan(&[Fault::Refuse]);
+        t.save(cx, "One");
+        t.edit(cx, |v, cx| {
+            v.open_at(&other, None, Some("7@7".into()), cx);
+            assert!(v.ed.switch_to.is_some() && v.reveal.is_some());
+            assert_eq!(v.block_to_reveal(), None, "its document is not open yet");
+        });
+        t.wait_for_failure(cx, 1);
+        t.view.read_with(cx, |v, _| assert!(v.reveal.is_none()));
+        t.wait_for_save(cx);
+        assert_eq!(t.stored(), ["One"]);
+        t.server.shutdown();
     }
 }

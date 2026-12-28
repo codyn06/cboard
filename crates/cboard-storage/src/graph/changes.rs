@@ -77,6 +77,12 @@ fn shown() -> String {
 const PREVIOUS: &str =
     "SELECT max(graph_revision) FROM graph_nodes WHERE project_id=:pid AND graph_revision<:before";
 
+/// The same among current public nodes, which are all a reader without project context can see.
+const PREVIOUS_PUBLIC: &str = "SELECT max(g.graph_revision) FROM graph_node_public mk
+     CROSS JOIN graph_node_heads h ON h.project_id=mk.project_id AND h.id=mk.node_id
+     CROSS JOIN graph_nodes g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision
+     WHERE mk.project_id=:pid AND g.graph_revision<:before";
+
 fn step_sql() -> String {
     // CROSS JOIN keeps the revision index on the outside.
     format!(
@@ -116,7 +122,8 @@ impl Reader<'_> {
 
 /// The entries of one page and whether older ones exist.
 fn entries(s: &Session<'_>, limit: usize, mut before: i64) -> GResult<(Vec<Entry>, bool)> {
-    let (previous, step) = (PREVIOUS, step_sql());
+    let previous = if s.ctx { PREVIOUS } else { PREVIOUS_PUBLIC };
+    let step = step_sql();
     let mut out: Vec<Entry> = Vec::new();
     loop {
         let revision = s

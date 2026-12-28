@@ -173,7 +173,8 @@ impl<'a> Scene<'a> {
             false => ("project_id", "kind"),
         };
         for kinds in [
-            "'NotebookDoc','SpatialCanvas','Frame'",
+            "'NotebookDoc','SpatialCanvas','Frame','Group','VectorPath','BooleanOp','ImageNode',
+             'ComponentMaster','ComponentInstance','VariantSet'",
             "'RichBlock','TextNode'",
         ] {
             let mut stmt = self.conn.prepare_cached(&format!(
@@ -188,6 +189,10 @@ impl<'a> Scene<'a> {
                     self.truncated = true;
                     continue;
                 }
+                let (title, text): (String, String) = (row.get(1)?, row.get(2)?);
+                if !self.matches_plain(&[&title, &text]) {
+                    continue;
+                }
                 let id: String = row.get(0)?;
                 let Some((group, mut hit)) = self.place(&id)? else {
                     continue;
@@ -196,7 +201,6 @@ impl<'a> Scene<'a> {
                     under.insert(parent, group);
                 }
                 if self.groups[group].len() < self.limit {
-                    let (title, text): (String, String) = (row.get(1)?, row.get(2)?);
                     hit["snippet"] = snippet(&[&text, &title], self.query);
                     self.groups[group].push(hit);
                 } else {
@@ -208,6 +212,15 @@ impl<'a> Scene<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Whether a match stands in the text people read, not only in a link's id.
+    fn matches_plain(&self, texts: &[&str]) -> bool {
+        let query = self.query.to_lowercase();
+        texts.iter().all(|t| !t.contains("[["))
+            || texts
+                .iter()
+                .any(|t| without_links(t).to_lowercase().contains(&query))
     }
 
     fn node(&mut self, id: &str) -> rusqlite::Result<Option<Rc<Node>>> {
@@ -411,6 +424,27 @@ fn or_untitled<'a>(title: &'a str, untitled: &'a str) -> &'a str {
     }
 }
 
+/// `text` without its `[[cite:…]]` and `[[wikilink:…]]` tokens, which the app draws as chips.
+fn without_links(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find("[[") {
+        let token = &rest[at + 2..];
+        let link = token.starts_with("cite:") || token.starts_with("wikilink:");
+        match token.find("]]").filter(|_| link) {
+            Some(end) => {
+                out.push_str(&rest[..at]);
+                rest = &token[end + 2..];
+            }
+            None => {
+                out.push_str(&rest[..at + 2]);
+                rest = token;
+            }
+        }
+    }
+    out + rest
+}
+
 fn lower(c: char) -> char {
     c.to_lowercase().next().unwrap_or(c)
 }
@@ -419,7 +453,8 @@ fn lower(c: char) -> char {
 /// words, split around the match. With no match, the start of the first text that is not empty.
 fn snippet(texts: &[&str], query: &str) -> Value {
     let flat = |t: &str| -> Vec<char> {
-        t.split_whitespace()
+        without_links(t)
+            .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
             .chars()

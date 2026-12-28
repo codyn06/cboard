@@ -8,6 +8,7 @@ use crate::{
 use gpui_kit::Context;
 
 const PAGE_GONE: &str = "That page is no longer here.";
+pub(super) const LAYER_GONE: &str = "That layer is no longer here.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
@@ -73,6 +74,8 @@ impl CboardApp {
                 if scene.get(&layer).is_some() {
                     self.select_layers(vec![layer.clone()], true, cx);
                     self.zoom_to_layer_from_rail(&layer, cx);
+                } else {
+                    self.toast(ToastKind::Info, LAYER_GONE, cx);
                 }
             }
             (_, layer) if here || self.pages.iter().any(|p| p.id == page) => {

@@ -169,7 +169,10 @@ fn linked_body(body: &str, citations: &[Citation]) -> String {
         let mark = t.chars().next().filter(|c| matches!(c, '`' | '~'));
         let n = mark.map_or(0, |m| t.chars().take_while(|c| *c == m).count());
         match (fence, mark) {
-            (None, Some(m)) if n >= 3 && line.len() - t.len() <= 3 => {
+            // Backticks again on the line make it a code span, not a fence.
+            (None, Some(m))
+                if n >= 3 && line.len() - t.len() <= 3 && !(m == '`' && t[n..].contains('`')) =>
+            {
                 link_prose(&std::mem::take(&mut prose), citations, &mut out);
                 fence = Some((m, n));
                 out.push_str(line);

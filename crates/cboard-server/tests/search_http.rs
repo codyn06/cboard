@@ -258,3 +258,46 @@ async fn each_group_is_capped_and_the_project_is_checked() {
         assert_ne!(found.status, 200, "{visibility}");
     }
 }
+
+#[tokio::test]
+async fn named_layers_are_found_and_link_markup_is_not_text() {
+    let (mut app, p) = owner_app().await;
+    let id = "019a4000-0000-7000-8000-00000000beef";
+    let r = write(
+        &mut app,
+        &p,
+        json!([
+            {"op": "create", "kind": "SpatialCanvas", "client_id": "c", "meta": {"title": "Screens", "surface": "design"}},
+            {"op": "create", "kind": "VectorPath", "client_id": "v", "parent": "$c", "meta": {"name": "Header logo", "x": 0, "y": 0, "w": 10, "h": 10}},
+            {"op": "create", "kind": "NotebookDoc", "client_id": "nb", "meta": {"title": "N", "format": "document"}},
+            {"op": "create", "kind": "SpatialCanvas", "client_id": "pg", "parent": "$nb", "meta": {"template": "doc"}},
+            {"op": "create", "kind": "RichBlock", "parent": "$pg", "text": format!("See the plan [[cite:{id}]] for more"), "meta": {"block": "paragraph"}}
+        ]),
+    )
+    .await;
+    let hits = search(&mut app, &p, "header logo").await;
+    assert_eq!(hits.len(), 1, "{hits:#?}");
+    assert_eq!(hits[0]["layer"], made(&r, "v"));
+    let hits = search(&mut app, &p, "plan").await;
+    assert_eq!(hits[0]["snippet"]["after"], " for more", "{hits:#?}");
+    for q in ["cite", "beef", "ci"] {
+        assert!(search(&mut app, &p, q).await.is_empty(), "{q}");
+    }
+}
+
+/// A common word fills the ranked candidates; the node named after it must still come first.
+#[tokio::test]
+async fn a_title_match_is_first_among_many() {
+    let (mut app, p) = owner_app().await;
+    let other = app.project("Other").await;
+    let busy = vec![("claim", "Note", "otter otter otter otter"); 2100];
+    seed(&app, &other, &busy);
+    // Long and first written, so neither index ranks or lists it near the top.
+    let long = "otter ".to_owned() + &"filler words here ".repeat(60);
+    let title = "Otter plan with a rather long title around it";
+    let mut own = vec![("decision", title, long.as_str())];
+    own.extend(busy);
+    let ids = seed(&app, &p, &own);
+    let hits = search(&mut app, &p, "otter").await;
+    assert_eq!(of(&hits, "graph")[0]["id"], ids[0].as_str());
+}

@@ -197,3 +197,61 @@ async fn changes_show_a_public_reader_only_public_nodes_and_no_names() {
     let r = graph_send(&mut w.app, "GET", &private, None, None, vec![], false).await;
     assert_ne!(r.status, 200);
 }
+
+#[tokio::test]
+async fn changes_tell_a_public_reader_nothing_of_what_was_or_is_hidden() {
+    let mut w = World::new().await;
+    let (public, token) = (w.public.clone(), w.pubtok.clone());
+    let path = format!("/v1/graph/projects/{public}/contributions");
+    let mut apply = async |id: &str, mut body: Value| {
+        body["contributionId"] = json!(id);
+        let r = graph_post(&mut w.app, &path, &token, &body).await.json();
+        assert_eq!(r["status"], "applied", "{r}");
+        r["nodeIds"][0].clone()
+    };
+    let revise = |id: &Value, revision: i64, mut change: Value| {
+        change["nodeId"] = id.clone();
+        change["expectedRevision"] = json!(revision);
+        change["provenance"] = source();
+        json!({"revisions": [change]})
+    };
+    let mut open = node("decision", "Always public");
+    open["public"] = json!(true);
+    apply("p1", json!({"nodes": [open]})).await;
+    let late = apply("p2", json!({"nodes": [node("decision", "Secret draft")]})).await;
+    apply(
+        "p3",
+        revise(&late, 1, json!({"title": "Fit to print", "public": true})),
+    )
+    .await;
+    let mut gone = node("task", "Taken back");
+    gone["public"] = json!(true);
+    let gone = apply("p4", json!({"nodes": [gone]})).await;
+    apply(
+        "p5",
+        revise(
+            &gone,
+            1,
+            json!({"lifecycle": "withdrawn", "reason": "Wrong"}),
+        ),
+    )
+    .await;
+    apply("p6", json!({"nodes": [node("task", "Members only")]})).await;
+
+    let mut titles = Vec::new();
+    let mut cursor = String::new();
+    loop {
+        let path = format!("/v1/graph/projects/{public}/changes?limit=1{cursor}");
+        let r = graph_send(&mut w.app, "GET", &path, None, None, vec![], false).await;
+        let page = r.json();
+        for item in page["items"].as_array().unwrap() {
+            assert_eq!((&item["total"], &item["more"]), (&json!(1), &json!(0)));
+            titles.push(item["nodes"][0]["title"].as_str().unwrap().to_owned());
+        }
+        let Some(next) = page["nextCursor"].as_str() else {
+            break;
+        };
+        cursor = format!("&cursor={next}");
+    }
+    assert_eq!(titles, ["Fit to print", "Always public"]);
+}

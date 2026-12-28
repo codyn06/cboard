@@ -10076,10 +10076,42 @@ fn a_place_on_the_canvas_selects_its_layer(cx: &mut TestAppContext) {
         assert_eq!(app.current_surface(), Surface::Canvas);
         assert_eq!(app.selected_layer_id(), Some("rect-card"));
     });
+    open_destination(cx, window, &app, place("page-1", "deleted"));
+    step(cx, window, |_, cx| {
+        let toasts = app.read(cx).toasts();
+        assert_eq!(toasts[0].message, "That layer is no longer here.");
+        let id = toasts[0].id;
+        app.update(cx, |a, cx| a.dismiss_toast(id, cx));
+    });
     open_destination(cx, window, &app, place("gone", "x"));
     step(cx, window, |_, cx| {
         assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
         let toasts = app.read(cx).toasts();
         assert_eq!(toasts[0].message, "That page is no longer here.");
+    });
+}
+
+#[gpui_kit::test]
+fn leaving_my_documents_for_the_pages_from_agents_stops_its_editor(cx: &mut TestAppContext) {
+    let (window, app, _) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .is_editing_block());
+        window.click("docs-tab-agents", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).is_palette_open());
+        assert!(app.read(cx).user_docs_view().is_none());
     });
 }

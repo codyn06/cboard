@@ -1717,6 +1717,7 @@ impl CboardApp {
                         );
                     }
                     Err(err) => {
+                        self.pending_main = None;
                         self.viewport.update(cx, |vp, cx| {
                             vp.set_loading(false, cx);
                             vp.set_error(Some(err), cx);
@@ -2399,6 +2400,8 @@ impl CboardApp {
                 if scene_arc.get(&main).is_some() {
                     self.select_layers(vec![main.clone()], true, cx);
                     self.zoom_to_layer_from_rail(&main, cx);
+                } else {
+                    self.toast(ToastKind::Info, open::LAYER_GONE, cx);
                 }
             }
         } else {
@@ -5469,11 +5472,9 @@ impl Render for CboardApp {
                 self.saved_graph_state = Some(graph.read(cx).save_state(cx));
             }
         }
-        if self.surface != Surface::Documents {
+        if self.surface != Surface::Documents || self.docs_tab == DocsTab::Agents {
             self.docs = None;
             self.leave_user_docs(cx);
-        } else if self.docs_tab == DocsTab::Agents {
-            self.docs = None;
         } else if self.docs_mine() {
             self.docs = None;
             if let Some(project) = self.active_project_id.clone() {
@@ -5795,7 +5796,7 @@ impl Render for CboardApp {
                 }
                 // Ctrl+K is Link while a document block is open (a binding without a context
                 // outranks one with it, so the redirect lives here). Escape then Ctrl+K opens the palette.
-                if this.surface == Surface::Documents && !this.palette_open {
+                if this.surface == Surface::Documents && this.docs_mine() && !this.palette_open {
                     if let Some(docs) = this.user_docs.clone() {
                         if docs.read(cx).is_editing_block() || docs.read(cx).doc_all() {
                             docs.update(cx, |n, cx| {
@@ -5815,6 +5816,7 @@ impl Render for CboardApp {
                 // Ctrl+\ is Clear formatting while a document block is open (this binding has no
                 // context, so it outranks the Documents view's own).
                 if this.surface == Surface::Documents
+                    && this.docs_mine()
                     && !this.palette_open
                     && this.modal.is_none()
                     && this.share.is_none()

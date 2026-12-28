@@ -30,6 +30,8 @@ fn citations_become_numbered_links_and_raw_html_is_shown_as_text() {
     let out = linked_body(&body, &cites);
     assert!(out.starts_with(&format!("One.[\\[1\\]](#cboard-cite-{A}) Two \\[2\\].\n\n")));
     assert!(out.contains("`code [1] <b>`"), "{out}");
+    let inline = linked_body(&format!("```cargo test``` runs it [[cite:{B}]]"), &cites);
+    assert_eq!(inline, "```cargo test``` runs it \\[2\\]");
     assert!(
         out.contains("```\n<i>[[cite:"),
         "a fence is left alone: {out}"

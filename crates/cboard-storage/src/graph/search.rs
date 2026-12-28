@@ -441,27 +441,34 @@ fn build_literal(text: &str) -> FtsQuery {
 
 /// The statement of [`read::Reader::search_text`]: rows matched by the FTS expression or, when
 /// `substring` is set, by the text itself; rows that hold the text in their title first. At most
-/// `:cap` rows of each index are ranked.
+/// `:cap` rows of each index are ranked, so matches in this project's current titles come from a
+/// set of their own: they go first however common the word is.
 fn text_sql(substring: bool) -> String {
     let (more, matched) = if substring {
         (
             "UNION SELECT row_id FROM (SELECT rowid AS row_id FROM graph_nodes_tri WHERE graph_nodes_tri MATCH :triq ORDER BY rowid DESC LIMIT :cap)",
-            "(f.row_id IS NOT NULL OR instr(lower(g.title||' '||g.body), lower(:text))>0)",
+            "(f.row_id IS NOT NULL OR n.row_id IS NOT NULL OR instr(lower(g.title||' '||g.body), lower(:text))>0)",
         )
     } else {
         ("", "1")
     };
     format!(
         "WITH f AS MATERIALIZED (SELECT rowid AS row_id, bm25(graph_nodes_fts) AS b FROM graph_nodes_fts WHERE graph_nodes_fts MATCH :wq ORDER BY rank LIMIT :cap),
-         c AS (SELECT row_id FROM f {more})
+         n AS MATERIALIZED (SELECT g.row_id, bm25(graph_nodes_fts) AS b FROM graph_nodes_fts
+             CROSS JOIN graph_nodes g ON g.row_id=graph_nodes_fts.rowid
+             CROSS JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+             WHERE graph_nodes_fts MATCH :nq AND g.project_id=:pid
+             ORDER BY instr(lower(g.title), lower(:text))>0 DESC, b LIMIT :cap),
+         c AS (SELECT row_id FROM f UNION SELECT row_id FROM n {more})
          SELECT g.id, g.type, g.title, g.body FROM c
          CROSS JOIN graph_nodes g ON g.row_id=c.row_id
          CROSS JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
          JOIN graph_node_types t ON t.type=g.type
          LEFT JOIN f ON f.row_id=g.row_id
+         LEFT JOIN n ON n.row_id=g.row_id
          WHERE g.project_id=:pid AND t.layer NOT IN ('project_context','documents') AND g.lifecycle='active'
            AND (:ctx OR {visible}) AND {matched}
-         ORDER BY {demoted}, instr(lower(g.title), lower(:text))>0 DESC, coalesce(-f.b/(1-f.b),0) DESC, g.id
+         ORDER BY {demoted}, instr(lower(g.title), lower(:text))>0 DESC, coalesce(f.b,n.b,0), g.id
          LIMIT :lim",
         visible = public_visible("g", "t"),
         demoted = read::demoted("g", true),
@@ -483,13 +490,16 @@ impl read::Reader<'_> {
         self.read(false, |s| {
             let run = |wq: Option<&str>, tri: Option<&str>| {
                 let sql = text_sql(tri.is_some());
+                // An empty phrase matches nothing.
+                let words = wq.unwrap_or("\"\"");
+                let title = format!("{{title}} : ({words})");
                 let mut hits = Vec::new();
                 // A negative LIMIT is no limit.
                 for cap in [CANDIDATES, -1] {
                     let params: Params = vec![
                         (":text", opt(Some(text))),
-                        // An empty phrase matches nothing.
-                        (":wq", opt(Some(wq.unwrap_or("\"\"")))),
+                        (":wq", opt(Some(words))),
+                        (":nq", opt(Some(&title))),
                         (":triq", opt(tri)),
                         (":cap", Sql::Integer(cap)),
                         (":lim", Sql::Integer(limit)),

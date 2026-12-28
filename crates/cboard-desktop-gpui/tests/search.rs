@@ -171,7 +171,7 @@ fn the_palette_finds_text_and_opens_the_place(cx: &mut TestAppContext) {
             && cx.read(|cx| ui.app.read(cx).selected_layer_id() == Some(layer.as_str()))
     });
     cx.read(|cx| assert_eq!(ui.app.read(cx).active_page_id(), Some(canvas.as_str())));
-    assert!(!ui.shows(cx, "palette-modal"));
+    cx.read(|cx| assert!(!ui.app.read(cx).is_palette_open()));
 
     ui.press(cx, "ctrl-k");
     ui.type_query(cx, "heron");
