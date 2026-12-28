@@ -15,11 +15,18 @@ use std::{
     fs::{self, File, OpenOptions},
     io,
     path::{Path, PathBuf},
+    sync::{mpsc, Arc, Mutex, MutexGuard},
     time::Duration,
 };
 
 pub const DIR_NAME: &str = "backups";
 const LOCK_FILE: &str = ".lock";
+const HOUR_MS: i64 = 3_600_000;
+const DAY_MS: i64 = 24 * HOUR_MS;
+/// Later than any test or short command runs.
+const FIRST_CHECK: Duration = Duration::from_secs(60);
+const NEXT_CHECK: Duration = Duration::from_secs(3600);
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Daily,
@@ -81,6 +88,20 @@ pub fn dir_for(db_path: &Path) -> PathBuf {
 pub fn copy(db_path: &Path, kind: Kind, env: &Env<'_>) -> Result<PathBuf, DbError> {
     let _lock = lock(db_path)?;
     copy_locked(db_path, kind, env)
+}
+
+/// Makes a daily copy when the newest one is a day old.
+pub fn daily_if_due(db_path: &Path, env: &Env<'_>) -> Result<Option<PathBuf>, DbError> {
+    let _lock = lock(db_path)?;
+    // A copy from ahead of the clock does not count, or a clock set back would stop the copies.
+    let fresh = list(&dir_for(db_path)).iter().any(|c| {
+        let age = env.now.unix_ms() - c.at.unix_ms();
+        c.kind == Kind::Daily && age > -HOUR_MS && age < DAY_MS
+    });
+    if fresh {
+        return Ok(None);
+    }
+    copy_locked(db_path, Kind::Daily, env).map(Some)
 }
 
 /// One process at a time copies, removes or migrates. Released when the file is dropped.
@@ -261,6 +282,14 @@ fn list(dir: &Path) -> Vec<Copy> {
         .collect()
 }
 
+/// The time of the newest copy, preferring those not ahead of the clock.
+fn newest(dir: &Path, now: Timestamp) -> Option<Timestamp> {
+    list(dir)
+        .iter()
+        .map(|c| c.at)
+        .max_by_key(|&at| (at <= now, at))
+}
+
 /// Keeps the last copies of each kind, then stays under the size limit. `made` is never removed.
 fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
     let mut copies = list(dir);
@@ -299,6 +328,92 @@ fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
             total -= c.bytes;
         }
     }
+}
+
+/// What the running app shows about the daily copy.
+#[derive(Debug, Clone, Default)]
+pub struct CopyStatus(Arc<Mutex<State>>);
+
+#[derive(Debug, Default)]
+struct State {
+    last_copy: Option<Timestamp>,
+    error: Option<String>,
+    untold: bool,
+}
+
+impl CopyStatus {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub fn last_copy(&self) -> Option<Timestamp> {
+        self.state().last_copy
+    }
+
+    /// Why the last attempt failed; None after one that worked.
+    pub fn error(&self) -> Option<String> {
+        self.state().error.clone()
+    }
+
+    pub fn copied(&self, at: Timestamp) {
+        let mut state = self.state();
+        state.last_copy = Some(at);
+        state.error = None;
+        state.untold = false;
+    }
+
+    pub fn failed(&self, why: String) {
+        let mut state = self.state();
+        state.untold |= state.error.is_none();
+        state.error = Some(why);
+    }
+
+    /// The reason, once for each run of failures.
+    pub fn take_new_failure(&self) -> Option<String> {
+        let mut state = self.state();
+        std::mem::take(&mut state.untold)
+            .then(|| state.error.clone())
+            .flatten()
+    }
+}
+
+/// One check of the daily copy.
+pub fn tick(db_path: &Path, env: &Env<'_>, status: &CopyStatus) {
+    match daily_if_due(db_path, env) {
+        Ok(Some(_)) => status.copied(env.now),
+        Ok(None) => {
+            if let Some(at) = newest(&dir_for(db_path), env.now) {
+                status.copied(at);
+            }
+        }
+        Err(e) => {
+            cboard_core::log_error!("cboard: the daily database copy failed: {e}");
+            status.failed(e.to_string());
+        }
+    }
+}
+
+/// Stops the daily copies when dropped, without waiting for one in progress.
+pub struct DailyCopies(#[allow(dead_code)] mpsc::Sender<()>);
+
+/// Checks on its own thread, soon after the start and then each hour.
+pub fn start_daily(db_path: PathBuf, status: CopyStatus) -> DailyCopies {
+    let (stop, stopped) = mpsc::channel::<()>();
+    if let Some(at) = newest(&dir_for(&db_path), SystemClock.now()) {
+        status.copied(at);
+    }
+    let thread = std::thread::Builder::new().name("cboard-copies".into());
+    let spawned = thread.spawn(move || {
+        let mut wait = FIRST_CHECK;
+        while stopped.recv_timeout(wait) == Err(mpsc::RecvTimeoutError::Timeout) {
+            tick(&db_path, &Env::system(), &status);
+            wait = NEXT_CHECK;
+        }
+    });
+    if let Err(e) = spawned {
+        cboard_core::log_error!("cboard: no daily database copies: {e}");
+    }
+    DailyCopies(stop)
 }
 
 #[cfg(windows)]

@@ -1,6 +1,6 @@
 use cboard_core::{error::DbCode, time::Timestamp};
 use cboard_storage::{
-    copies::{self, Env, Kind, Limits},
+    copies::{self, CopyStatus, Env, Kind, Limits},
     migrate::{migrate, migrate_with_env, migrate_with_hook},
     Db, DbError,
 };
@@ -11,7 +11,8 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
-const DAY: i64 = 24 * 3_600_000;
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 24 * HOUR;
 /// 2026-01-10T12:00:00Z.
 const NOON: i64 = 1_768_046_400_000;
 
@@ -212,6 +213,43 @@ fn past_the_size_limit_the_oldest_go_first_and_the_newest_stays() {
 }
 
 #[test]
+fn a_daily_copy_is_made_once_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _db) = with_notes(dir.path(), 5);
+    let due = |ms| copies::daily_if_due(&path, &env(ms)).unwrap().is_some();
+    assert!(due(NOON));
+    assert!(!due(NOON + 23 * HOUR));
+    assert!(due(NOON + 24 * HOUR));
+    // A migration copy does not count.
+    copies::copy(&path, Kind::Migration, &env(NOON + 3 * DAY)).unwrap();
+    assert!(due(NOON + 3 * DAY + HOUR));
+}
+
+#[test]
+fn a_clock_set_back_neither_stops_copies_nor_removes_the_new_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _db) = with_notes(dir.path(), 5);
+    // Seven copies from a clock that was a year ahead.
+    for i in 0..7 {
+        copies::copy(&path, Kind::Daily, &env(NOON + (365 + i) * DAY)).unwrap();
+    }
+    for i in 0..3 {
+        let made = copies::daily_if_due(&path, &env(NOON + i * DAY)).unwrap();
+        assert!(made.is_some(), "day {i}");
+        assert!(copies::daily_if_due(&path, &env(NOON + i * DAY + HOUR))
+            .unwrap()
+            .is_none());
+    }
+    let left = names(&path);
+    assert_eq!(left.len(), 7);
+    for d in 10..=12 {
+        assert!(left.contains(&name(d, "daily")), "{left:?}");
+    }
+    // The oldest of the copies from ahead went first.
+    assert!(left[3].starts_with("cboard-2027-01-13"), "{left:?}");
+}
+
+#[test]
 fn too_little_space_makes_no_copy() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _db) = with_notes(dir.path(), 500);
@@ -375,6 +413,32 @@ fn migrate_makes_a_copy_too() {
     let (path, db) = half_migrated(dir.path());
     migrate(&db).unwrap();
     assert_eq!(names(&path).len(), 1);
+}
+
+#[test]
+fn the_status_reports_the_last_copy_and_tells_of_a_failure_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, _db) = with_notes(dir.path(), 5);
+    let status = CopyStatus::default();
+    copies::tick(&path, &env(NOON), &status);
+    assert_eq!(status.last_copy(), Some(Timestamp::from_unix_ms(NOON)));
+    assert_eq!(status.error(), None);
+
+    let none = |_: &Path| Ok(0);
+    let mut full = env(NOON + DAY);
+    full.free_space = &none;
+    copies::tick(&path, &full, &status);
+    assert!(status.take_new_failure().unwrap().contains("free space"));
+    copies::tick(&path, &full, &status);
+    assert_eq!(status.take_new_failure(), None);
+    assert!(status.error().unwrap().contains("free space"));
+    assert_eq!(status.last_copy(), Some(Timestamp::from_unix_ms(NOON)));
+
+    copies::tick(&path, &env(NOON + DAY + HOUR), &status);
+    assert_eq!(status.error(), None);
+    full.now = Timestamp::from_unix_ms(NOON + 3 * DAY);
+    copies::tick(&path, &full, &status);
+    assert!(status.take_new_failure().is_some());
 }
 
 #[cfg(unix)]

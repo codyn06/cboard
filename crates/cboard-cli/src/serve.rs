@@ -6,7 +6,7 @@ use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::{build_app, ensure_local_user, serve, ServerConfig};
 use cboard_storage::{
     access::{self, Principal},
-    Db,
+    copies, Db,
 };
 use cboard_sync::scene_store::migrate_all as migrate;
 use std::{io::Write, path::Path, sync::Arc, time::Instant};
@@ -204,6 +204,9 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     println!("cboard listening on {url} (ready in {elapsed_ms}ms)");
     let _ = std::io::stdout().flush();
 
+    // Held while serving; its errors reach stderr.
+    let _daily_copies =
+        copies::start_daily(cfg.data_dir.join(DB_FILE), copies::CopyStatus::default());
     serve(listener, app, shutdown_signal())
         .await
         .map_err(|e| e.to_string())

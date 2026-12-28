@@ -1,9 +1,12 @@
 use cboard_canvas::{Aabb, Point};
+use cboard_core::time::Timestamp;
 use cboard_desktop_gpui::{
     modal_view::AppModal,
     model::{ProjectEntry, Surface},
     prefs::{load_prefs, ThemePreference, GPUI_PREFS_FILE},
+    runtime::CopyStatus,
     scene::{CanvasTool, DesignPage, SceneNode, SceneResponse},
+    settings_view::copies_line,
     shell_view::{register_keybindings, CboardApp, LaunchConfig},
     theme::AppThemeMode,
 };
@@ -9898,5 +9901,83 @@ fn settings_has_a_button_that_opens_the_log_folder(cx: &mut TestAppContext) {
     assert!(
         url.starts_with("file://") && url.ends_with("/logs/"),
         "{url}"
+    );
+}
+
+/// Settings, with a status of the database copies from the embedded server.
+fn settings_with_copies(
+    cx: &mut TestAppContext,
+    copies: &CopyStatus,
+    dir: &std::path::Path,
+) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let config = LaunchConfig {
+        data_dir: Some(dir.to_path_buf()),
+        copies: Some(copies.clone()),
+        ..LaunchConfig::default()
+    };
+    let (window, app) = mount_notebooks_with(cx, config);
+    step(cx, window, |window, cx| {
+        window.click("settings-btn", cx);
+    });
+    (window, app)
+}
+
+#[gpui_kit::test]
+fn settings_shows_the_last_database_copy_and_opens_its_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let copies = CopyStatus::default();
+    copies.copied(Timestamp::from_unix_ms(1_768_046_400_000));
+    let (window, _app) = settings_with_copies(cx, &copies, dir.path());
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-copies-last").is_some());
+        assert!(window.try_find("settings-copies-error").is_none());
+        window.click("settings-open-copies", cx);
+    });
+    assert!(dir.path().join("backups").is_dir());
+    let url = cx.opened_url().expect("folder opened");
+    assert!(url.ends_with("/backups/"), "{url}");
+}
+
+#[gpui_kit::test]
+fn a_failed_database_copy_is_shown_in_settings_and_told_once(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let copies = CopyStatus::default();
+    let (window, app) = settings_with_copies(cx, &copies, dir.path());
+    let told = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(10));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            app.read(cx)
+                .toasts()
+                .iter()
+                .filter(|t| t.message.contains("not enough free space"))
+                .count()
+        })
+    };
+    copies.failed("not enough free space".into());
+    assert_eq!(told(cx), 1);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-copies-error").is_some());
+        assert!(window.try_find("settings-copies-last").is_none());
+    });
+    // The next hour fails too.
+    copies.failed("not enough free space".into());
+    assert_eq!(told(cx), 0);
+}
+
+#[test]
+fn the_database_copies_line_says_when_or_why_not() {
+    let at = Some(Timestamp::from_unix_ms(1_768_046_400_000));
+    assert_eq!(copies_line(at, None), "Last copy: 2026-01-10 12:00 UTC.");
+    assert_eq!(
+        copies_line(None, None),
+        "No copy yet. The first is made a minute after start."
+    );
+    assert_eq!(
+        copies_line(at, Some("not enough free space")),
+        "The last copy failed: not enough free space"
     );
 }

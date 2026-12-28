@@ -6,6 +6,7 @@ use crate::{
     theme::{live_on, AppThemeMode, Palette},
     update::RELEASE_NOTES_URL,
 };
+use cboard_core::time::Timestamp;
 use gpui_kit::{
     assets::IconName as AssetIcon,
     component::{
@@ -29,6 +30,8 @@ pub struct SettingsViewProps<'a> {
     pub server_url: &'a str,
     pub embedded_server: bool,
     pub data_dir: Option<&'a str>,
+    /// The last database copy and why the last one failed; None without an embedded server.
+    pub copies: Option<(Option<Timestamp>, Option<String>)>,
     pub server_healthy: Option<bool>,
     pub session_name: &'a str,
     pub project_role: Option<&'a str>,
@@ -374,6 +377,10 @@ fn render_general_card(
         .when(props.data_dir.is_some(), |this| {
             this.child(render_log_row(p, cx))
         })
+        .when_some(
+            props.copies.as_ref().filter(|_| props.data_dir.is_some()),
+            |this, (last, error)| this.child(render_copies_row(p, *last, error.as_deref(), cx)),
+        )
         .when(props.embedded_server, |this| {
             this.child(render_tray_row(p, props, cx))
         })
@@ -393,6 +400,69 @@ fn render_general_card(
         card_title(p, AssetIcon::Monitor, "General"),
         body,
     )
+}
+
+/// When the last database copy was made, or why the last one failed.
+pub fn copies_line(last: Option<Timestamp>, error: Option<&str>) -> String {
+    match (error, last) {
+        (Some(why), _) => format!("The last copy failed: {why}"),
+        // `2026-01-10T12:00:00.000Z`, to the minute.
+        (None, Some(at)) => {
+            let at = at.to_string();
+            format!("Last copy: {} {} UTC.", &at[..10], &at[11..16])
+        }
+        (None, None) => "No copy yet. The first is made a minute after start.".to_owned(),
+    }
+}
+
+fn render_copies_row(
+    p: Palette,
+    last: Option<Timestamp>,
+    error: Option<&str>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let id = if error.is_some() {
+        "settings-copies-error"
+    } else {
+        "settings-copies-last"
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(p.text)
+                        .child("Database copies"),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .text_size(px(12.0))
+                        .text_color(if error.is_some() { p.danger } else { p.text_3 })
+                        .child(copies_line(last, error)),
+                ),
+        )
+        .child(
+            div().flex_none().child(
+                Button::new("settings-open-copies")
+                    .secondary()
+                    .small()
+                    .label("Open copies folder")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_copies_folder(cx))),
+            ),
+        )
+        .into_any_element()
 }
 
 fn render_log_row(p: Palette, cx: &mut Context<CboardApp>) -> AnyElement {
