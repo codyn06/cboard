@@ -1,6 +1,6 @@
 //! UI tests for measuring, column guides and copy as CSS (#420).
 
-use cboard_canvas::{measure, Point};
+use cboard_canvas::{measure, Aabb, Point};
 use cboard_desktop_gpui::{
     model::ProjectEntry,
     scene::{DesignPage, SceneNode, SceneResponse},
@@ -266,4 +266,99 @@ fn distances_are_dropped_in_a_drag_without_the_window_and_in_present(cx: &mut Te
         none,
         "Alt let go while presenting is not remembered"
     );
+}
+
+fn one_in_a_frame() -> Vec<SceneNode> {
+    let mut nodes = sample();
+    nodes.truncate(2);
+    nodes
+}
+
+impl Ui {
+    fn drag(&self, cx: &mut TestAppContext, from: (f64, f64), to: (f64, f64)) {
+        self.step(cx, |window, cx| {
+            let from = self.at(window, cx, from.0, from.1);
+            let to = self.at(window, cx, to.0, to.1);
+            window.drag(from, to, cx);
+        });
+    }
+
+    fn type_in(&self, cx: &mut TestAppContext, id: &'static str, text: &str) {
+        self.click_id(cx, id);
+        self.step(cx, |window, cx| {
+            window.press("ctrl-a", cx);
+            window.input(text, cx);
+        });
+        self.step(cx, |window, cx| window.press("enter", cx));
+    }
+
+    fn meta(&self, cx: &mut TestAppContext, id: &str, key: &str) -> Option<Value> {
+        self.step(cx, |_, cx| {
+            let scene = self.app.read(cx).scene().unwrap().clone();
+            scene.get(id).unwrap().node.meta.get(key).cloned()
+        })
+    }
+
+    fn boxed(&self, cx: &mut TestAppContext, id: &str) -> Aabb {
+        self.step(cx, |_, cx| {
+            self.app
+                .read(cx)
+                .scene()
+                .unwrap()
+                .get(id)
+                .unwrap()
+                .world
+                .unwrap()
+        })
+    }
+}
+
+#[gpui_kit::test]
+fn columns_are_set_in_the_inspector_and_snapped_to_while_shown(cx: &mut TestAppContext) {
+    let ui = Ui::new(cx, one_in_a_frame());
+    ui.click_id(cx, "layer-row-hero");
+    ui.click_id(cx, "inspector-columns-toggle");
+    assert_eq!(ui.meta(cx, "hero", "columns_shown"), Some(json!(true)));
+    ui.type_in(cx, "inspector-column-count", "4");
+    ui.type_in(cx, "inspector-column-margin", "20");
+    ui.type_in(cx, "inspector-column-gutter", "20");
+    for (key, value) in [
+        ("column_count", 4.0),
+        ("column_margin", 20.0),
+        ("column_gutter", 20.0),
+    ] {
+        assert_eq!(ui.meta(cx, "hero", key), Some(json!(value)), "{key}");
+    }
+    ui.type_in(cx, "inspector-column-count", "900");
+    assert_eq!(ui.meta(cx, "hero", "column_count"), Some(json!(64.0)));
+    ui.type_in(cx, "inspector-column-count", "4");
+
+    // Four columns of 80: 60..140, 160..240, 260..340, 360..440. A move 2 short of one.
+    ui.drag(cx, (100.0, 100.0), (198.0, 100.0));
+    assert_eq!(ui.boxed(cx, "a"), Aabb::from_xywh(160.0, 60.0, 100.0, 80.0));
+    // The right edge, 3 short of the third column's.
+    ui.drag(cx, (260.0, 100.0), (337.0, 100.0));
+    assert_eq!(ui.boxed(cx, "a"), Aabb::from_xywh(160.0, 60.0, 180.0, 80.0));
+
+    ui.click_id(cx, "layer-row-hero");
+    ui.click_id(cx, "inspector-columns-toggle");
+    assert_eq!(ui.meta(cx, "hero", "columns_shown"), None);
+    ui.drag(cx, (250.0, 100.0), (268.0, 100.0));
+    assert_eq!(ui.boxed(cx, "a").min.x, 178.0);
+    // The move, then the switch, are each one step.
+    ui.step(cx, |window, cx| window.press("ctrl-z", cx));
+    ui.step(cx, |window, cx| window.press("ctrl-z", cx));
+    assert_eq!(ui.meta(cx, "hero", "columns_shown"), Some(json!(true)));
+}
+
+#[gpui_kit::test]
+fn a_component_made_of_a_frame_keeps_its_columns(cx: &mut TestAppContext) {
+    let mut nodes = one_in_a_frame();
+    let meta = nodes[0].meta.as_object_mut().unwrap();
+    meta.insert("columns_shown".into(), json!(true));
+    meta.insert("column_count".into(), json!(3));
+    let ui = Ui::new(cx, nodes);
+    ui.click_id(cx, "layer-row-hero");
+    ui.step(cx, |window, cx| window.press("ctrl-alt-k", cx));
+    assert_eq!(ui.meta(cx, "hero", "column_count"), Some(json!(3)));
 }

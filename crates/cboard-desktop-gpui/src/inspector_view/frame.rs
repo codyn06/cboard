@@ -2,7 +2,9 @@
 
 use super::{labeled_input, prop_section, ColorTarget, InspectorEvent, InspectorView};
 use crate::{
-    scene::{field_value, grid_shown, parse_css_color, Layer, DEVICE_PRESETS, GRID_COLOR},
+    scene::{
+        columns_shown, field_value, grid_shown, parse_css_color, Layer, DEVICE_PRESETS, GRID_COLOR,
+    },
     theme::Palette,
 };
 use gpui_kit::{
@@ -120,7 +122,35 @@ impl InspectorView {
                 raw.map(str::to_owned),
                 parse_css_color(&color),
                 cx,
-            ));
+            ))
+            .child(
+                Button::new("inspector-columns-toggle")
+                    .small()
+                    .label(if columns_shown(&layer.node.meta) {
+                        "Hide columns"
+                    } else {
+                        "Show columns"
+                    })
+                    .disabled(!editable)
+                    .on_click(cx.listener({
+                        let node_id = id.clone();
+                        move |_, _, _, cx| {
+                            cx.emit(InspectorEvent::ToggleColumns {
+                                node_id: node_id.clone(),
+                            });
+                        }
+                    })),
+            )
+            .children(
+                [
+                    ("inspector-column-count", "Count"),
+                    ("inspector-column-margin", "Margin"),
+                    ("inspector-column-gutter", "Gutter"),
+                ]
+                .into_iter()
+                .zip(&self.column_inputs)
+                .map(|((id, label), input)| labeled_input(p, id, label, input, editable)),
+            );
         prop_section(p, "GRID", body.into_any_element())
     }
 }

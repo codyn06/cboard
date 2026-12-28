@@ -1,3 +1,4 @@
+mod columns;
 mod components;
 pub use components::{ComponentAction, ComponentDrag};
 pub(crate) mod export;
@@ -2003,6 +2004,7 @@ impl CanvasViewportView {
                     zoom,
                     grid: grid.map(|(_, size)| size),
                     grid_origin: grid.map_or(Point::new(0.0, 0.0), |(origin, _)| origin),
+                    columns: scene.columns_inside(parent.as_deref(), zoom),
                 };
                 let neighbours =
                     spacing::neighbours(&targets, spacing::container(scene, parent.as_deref()));
@@ -2070,6 +2072,7 @@ impl CanvasViewportView {
                     zoom,
                     grid: grid.map(|(_, size)| size),
                     grid_origin: grid.map_or(Point::new(0.0, 0.0), |(origin, _)| origin),
+                    columns: scene.columns_inside(parent.as_deref(), zoom),
                 };
                 let neighbours =
                     spacing::neighbours(&targets, spacing::container(scene, parent.as_deref()));
@@ -3547,6 +3550,7 @@ fn paint_scene_canvas(
                 let preview = color_override
                     .filter(|(target, _)| *target == ColorTarget::Grid)
                     .map(|(_, paint)| paint);
+                columns::paint(layer, &world_box, vp, camera, palette, window);
                 grid::paint(layer, &world_box, preview, vp, camera, palette, window);
             }
         }

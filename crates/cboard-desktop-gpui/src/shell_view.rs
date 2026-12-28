@@ -889,6 +889,9 @@ impl CboardApp {
             InspectorEvent::Component(action) => {
                 this.run_component_action(action.clone(), cx);
             }
+            InspectorEvent::ToggleColumns { node_id } => {
+                this.toggle_frame_columns(node_id, cx);
+            }
             InspectorEvent::ToggleGrid { node_id } => {
                 this.toggle_frame_grid(node_id, cx);
             }

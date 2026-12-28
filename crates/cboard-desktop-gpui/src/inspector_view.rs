@@ -40,6 +40,9 @@ pub enum InspectorField {
     FontSize,
     TextContent,
     GridSize,
+    ColumnCount,
+    ColumnMargin,
+    ColumnGutter,
     LayoutGap,
     LayoutPadding,
 }
@@ -57,6 +60,9 @@ impl InspectorField {
             Self::FontSize => "font_size",
             Self::TextContent => "text",
             Self::GridSize => crate::scene::GRID_SIZE,
+            Self::ColumnCount => crate::scene::COLUMN_COUNT,
+            Self::ColumnMargin => crate::scene::COLUMN_MARGIN,
+            Self::ColumnGutter => crate::scene::COLUMN_GUTTER,
             Self::LayoutGap => cboard_core::layout::GAP,
             Self::LayoutPadding => cboard_core::layout::PADDING,
         }
@@ -110,6 +116,9 @@ pub enum InspectorEvent {
         slot: StyleSlot,
         action: StyleAction,
     },
+    ToggleColumns {
+        node_id: String,
+    },
     ToggleGrid {
         node_id: String,
     },
@@ -158,6 +167,8 @@ pub struct InspectorView {
     font_size_input: Entity<InputState>,
     text_input: Entity<InputState>,
     grid_size_input: Entity<InputState>,
+    /// Count, margin and gutter.
+    column_inputs: [Entity<InputState>; 3],
     gap_input: Entity<InputState>,
     padding_input: Entity<InputState>,
 
@@ -184,6 +195,7 @@ impl InspectorView {
         let font_size_input = cx.new(|cx| InputState::new(window, cx));
         let text_input = cx.new(|cx| InputState::new(window, cx).placeholder("Text"));
         let grid_size_input = cx.new(|cx| InputState::new(window, cx));
+        let column_inputs = [(); 3].map(|()| cx.new(|cx| InputState::new(window, cx)));
         let gap_input = cx.new(|cx| InputState::new(window, cx));
         let padding_input = cx.new(|cx| InputState::new(window, cx));
 
@@ -200,6 +212,9 @@ impl InspectorView {
             (InspectorField::FontSize, &font_size_input),
             (InspectorField::TextContent, &text_input),
             (InspectorField::GridSize, &grid_size_input),
+            (InspectorField::ColumnCount, &column_inputs[0]),
+            (InspectorField::ColumnMargin, &column_inputs[1]),
+            (InspectorField::ColumnGutter, &column_inputs[2]),
             (InspectorField::LayoutGap, &gap_input),
             (InspectorField::LayoutPadding, &padding_input),
         ] {
@@ -245,6 +260,7 @@ impl InspectorView {
             font_size_input,
             text_input,
             grid_size_input,
+            column_inputs,
             gap_input,
             padding_input,
             dirty_fields: HashSet::new(),
@@ -257,7 +273,7 @@ impl InspectorView {
         }
     }
 
-    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 12] {
+    fn input_entries(&self) -> [(InspectorField, &Entity<InputState>); 15] {
         [
             (InspectorField::X, &self.x_input),
             (InspectorField::Y, &self.y_input),
@@ -269,6 +285,9 @@ impl InspectorView {
             (InspectorField::FontSize, &self.font_size_input),
             (InspectorField::TextContent, &self.text_input),
             (InspectorField::GridSize, &self.grid_size_input),
+            (InspectorField::ColumnCount, &self.column_inputs[0]),
+            (InspectorField::ColumnMargin, &self.column_inputs[1]),
+            (InspectorField::ColumnGutter, &self.column_inputs[2]),
             (InspectorField::LayoutGap, &self.gap_input),
             (InspectorField::LayoutPadding, &self.padding_input),
         ]

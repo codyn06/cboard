@@ -142,6 +142,11 @@ distances to its four edges. Several selected layers are measured as one box.
 colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
 the cells are too small to read, it is neither drawn nor snapped to.
 
+**Columns.** In the same section, **Show columns** adds columns across the frame: set their
+**Count**, the **Margin** at both sides and the **Gutter** between them. They show as light bands under
+the frame's contents, and moving or resizing a layer in the frame snaps to their edges. When the
+margins and gutters leave no room, or the columns are too narrow to read, none are drawn.
+
 **Auto layout.** Select a frame and, under **Layout** in the inspector, choose **Row** or **Column**.
 Its layers line up in the order they stood in. Set the gap, the padding, where they align and how they
 are spaced, and **Fit width** or **Fit height** to size the frame to them. `Shift+A` puts the selection

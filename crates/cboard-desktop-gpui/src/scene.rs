@@ -18,8 +18,13 @@ use std::collections::{HashMap, HashSet};
 mod flags;
 pub use components::{Component, ComponentRefusal};
 pub use flags::Flag;
+mod columns;
 mod components;
 mod frames;
+pub use columns::{
+    column_count, column_space, columns_shown, frame_columns, COLUMNS_SHOWN, COLUMN_COUNT,
+    COLUMN_GUTTER, COLUMN_MARGIN, MAX_COLUMN_SPACE,
+};
 mod grid;
 pub use grid::{
     grid_color, grid_lines, grid_shown, grid_size, GRID_COLOR, GRID_SIZE, MAX_GRID_SIZE,
@@ -1555,6 +1560,18 @@ pub fn field_ops(layer: &Layer, key: &str, raw: &str) -> Option<Vec<SceneOp>> {
         GRID_SIZE if layer.kind != Some(SceneNodeKind::Frame) => None,
         GRID_SIZE if raw.is_empty() => set(Value::Null),
         GRID_SIZE => set(json!(num().filter(|v| *v > 0.0)?.clamp(1.0, MAX_GRID_SIZE))),
+        COLUMN_COUNT | COLUMN_MARGIN | COLUMN_GUTTER => {
+            if layer.kind != Some(SceneNodeKind::Frame) {
+                None
+            } else if raw.is_empty() {
+                set(Value::Null)
+            } else if key == COLUMN_COUNT {
+                let most = f64::from(cboard_canvas::columns::MAX_COLUMNS);
+                set(json!(num().filter(|v| *v >= 1.0)?.min(most).floor()))
+            } else {
+                set(json!(num().filter(|v| *v >= 0.0)?.min(MAX_COLUMN_SPACE)))
+            }
+        }
         "opacity" => {
             let pct = raw.strip_suffix('%').unwrap_or(raw).trim();
             let v = pct.parse::<f64>().ok().filter(|v| v.is_finite())?;
@@ -1648,6 +1665,8 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
         },
         "font_size" => fmt_num(Some(f64::from(layer.style.font_size))),
         GRID_SIZE => fmt_num(Some(grid_size(&layer.node.meta))),
+        COLUMN_COUNT => column_count(&layer.node.meta).to_string(),
+        COLUMN_MARGIN | COLUMN_GUTTER => fmt_num(Some(column_space(&layer.node.meta, key))),
         GRID_COLOR => layer
             .node
             .meta
