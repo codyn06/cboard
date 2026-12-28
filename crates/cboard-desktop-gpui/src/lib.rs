@@ -1,3 +1,4 @@
+mod agent_docs_view;
 pub mod api;
 pub mod assets;
 pub mod canvas_view;

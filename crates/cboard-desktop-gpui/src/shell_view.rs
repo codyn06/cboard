@@ -2,6 +2,7 @@ mod export;
 
 use crate::runtime::{copies, CopyStatus};
 use crate::{
+    agent_docs_view::AgentDocsView,
     api::{is_loopback_base_url, ApiClient, SessionInfo, WsEvent},
     canvas_view::{
         render_canvas_surface, CanvasViewportEvent, CanvasViewportView, LeftRailEvent,
@@ -133,6 +134,8 @@ actions!(
 
 mod canvas_features;
 mod components;
+mod docs_tabs;
+use docs_tabs::DocsTab;
 mod layout_glue;
 mod open;
 pub use open::Destination;
@@ -528,8 +531,9 @@ pub struct CboardApp {
     user_docs: Option<Entity<NotebooksView>>,
     /// Document views that were left with a write still running.
     leaving_docs: Vec<WeakEntity<NotebooksView>>,
-    /// Whether the Documents tab shows "My documents" rather than workspace files.
-    docs_mine: bool,
+    /// The list the Documents tab shows.
+    docs_tab: DocsTab,
+    agent_docs: Option<Entity<AgentDocsView>>,
     /// A notebook (false) or document (true) to create once its view exists.
     pending_create: Option<bool>,
     /// An export chosen in the palette, for its tab once that can read what is exported.
@@ -959,7 +963,8 @@ impl CboardApp {
             user_docs: None,
             leaving_docs: Vec::new(),
             // Documents opens on the user's own documents; the Workspace tab is one click away.
-            docs_mine: true,
+            docs_tab: DocsTab::Mine,
+            agent_docs: None,
             pending_create: None,
             pending_export: None,
             user_doc_selection: NotebookSelection::default(),
@@ -1423,7 +1428,7 @@ impl CboardApp {
     /// Whether the Documents tab shows the user's own documents (the default) and not the
     /// workspace files.
     pub fn docs_mine(&self) -> bool {
-        self.docs_mine
+        self.docs_tab == DocsTab::Mine
     }
 
     pub fn user_docs_view(&self) -> Option<&Entity<NotebooksView>> {
@@ -2259,6 +2264,7 @@ impl CboardApp {
         self.docs = None;
         self.notebooks = None;
         self.user_docs = None;
+        self.agent_docs = None;
         self.user_doc_selection = NotebookSelection::default();
         self.notebook_selection = NotebookSelection::default();
         self.notebooks_seed = None;
@@ -3152,7 +3158,7 @@ impl CboardApp {
         }
         // A new document shows in My documents; a new notebook leaves the Documents tab alone.
         if document {
-            self.docs_mine = true;
+            self.docs_tab = DocsTab::Mine;
         }
         self.pending_create = Some(document);
         self.switch_surface(
@@ -5457,7 +5463,9 @@ impl Render for CboardApp {
         if self.surface != Surface::Documents {
             self.docs = None;
             self.leave_user_docs(cx);
-        } else if self.docs_mine {
+        } else if self.docs_tab == DocsTab::Agents {
+            self.docs = None;
+        } else if self.docs_mine() {
             self.docs = None;
             if let Some(project) = self.active_project_id.clone() {
                 if self.user_docs.is_none() {
@@ -5593,7 +5601,7 @@ impl Render for CboardApp {
                 }
                 // Only for the Workspace tab: made while My documents shows, it would be dropped and
                 // made again on every frame.
-                Surface::Documents if !self.docs_mine => {
+                Surface::Documents if self.docs_tab == DocsTab::Workspace => {
                     if self.docs.is_none() {
                         let docs = cx.new(|cx| DocsView::new(api, project, cx));
                         cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
@@ -5630,6 +5638,7 @@ impl Render for CboardApp {
                 view.update(cx, |n, cx| n.create_notebook(cx));
             }
         }
+        self.sync_agent_docs(cx);
         self.open_pending_note(cx);
         self.run_pending_export(cx);
         let body: AnyElement = match self.surface {
@@ -5708,10 +5717,10 @@ impl Render for CboardApp {
                         .into_any_element()
                 }),
             Surface::Documents => {
-                let content = if self.docs_mine {
-                    self.user_docs.clone().map(|v| v.into_any_element())
-                } else {
-                    self.docs.clone().map(|v| v.into_any_element())
+                let content = match self.docs_tab {
+                    DocsTab::Mine => self.user_docs.clone().map(|v| v.into_any_element()),
+                    DocsTab::Workspace => self.docs.clone().map(|v| v.into_any_element()),
+                    DocsTab::Agents => self.agent_docs.clone().map(|v| v.into_any_element()),
                 }
                 .unwrap_or_else(|| {
                     div()
@@ -5901,7 +5910,7 @@ impl Render for CboardApp {
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
                     nb.update(cx, |n, cx| n.undo(cx));
                 } else if let (Surface::Documents, true, Some(nb)) =
-                    (this.surface, this.docs_mine, &this.user_docs)
+                    (this.surface, this.docs_mine(), &this.user_docs)
                 {
                     nb.update(cx, |n, cx| n.undo(cx));
                 } else {
@@ -5916,7 +5925,7 @@ impl Render for CboardApp {
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
                     nb.update(cx, |n, cx| n.redo(cx));
                 } else if let (Surface::Documents, true, Some(nb)) =
-                    (this.surface, this.docs_mine, &this.user_docs)
+                    (this.surface, this.docs_mine(), &this.user_docs)
                 {
                     nb.update(cx, |n, cx| n.redo(cx));
                 } else {
@@ -6261,55 +6270,6 @@ impl Render for CboardApp {
 }
 
 impl CboardApp {
-    /// The two lists of the Documents tab: the workspace's files and the user's own documents.
-    fn render_docs_tabs(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("docs-tabs")
-            .test_support()
-            .h(px(36.0))
-            .flex_none()
-            .px(px(12.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .bg(p.surface)
-            .border_b_1()
-            .border_color(p.border)
-            .children(
-                [
-                    (false, "Workspace", "docs-tab-workspace"),
-                    (true, "My documents", "docs-tab-mine"),
-                ]
-                .map(|(mine, label, id)| {
-                    let active = self.docs_mine == mine;
-                    div()
-                        .id(id)
-                        .test_support()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .font_weight(if active {
-                            gpui_kit::FontWeight::MEDIUM
-                        } else {
-                            gpui_kit::FontWeight::NORMAL
-                        })
-                        .text_color(if active { p.accent_text } else { p.text_2 })
-                        .bg(if active { p.accent_soft } else { p.surface })
-                        .hover(|st| if active { st } else { st.bg(p.surface_2) })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.docs_mine != mine {
-                                this.docs_mine = mine;
-                                cx.notify();
-                            }
-                        }))
-                        .child(label)
-                }),
-            )
-            .into_any_element()
-    }
-
     fn render_toasts(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("toasts")
