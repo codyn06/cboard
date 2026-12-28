@@ -1214,3 +1214,61 @@ async fn a_slow_write_does_not_hold_up_other_tasks() {
     write.await.unwrap().unwrap();
     assert!(ran.is_ok(), "another task ran while the write waited");
 }
+
+/// A document that another computer changes, and what it did since `before`.
+fn change_since(doc: &LoroDoc, before: &loro::VersionVector) -> Vec<u8> {
+    doc.commit();
+    doc.export(ExportMode::updates(before)).unwrap()
+}
+
+/// Loro keeps a change whose history is missing until that history comes. Such a change is not in
+/// SQLite, so it must not stay in the document either.
+#[tokio::test]
+async fn a_change_with_missing_history_does_not_block_later_writes() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let create = ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"One"}}]"#);
+    store.write_ops(P, &create, Origin::Local).await.unwrap();
+
+    // Another computer knows later writes of this one, as after a restored backup.
+    let (ahead, peer) = store.read(P, |d| (d.fork(), d.peer_id())).await.unwrap();
+    ahead.set_peer_id(peer).unwrap();
+    ahead.get_tree("scene").create(None).unwrap();
+    ahead.commit();
+    ahead.set_peer_id(77).unwrap();
+    let known = ahead.oplog_vv();
+    ahead.get_tree("scene").create(None).unwrap();
+    let update = change_since(&ahead, &known);
+    let out = store.import_remote(P, &update).await.unwrap();
+    assert!(out.update.is_empty(), "nothing of it can be applied yet");
+
+    store.write_ops(P, &create, Origin::Local).await.unwrap();
+    assert_eq!(scene_rows(&store).await.len(), 2);
+    assert_projection_is_exact(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_refused_change_with_missing_history_does_not_spoil_a_good_one() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let create = ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"One"}}]"#);
+    store.write_ops(P, &create, Origin::Local).await.unwrap();
+
+    let peer = store.read(P, |d| d.fork()).await.unwrap();
+    peer.set_peer_id(77).unwrap();
+    let start = peer.oplog_vv();
+    raw_node(
+        &peer.get_tree("scene"),
+        loro::TreeParentId::Root,
+        &[("kind", "NotebookDoc")],
+    );
+    let good = change_since(&peer, &start);
+    let middle = peer.oplog_vv();
+    peer.get_map("not a scene").insert("a", 1).unwrap();
+    let bad = change_since(&peer, &middle);
+
+    assert!(store.import_remote(P, &bad).await.is_err());
+    store.import_remote(P, &good).await.unwrap();
+    assert_eq!(scene_rows(&store).await.len(), 2);
+    assert_projection_is_exact(&db, &store).await;
+}

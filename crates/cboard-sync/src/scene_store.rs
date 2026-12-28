@@ -509,17 +509,29 @@ impl SceneStore {
         project: &str,
         bytes: &[u8],
     ) -> Result<WriteOutcome, SceneError> {
-        let out = self
-            .mutate(project, Origin::Remote, |doc| {
+        let slot = self.slot(project);
+        let mut guard = slot.lock().await;
+        let out = blocking(|| {
+            // Loro keeps a change whose history is missing until that history comes. It is not in
+            // SQLite, it can make every later local write fail, and its names can make every later
+            // import look foreign. A document that may hold one is loaded again.
+            let mut keep = false;
+            let out = self.mutate_loaded(&mut guard, project, Origin::Remote, |doc| {
                 let before = doc.state_frontiers();
-                doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
+                let status = doc.import(bytes).map_err(|e| storage(format!("{e:?}")))?;
                 if !only_scene_roots(doc) {
                     return Err(storage("remote update is not a scene document"));
                 }
                 layout::settle(doc, &before)?;
+                keep = status.pending.is_none();
                 Ok(Vec::new())
-            })
-            .await;
+            });
+            if !keep {
+                *guard = None;
+            }
+            out
+        });
+        drop(guard);
         if out.is_err() {
             self.rejected_remote.fetch_add(1, Ordering::Relaxed);
         }
