@@ -8,7 +8,7 @@ mod components;
 
 use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};
-use crate::app::AppState;
+use crate::{app::AppState, routes::search::scene_text_match};
 use cboard_core::policy::{Action, Surface};
 use cboard_core::{
     scene::{SceneError, SceneOp, MAX_OPS_PER_CALL},
@@ -106,21 +106,19 @@ pub async fn query_scene(st: &Arc<AppState>, p: Principal, id: String, a: Args) 
     let parent = text(&a, "parent_id");
     blocking(st, move |st| {
         let conn = st.db.reader()?;
-        let mut sql = format!("SELECT {COLUMNS} FROM scene_nodes WHERE project_id = ?1 AND valid = 1");
+        let mut sql =
+            format!("SELECT {COLUMNS} FROM scene_nodes WHERE project_id = ?1 AND valid = 1");
         let mut args: Vec<String> = vec![id];
         if let Some(t) = &text_q {
-            // Trigram FTS needs 3+ characters; shorter queries fall back to a substring match.
-            if t.chars().count() >= 3 {
-                sql.push_str(" AND rowid IN (SELECT rowid FROM scene_nodes_fts WHERE scene_nodes_fts MATCH ?2)");
-                args.push(format!("\"{}\"", t.replace('"', "\"\"")));
-            } else {
-                sql.push_str(" AND (instr(lower(title), lower(?2)) > 0 OR instr(lower(text), lower(?2)) > 0)");
-                args.push(t.clone());
-            }
+            let (matches, arg) = scene_text_match(t, 2);
+            sql.push_str(&format!(" AND {matches}"));
+            args.push(arg);
         }
         if !kinds.is_empty() {
             let base = args.len();
-            let marks: Vec<String> = (0..kinds.len()).map(|i| format!("?{}", base + i + 1)).collect();
+            let marks: Vec<String> = (0..kinds.len())
+                .map(|i| format!("?{}", base + i + 1))
+                .collect();
             sql.push_str(&format!(" AND kind IN ({})", marks.join(",")));
             args.extend(kinds.iter().cloned());
         }
@@ -128,7 +126,10 @@ pub async fn query_scene(st: &Arc<AppState>, p: Principal, id: String, a: Args) 
             args.push(pid.clone());
             sql.push_str(&format!(" AND parent_id = ?{}", args.len()));
         }
-        sql.push_str(&format!(" ORDER BY depth, parent_id, position LIMIT {}", limit + 1));
+        sql.push_str(&format!(
+            " ORDER BY depth, parent_id, position LIMIT {}",
+            limit + 1
+        ));
         let mut stmt = conn.prepare(&sql)?;
         let mut rows: Vec<Value> = stmt
             .query_map(rusqlite::params_from_iter(args.iter()), row_json)?
