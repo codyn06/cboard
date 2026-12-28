@@ -102,6 +102,10 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
+To find something in the open project, press Ctrl+K and type at least two characters. Below the matching
+commands, the palette lists text in notebooks, documents, canvases and graph nodes (not code or
+handwriting); press Enter or click a result to open that place.
+
 ## Pictures in documents
 
 In **Documents**, choose **Insert picture** beside the document's title, paste a picture or copied
