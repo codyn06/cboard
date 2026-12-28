@@ -50,14 +50,14 @@ const MIGRATIONS: &[Migration] = &[
 /// migration's transaction right after its SQL; an error rolls the whole migration back.
 pub type MigrationHook<'a> = dyn Fn(&rusqlite::Connection, i64) -> Result<(), DbError> + 'a;
 
-/// Whether any migration is applied, and whether one is pending.
-fn state(conn: &rusqlite::Connection) -> Result<(bool, bool), DbError> {
+/// The highest version applied, and whether a migration is pending.
+fn state(conn: &rusqlite::Connection) -> Result<(Option<i64>, bool), DbError> {
     let done: Vec<i64> = conn
         .prepare("SELECT version FROM schema_migrations")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     let pending = MIGRATIONS.iter().any(|m| !done.contains(&m.version));
-    Ok((!done.is_empty(), pending))
+    Ok((done.into_iter().max(), pending))
 }
 
 /// Copies an existing database before its first pending migration. The lock it returns is held
@@ -68,21 +68,21 @@ fn copy_first(
     env: &Env<'_>,
 ) -> Result<Option<File>, DbError> {
     let Some(path) = path else { return Ok(None) };
-    let (existing, pending) = state(conn)?;
+    let (highest, pending) = state(conn)?;
     if !pending {
         return Ok(None);
     }
     let copied = copies::lock(path).and_then(|lock| {
         // Read again: another process may have migrated while this one waited.
-        if state(conn)? == (true, true) {
-            copies::copy_locked(path, Kind::Migration, env)?;
+        if let (Some(version), true) = state(conn)? {
+            copies::copy_locked(path, Kind::Migration(version), env)?;
         }
         Ok(lock)
     });
     match copied {
         Ok(lock) => Ok(Some(lock)),
         // A new database has nothing to lose.
-        Err(_) if !existing => Ok(None),
+        Err(_) if highest.is_none() => Ok(None),
         Err(e) => Err(DbError::Setup(format!(
             "cboard could not copy the database before updating it: {e}. Nothing was changed. \
              Free some disk space or check the folder {}, then start cboard again.",

@@ -163,6 +163,9 @@ fn seven_daily_and_two_migration_copies_are_kept_and_other_files_stay() {
         "cboard-2025-01-01T00-00-00.000Z-manual.db",
         "cboard-2025-01-01T00-00-00.000Z-daily.db.bak",
         "cboard-yesterday-daily.db",
+        "cboard-2025-01-01T00-00-00.000Z-migration.db",
+        "cboard-2025-01-01T00-00-00.000Z-v06-migration.db",
+        "cboard-2025-01-01T00-00-00.000Z-v+6-migration.db",
         "notes.partial",
     ];
     for f in foreign {
@@ -172,44 +175,86 @@ fn seven_daily_and_two_migration_copies_are_kept_and_other_files_stay() {
     let left = [
         "cboard-2026-01-01T00-00-00.000Z-daily.77.partial",
         "cboard-2026-01-01T00-00-00.000Z-daily.77.partial-journal",
-        "cboard-2026-01-01T00-00-00.000Z-migration.8.partial-wal",
+        "cboard-2026-01-01T00-00-00.000Z-v3-migration.8.partial-wal",
     ];
     for f in left {
         fs::write(folder.join(f), "half").unwrap();
     }
 
     for day in 1..=4 {
-        copies::copy(&path, Kind::Migration, &env(NOON + (day - 10) * DAY)).unwrap();
+        copies::copy(&path, Kind::Migration(day), &env(NOON + (day - 10) * DAY)).unwrap();
     }
     for day in 5..=14 {
         copies::copy(&path, Kind::Daily, &env(NOON + (day - 10) * DAY)).unwrap();
     }
 
     let mut want: Vec<String> = foreign.iter().map(|f| f.to_string()).collect();
-    want.extend([name(3, "migration"), name(4, "migration")]);
+    want.extend([name(3, "v3-migration"), name(4, "v4-migration")]);
     want.extend((8..=14).map(|d| name(d, "daily")));
     want.sort();
     assert_eq!(names(&path), want);
 }
 
 #[test]
-fn past_the_size_limit_the_oldest_go_first_and_the_newest_stays() {
+fn past_the_size_limit_daily_copies_go_before_migration_copies() {
     let dir = tempfile::tempdir().unwrap();
     let (path, _db) = with_notes(dir.path(), 500);
-    let one = fs::metadata(copies::copy(&path, Kind::Migration, &env(NOON)).unwrap())
-        .unwrap()
-        .len();
-    let mut e = env(NOON + DAY);
-    e.limits.total_bytes = one * 2;
-    copies::copy(&path, Kind::Daily, &e).unwrap();
-    assert_eq!(names(&path), [name(10, "migration"), name(11, "daily")]);
-    e.now = Timestamp::from_unix_ms(NOON + 2 * DAY);
-    copies::copy(&path, Kind::Daily, &e).unwrap();
-    assert_eq!(names(&path), [name(11, "daily"), name(12, "daily")]);
-    e.limits.total_bytes = 1;
-    e.now = Timestamp::from_unix_ms(NOON + 3 * DAY);
-    copies::copy(&path, Kind::Daily, &e).unwrap();
-    assert_eq!(names(&path), [name(13, "daily")]);
+    let first = copies::copy(&path, Kind::Migration(3), &env(NOON)).unwrap();
+    let one = fs::metadata(first).unwrap().len();
+    let mut e = env(NOON);
+    let mut make = |day: i64, kind, room: u64| {
+        e.now = Timestamp::from_unix_ms(NOON + day * DAY);
+        e.limits.total_bytes = room;
+        copies::copy(&path, kind, &e).unwrap();
+        names(&path)
+    };
+    let v3 = name(10, "v3-migration");
+    assert_eq!(
+        make(1, Kind::Daily, one * 2),
+        [v3.clone(), name(11, "daily")]
+    );
+    // The older migration copy stays; the daily one goes.
+    assert_eq!(
+        make(2, Kind::Daily, one * 2),
+        [v3.clone(), name(12, "daily")]
+    );
+    // Among daily copies the oldest goes first.
+    assert_eq!(
+        make(3, Kind::Daily, one * 3),
+        [v3.clone(), name(12, "daily"), name(13, "daily")]
+    );
+    assert_eq!(
+        make(4, Kind::Migration(4), one * 3),
+        [v3.clone(), name(13, "daily"), name(14, "v4-migration")]
+    );
+    // With no daily copy left to remove, the oldest migration copy goes.
+    assert_eq!(
+        make(5, Kind::Daily, one * 2),
+        [name(14, "v4-migration"), name(15, "daily")]
+    );
+    // The copy just made always stays.
+    assert_eq!(make(6, Kind::Daily, 1), [name(16, "daily")]);
+}
+
+#[test]
+fn a_migration_that_keeps_failing_keeps_the_copy_of_the_first_version() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, db) = half_migrated(dir.path());
+    let stop = |_: &Connection, v: i64| match v {
+        5 => Err(DbError::coded(DbCode::Internal, "stop")),
+        _ => Ok(()),
+    };
+    // Version 4 works the first time; version 5 fails each time.
+    for day in 0..3 {
+        assert!(migrate_with_env(&db, &stop, &env(NOON + day * DAY)).is_err());
+    }
+    assert_eq!(applied(&db.writer()), 4);
+    let made = names(&path);
+    assert_eq!(made, [name(10, "v3-migration"), name(12, "v4-migration")]);
+    for (name, version) in made.iter().zip([3, 4]) {
+        let copy = Connection::open(copies::dir_for(&path).join(name)).unwrap();
+        assert_eq!(applied(&copy), version);
+    }
 }
 
 #[test]
@@ -221,7 +266,7 @@ fn a_daily_copy_is_made_once_a_day() {
     assert!(!due(NOON + 23 * HOUR));
     assert!(due(NOON + 24 * HOUR));
     // A migration copy does not count.
-    copies::copy(&path, Kind::Migration, &env(NOON + 3 * DAY)).unwrap();
+    copies::copy(&path, Kind::Migration(6), &env(NOON + 3 * DAY)).unwrap();
     assert!(due(NOON + 3 * DAY + HOUR));
 }
 
@@ -321,13 +366,13 @@ fn the_copy_before_a_migration_holds_the_old_schema() {
         [4, 5, 6]
     );
 
-    assert_eq!(names(&path), [name(10, "migration")]);
-    let copy = Connection::open(copies::dir_for(&path).join(name(10, "migration"))).unwrap();
+    assert_eq!(names(&path), [name(10, "v3-migration")]);
+    let copy = Connection::open(copies::dir_for(&path).join(name(10, "v3-migration"))).unwrap();
     assert_eq!(applied(&copy), 3);
     assert_eq!(applied(&db.writer()), 6);
     // Nothing pending.
     migrate_with_env(&db, &|_, _| Ok(()), &env(NOON + DAY)).unwrap();
-    assert_eq!(names(&path), [name(10, "migration")]);
+    assert_eq!(names(&path), [name(10, "v3-migration")]);
 }
 
 #[test]

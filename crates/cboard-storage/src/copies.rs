@@ -30,16 +30,8 @@ const NEXT_CHECK: Duration = Duration::from_secs(3600);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Daily,
-    Migration,
-}
-
-impl Kind {
-    fn suffix(self) -> &'static str {
-        match self {
-            Self::Daily => "-daily.db",
-            Self::Migration => "-migration.db",
-        }
-    }
+    /// Made before a migration; holds the highest version applied then.
+    Migration(i64),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -217,19 +209,23 @@ fn create_file(path: &Path) -> io::Result<()> {
 }
 
 fn file_name(at: Timestamp, kind: Kind) -> String {
-    format!(
-        "cboard-{}{}",
-        at.to_string().replace(':', "-"),
-        kind.suffix()
-    )
+    let at = at.to_string().replace(':', "-");
+    match kind {
+        Kind::Daily => format!("cboard-{at}-daily.db"),
+        Kind::Migration(version) => format!("cboard-{at}-v{version}-migration.db"),
+    }
 }
 
 /// None for any name this module does not make.
 fn parse_name(name: &str) -> Option<(Timestamp, Kind)> {
-    let kind = [Kind::Daily, Kind::Migration]
-        .into_iter()
-        .find(|k| name.ends_with(k.suffix()))?;
-    let stamp = name.strip_prefix("cboard-")?.strip_suffix(kind.suffix())?;
+    let body = name.strip_prefix("cboard-")?;
+    let (stamp, kind) = match body.strip_suffix("-daily.db") {
+        Some(stamp) => (stamp, Kind::Daily),
+        None => {
+            let (stamp, version) = body.strip_suffix("-migration.db")?.rsplit_once("-v")?;
+            (stamp, Kind::Migration(version.parse().ok()?))
+        }
+    };
     let (date, time) = stamp.split_once('T')?;
     let at = Timestamp::parse(&format!("{date}T{}", time.replace('-', ":"))).ok()?;
     (file_name(at, kind) == name).then_some((at, kind))
@@ -302,17 +298,27 @@ fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
             false
         }
     };
-    for (kind, keep) in [
-        (Kind::Daily, env.limits.daily),
-        (Kind::Migration, env.limits.migration),
-    ] {
+    // From the newest: a migration copy of a version seen before is replaced by that one, so
+    // retries of a failing migration do not push out the copy of an older version.
+    let mut versions = Vec::new();
+    for i in (0..copies.len()).rev() {
+        if let Kind::Migration(version) = copies[i].kind {
+            if !versions.contains(&version) {
+                versions.push(version);
+            } else if remove(&copies[i]) {
+                copies.remove(i);
+            }
+        }
+    }
+    let migration = |c: &Copy| matches!(c.kind, Kind::Migration(_));
+    for (kind, keep) in [(false, env.limits.daily), (true, env.limits.migration)] {
         let mut extra = copies
             .iter()
-            .filter(|c| c.kind == kind)
+            .filter(|c| migration(c) == kind)
             .count()
             .saturating_sub(keep);
         copies.retain(|c| {
-            if extra == 0 || c.kind != kind || c.path == made {
+            if extra == 0 || migration(c) != kind || c.path == made {
                 return true;
             }
             extra -= 1;
@@ -320,11 +326,13 @@ fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
         });
     }
     let mut total: u64 = copies.iter().map(|c| c.bytes).sum();
+    // Daily copies go before migration copies, the oldest first in each.
+    copies.sort_by_key(migration);
     for c in &copies {
-        if total <= env.limits.total_bytes || c.path == made {
+        if total <= env.limits.total_bytes {
             break;
         }
-        if remove(c) {
+        if c.path != made && remove(c) {
             total -= c.bytes;
         }
     }
