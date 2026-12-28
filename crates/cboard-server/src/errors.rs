@@ -60,7 +60,7 @@ impl ApiError {
 
     /// Never echoes internal error text: it can carry paths or request data. The cause goes to stderr.
     pub fn internal(cause: impl std::fmt::Display) -> Self {
-        eprintln!("cboard: internal error: {cause}");
+        cboard_core::log_error!("cboard: internal error: {cause}");
         Self::new(500, "INTERNAL", "internal error")
     }
 
@@ -218,7 +218,7 @@ fn rest_db_error(e: DbError) -> ApiError {
             ..
         } => ApiError::new(409, "PROJECT_ARCHIVED", "PROJECT_ARCHIVED"),
         other => {
-            eprintln!("cboard: internal error: {other}");
+            cboard_core::log_error!("cboard: internal error: {other}");
             ApiError::new(500, "INTERNAL", "Internal error.")
         }
     }

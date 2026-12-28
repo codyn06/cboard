@@ -235,7 +235,7 @@ impl EmbeddedServer {
                 let _ = shutdown_rx.await;
             };
             if let Err(e) = serve(listener, app, shutdown).await {
-                eprintln!("cboard-desktop-gpui: embedded server error: {e}");
+                cboard_core::log_error!("cboard-desktop-gpui: embedded server error: {e}");
             }
         });
 

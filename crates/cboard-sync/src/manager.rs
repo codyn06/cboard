@@ -519,7 +519,7 @@ impl SyncManager {
                     {
                         return Err(e);
                     }
-                    eprintln!("cboard-sync: no scene room for project {project_id}: {e}");
+                    cboard_core::log_error!("cboard-sync: no scene room for project {project_id}: {e}");
                     None
                 }
             };

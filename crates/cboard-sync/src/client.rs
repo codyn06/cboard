@@ -847,7 +847,7 @@ pub(crate) async fn run_room_loop_with_hooks(
                     }
                     Ok(false) => {}
                     Err(e) => {
-                        eprintln!(
+                        cboard_core::log_error!(
                             "cboard-sync: capture failed on connect for project {}: {e}",
                             room.project_id
                         );
@@ -900,7 +900,7 @@ pub(crate) async fn run_room_loop_with_hooks(
                         }
                         Ok(false) => false,
                         Err(e) => {
-                            eprintln!(
+                            cboard_core::log_error!(
                                 "cboard-sync: capture failed for project {}: {e}",
                                 room.project_id
                             );
@@ -938,7 +938,7 @@ pub(crate) async fn run_room_loop_with_hooks(
                                 publish_error(&projection_error, &send_error);
                             }
                             Err(SyncError::PayloadTooLarge(msg)) => {
-                                eprintln!(
+                                cboard_core::log_error!(
                                     "cboard-sync: project {} update too large to sync: {msg}",
                                     room.project_id
                                 );
@@ -946,7 +946,7 @@ pub(crate) async fn run_room_loop_with_hooks(
                                 publish_error(&projection_error, &send_error);
                             }
                             Err(e) => {
-                                eprintln!(
+                                cboard_core::log_error!(
                                     "cboard-sync: export failed for project {}: {e}",
                                     room.project_id
                                 );
@@ -993,7 +993,7 @@ pub(crate) async fn run_room_loop_with_hooks(
                                                 publish_error(&projection_error, &send_error);
                                             }
                                             Err(SyncError::PayloadTooLarge(msg)) => {
-                                                eprintln!(
+                                                cboard_core::log_error!(
                                                     "cboard-sync: project {} backlog too large to sync: {msg}",
                                                     room.project_id
                                                 );
@@ -1001,7 +1001,7 @@ pub(crate) async fn run_room_loop_with_hooks(
                                                 publish_error(&projection_error, &send_error);
                                             }
                                             Err(e) => {
-                                                eprintln!(
+                                                cboard_core::log_error!(
                                                     "cboard-sync: export failed for project {}: {e}",
                                                     room.project_id
                                                 );
@@ -1110,14 +1110,14 @@ pub(crate) async fn run_room_loop_with_hooks(
                                                         send_error = None;
                                                     }
                                                     Err(SyncError::PayloadTooLarge(msg)) => {
-                                                        eprintln!(
+                                                        cboard_core::log_error!(
                                                             "cboard-sync: project {} update too large to sync: {msg}",
                                                             room.project_id
                                                         );
                                                         send_error = Some(msg);
                                                     }
                                                     Err(e) => {
-                                                        eprintln!(
+                                                        cboard_core::log_error!(
                                                             "cboard-sync: export failed for project {}: {e}",
                                                             room.project_id
                                                         );
@@ -1128,13 +1128,13 @@ pub(crate) async fn run_room_loop_with_hooks(
                                             publish_error(&projection_error, &send_error);
                                         }
                                         Err(UpdateApplyError::Malformed(msg)) => {
-                                            eprintln!(
+                                            cboard_core::log_error!(
                                                 "cboard-sync: ignored malformed update for project {}: {msg}",
                                                 room.project_id
                                             );
                                         }
                                         Err(UpdateApplyError::Sync(err)) => {
-                                            eprintln!(
+                                            cboard_core::log_error!(
                                                 "cboard-sync: projection failed for project {}: {err}",
                                                 room.project_id
                                             );

@@ -1548,7 +1548,7 @@ impl CboardApp {
             return;
         };
         if let Err(e) = save_prefs(path, &self.prefs) {
-            eprintln!("cboard-desktop-gpui: failed to save prefs: {e}");
+            cboard_core::log_error!("cboard-desktop-gpui: failed to save prefs: {e}");
         }
     }
 
@@ -2472,6 +2472,21 @@ impl CboardApp {
             gen,
             result,
         });
+    }
+
+    /// Creates the folder first: nothing may have been logged yet.
+    pub fn open_log_folder(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = self.data_dir.as_ref().map(|d| d.join("logs")) else {
+            return;
+        };
+        let url = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::path::absolute(&dir))
+            .ok()
+            .and_then(|dir| reqwest::Url::from_directory_path(dir).ok());
+        match url {
+            Some(url) => cx.open_url(url.as_str()),
+            None => self.toast(ToastKind::Error, "Could not open the log folder.", cx),
+        }
     }
 
     /// Opens the Share dialog for the open project and loads who has access.

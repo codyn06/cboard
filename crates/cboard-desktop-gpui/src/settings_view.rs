@@ -371,6 +371,9 @@ fn render_general_card(
                     ),
             )
         })
+        .when(props.data_dir.is_some(), |this| {
+            this.child(render_log_row(p, cx))
+        })
         .when(props.embedded_server, |this| {
             this.child(render_tray_row(p, props, cx))
         })
@@ -390,6 +393,44 @@ fn render_general_card(
         card_title(p, AssetIcon::Monitor, "General"),
         body,
     )
+}
+
+fn render_log_row(p: Palette, cx: &mut Context<CboardApp>) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(p.text)
+                        .child("Log file"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_3)
+                        .child("Errors and crashes. It stays on this computer."),
+                ),
+        )
+        .child(
+            div().flex_none().child(
+                Button::new("settings-open-logs")
+                    .secondary()
+                    .small()
+                    .label("Open log folder")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_log_folder(cx))),
+            ),
+        )
+        .into_any_element()
 }
 
 fn render_workspace_card(

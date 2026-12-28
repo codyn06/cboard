@@ -168,7 +168,7 @@ impl Worker {
         let used = match self.used_files().await {
             Ok(used) => used,
             Err(e) => {
-                eprintln!(
+                cboard_core::log_error!(
                     "cboard-sync: cannot list the files of project {}: {e}",
                     self.room.project_id
                 );
@@ -266,7 +266,7 @@ impl Worker {
         .await;
         match sent {
             Err(SyncError::PayloadTooLarge(e)) => {
-                eprintln!(
+                cboard_core::log_error!(
                     "cboard-sync: the relay has no room for a file of project {}: {e}",
                     r.project_id
                 );
