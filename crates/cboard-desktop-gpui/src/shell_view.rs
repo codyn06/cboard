@@ -3058,6 +3058,7 @@ impl CboardApp {
         if surface == Surface::Settings {
             self.mcp_copied = false;
             self.refresh_session_and_health(cx);
+            self.refresh_projects(cx);
         } else {
             self.workspace_editing = false;
             self.workspace_error = None;
@@ -5624,6 +5625,11 @@ impl Render for CboardApp {
                     project_role: self.project_role.as_deref(),
                     active_project_id: self.active_project_id.as_deref(),
                     active_project_title: active_title.as_deref(),
+                    project_synced: self
+                        .projects
+                        .iter()
+                        .find(|p| Some(&p.id) == self.active_project_id.as_ref())
+                        .map(|p| p.synced),
                     workspace_root: self.workspace_root.as_ref(),
                     workspace_loading: self.workspace_loading,
                     workspace_editing: self.workspace_editing,
