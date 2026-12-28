@@ -7784,6 +7784,72 @@ mod tests {
         .unwrap();
     }
 
+    #[gpui_kit::test]
+    fn exit_sends_a_document_again_when_the_save_before_it_failed(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let reader = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut st = NotebookState::for_documents(Default::default());
+        let (project, nb) = rt.block_on(async {
+            let project = reader.create_project("Docs", "private").await.unwrap().id;
+            let ops = crate::notebooks_model::create_document_ops("Doc");
+            reader.write_scene_ops(&project, ops).await.unwrap();
+            st.apply_list(&reader.fetch_notes_scene(&project, None).await.unwrap());
+            let nb = st.selection.notebook.clone().unwrap();
+            load_pages(&reader, &project, &nb, &mut st).await;
+            (project, nb)
+        });
+        let api = Arc::new(ApiClient::new(server.base_url.clone()).unwrap());
+        let mut view = None;
+        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+            let v = cx.new(|cx| {
+                let open = st.selection.clone();
+                let api = Some(Arc::clone(&api));
+                NotebooksView::new_documents(api, project.clone(), open, None, window, cx)
+            });
+            view = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view.expect("view built");
+        let started = std::time::Instant::now();
+        while view.read_with(cx, |v, _| v.state.pages.is_empty()) {
+            assert!(started.elapsed().as_secs() < 20, "no document");
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        view.update(cx, |v, cx| {
+            v.ed_type("One", false, cx);
+            // The server refuses a colour that is not a hex code.
+            let span = &mut v.state.pages[0].blocks[0].spans[0];
+            span.marks.insert("color".into(), serde_json::json!("red"));
+            v.ed_flush(cx);
+            v.state.pages[0].blocks[0].spans[0].marks.clear();
+            v.ed_type(" more", false, cx);
+            v.save_before_exit(cx);
+        });
+        while api.writes_in_flight() > 0 {
+            assert!(started.elapsed().as_secs() < 40, "no answer");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        rt.block_on(load_pages(&reader, &project, &nb, &mut st));
+        let texts: Vec<_> = st.pages[0]
+            .blocks
+            .iter()
+            .map(|b| text_of(&b.spans))
+            .collect();
+        assert_eq!(texts, ["One more"]);
+        assert_eq!(api.failed_writes(), 1);
+        server.shutdown();
+    }
+
     async fn load_pages(api: &ApiClient, project: &str, nb: &str, st: &mut NotebookState) {
         let root = api.fetch_notes_scene(project, Some(nb)).await.unwrap();
         st.apply_pages(nb, &root);
