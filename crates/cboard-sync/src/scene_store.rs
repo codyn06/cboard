@@ -24,6 +24,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
+use std::time::{Duration, Instant};
 
 /// Oplog entries folded into the snapshot once this many accumulate.
 pub const COMPACT_AFTER: i64 = 1000;
@@ -113,6 +114,7 @@ struct Loaded {
     /// Whether `project_crdt_state` has a row for this project.
     persisted: bool,
     last_seq: i64,
+    last_used: Instant,
     /// What the stored rows were built from; `None` until the first write.
     index: Option<Index>,
     /// What changed since a write began, filled by the document's events.
@@ -121,6 +123,29 @@ struct Loaded {
 }
 
 type Slot = Arc<tokio::sync::Mutex<Option<Loaded>>>;
+
+/// A scene on its way out of memory.
+pub struct IdleScene(#[allow(dead_code)] Loaded);
+
+/// The older rows are matched by the `legacy_id` that `add_legacy` gives their nodes.
+const CATCH_UP_SQL: &str = "
+SELECT p.id FROM projects p
+ WHERE EXISTS (
+         SELECT 1 FROM whiteboards w WHERE w.project_id = p.id AND (
+           NOT EXISTS (SELECT 1 FROM scene_nodes n
+                        WHERE n.project_id = p.id AND n.legacy_id = 'whiteboard:' || w.id)
+           OR EXISTS (SELECT 1 FROM whiteboard_elements e
+                       WHERE e.board_id = w.id AND e.is_deleted = 0
+                         AND NOT EXISTS (
+                           SELECT 1 FROM scene_nodes n
+                            WHERE n.project_id = p.id
+                              AND n.legacy_id = 'whiteboard_element:' || w.id || '/' || e.element_id))))
+    OR EXISTS (
+         SELECT 1 FROM journal_entries j
+          WHERE j.project_id = p.id
+            AND NOT EXISTS (SELECT 1 FROM scene_nodes n
+                             WHERE n.project_id = p.id AND n.legacy_id = 'journal:' || j.id))
+ ORDER BY p.id";
 
 pub struct SceneStore {
     db: Arc<Db>,
@@ -192,6 +217,7 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
         peer,
         persisted,
         last_seq,
+        last_used: Instant::now(),
         index: None,
         touched,
         _events,
@@ -462,7 +488,9 @@ impl SceneStore {
             let conn = self.db.writer();
             *guard = Some(load(&conn, project)?);
         }
-        Ok(guard.as_mut().expect("loaded above"))
+        let loaded = guard.as_mut().expect("loaded above");
+        loaded.last_used = Instant::now();
+        Ok(loaded)
     }
 
     /// Read access to the current document (under the project lock).
@@ -536,6 +564,47 @@ impl SceneStore {
             self.rejected_remote.fetch_add(1, Ordering::Relaxed);
         }
         out
+    }
+
+    /// The projects with whiteboard or journal rows that their scene does not have.
+    pub fn projects_to_catch_up(&self) -> Result<Vec<String>, SceneError> {
+        let conn = self.db.writer();
+        let mut st = conn.prepare(CATCH_UP_SQL).map_err(storage)?;
+        let rows = st.query_map([], |r| r.get(0)).map_err(storage)?;
+        rows.collect::<Result<_, _>>().map_err(storage)
+    }
+
+    /// Takes the scenes that nobody used for `idle` out of memory, except the one of `keep`. The
+    /// caller drops them, which takes a while for a large one.
+    pub fn take_idle(&self, idle: Duration, keep: Option<&str>) -> Vec<IdleScene> {
+        let mut slots = lock(&self.slots);
+        let mut freed = Vec::new();
+        slots.retain(|project, slot| {
+            if keep.is_some_and(|k| k.eq_ignore_ascii_case(project)) {
+                return true;
+            }
+            // INV: a slot is only handed out under the `slots` lock, so nobody can be about to use
+            // one whose only holder is this map. A project never has two documents in memory.
+            let Some(loaded) = Arc::get_mut(slot).map(|s| s.get_mut()) else {
+                return true;
+            };
+            if loaded
+                .as_ref()
+                .is_some_and(|l| l.last_used.elapsed() < idle)
+            {
+                return true;
+            }
+            freed.extend(loaded.take().map(IdleScene));
+            false
+        });
+        freed
+    }
+
+    #[doc(hidden)]
+    pub fn loaded_projects(&self) -> usize {
+        let mut slots = lock(&self.slots);
+        let loaded = |s: &mut Slot| Arc::get_mut(s).is_none_or(|s| s.get_mut().is_some());
+        slots.values_mut().map(loaded).filter(|l| *l).count()
     }
 
     #[doc(hidden)]
