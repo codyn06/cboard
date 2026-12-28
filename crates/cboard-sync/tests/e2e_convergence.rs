@@ -7,13 +7,16 @@
 //! 5. Assert both SQLite databases automatically converge to the exact same merged state with zero
 //!    lost edits and zero manual pulls.
 
+mod common;
+
 use cboard_core::{
     board::wire_element,
     seams::{Clock, IdGen, SystemClock, SystemIdGen},
 };
 use cboard_relay::{build_router, serve, RelayConfig};
-use cboard_storage::{access::Principal, boards, journal, migrate::migrate, projects, users, Db};
+use cboard_storage::{boards, migrate::migrate, projects, users, Db};
 use cboard_sync::{join_project, share_project, SyncManager};
+use common::add_journal_entry;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -136,16 +139,13 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
     })
     .unwrap();
 
-    let principal_a = Principal::Human { id: user_a.clone() };
-    journal::create(
+    add_journal_entry(
         &db_a,
-        &SystemIdGen,
-        SystemClock.now(),
-        &principal_a,
         &project_id,
-        &json!({ "kind": "note", "title": "Initial note", "body_md": "Created before share" }),
-    )
-    .unwrap();
+        &user_a,
+        "Initial note",
+        "Created before share",
+    );
 
     // Add a pre-share graph node on peer_a to verify pre-existing graph data syncs with exact UUIDs
     let agent_id = SystemIdGen.new_id().to_string();
@@ -230,15 +230,13 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
         )
     })
     .unwrap();
-    journal::create(
+    add_journal_entry(
         &db_a,
-        &SystemIdGen,
-        SystemClock.now(),
-        &principal_a,
         &project_id,
-        &json!({ "kind": "did", "title": "Offline edit A", "body_md": "Made on peer A offline" }),
-    )
-    .unwrap();
+        &user_a,
+        "Offline edit A",
+        "Made on peer A offline",
+    );
 
     let el_b = wire_element(&json!({
         "id": "el-from-b",
@@ -260,16 +258,13 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
         )
     })
     .unwrap();
-    let principal_b = Principal::Human { id: user_b.clone() };
-    journal::create(
+    add_journal_entry(
         &db_b,
-        &SystemIdGen,
-        SystemClock.now(),
-        &principal_b,
         &project_id,
-        &json!({ "kind": "idea", "title": "Offline edit B", "body_md": "Made on peer B offline" }),
-    )
-    .unwrap();
+        &user_b,
+        "Offline edit B",
+        "Made on peer B offline",
+    );
 
     // Concurrent offline revisions to the SAME graph node (`pre_share_node_id`) on both peers
     // (different timestamps + contributionIds) to verify deterministic head convergence.

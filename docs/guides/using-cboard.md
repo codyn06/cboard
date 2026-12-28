@@ -347,12 +347,16 @@ Uninstalling the app leaves the command there. Delete it yourself if you do not 
 The app writes errors and crashes to `logs/cboard.log` in its data folder; the file stays on your
 computer. **Settings > General > Open log folder** opens the folder.
 
+cboard copies the database into `backups` in the data folder, once a day while the app or `cboard serve`
+runs and before an update changes its layout, and keeps the last 7 daily and the last 2 update copies, at
+most 5 GB together. A copy on the same disk does not protect you against a failed disk.
+
 ## Moving from v0.3.0
 
 - The browser app is gone, and so are `cboard serve --open`, `--web-dir` and `--web-dist`.
   `CBOARD_WEB_DIST` is ignored. Use the desktop app.
-- Your data stays. Whiteboards are copied into the project's canvases. Agents can still read the
-  original boards and the journals through MCP, but the app has no screen for them.
+- Your data stays. Whiteboards are copied into the project's canvases. Agents can read the journals
+  through MCP, but the app has no screen for them.
 - PDF files can be imported into notebooks again: see [PDF files](#pdf-files).
 - v0.3.0 does not offer the new version as an update. Download the installer and run it.
 

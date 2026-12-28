@@ -1,5 +1,5 @@
 //! Board storage (ticket 3c): the human ops batch (accept, stale, duplicate, tie bump, per-element
-//! rejects), the agent element write and its guards, files and the quota.
+//! rejects), the guards for agents, files and the quota.
 
 use cboard_core::{
     board::{wire_element, Mode, WireElement, MAX_ELEMENT_BYTES},
@@ -81,22 +81,6 @@ fn apply(w: &W, board: &str, elements: &[WireElement]) -> Value {
         ApplyResult::Applied { ack, .. } => ack,
         ApplyResult::Refused { mode } => panic!("refused: {mode:?}"),
     }
-}
-
-fn agent_write(w: &W, board: &str, id: &str, version: i64) -> Result<i64, DbError> {
-    w.db.write(|c| {
-        boards::write_agent_element(
-            c,
-            board,
-            "agent-1",
-            id,
-            version,
-            1,
-            Some("a1"),
-            false,
-            &json!({"id": id, "type": "text", "version": version}),
-        )
-    })
 }
 
 #[test]
@@ -242,50 +226,60 @@ fn boards_ops_refused_without_edit() {
     assert_eq!(upper.unwrap().mode, Some(Mode::Edit));
 }
 
+/// An element as sync writes it for an agent.
+fn agent_write(w: &W, board: &str, id: &str, version: i64) -> Result<usize, DbError> {
+    w.db.write(|c| {
+        let seq: i64 = c.query_row(
+            "UPDATE whiteboard_seq SET seq = seq + 1 WHERE board_id = ?1 RETURNING seq",
+            [board],
+            |r| r.get(0),
+        )?;
+        Ok(c.execute(
+            "INSERT INTO whiteboard_elements
+               (board_id, element_id, version, version_nonce, \"index\", data,
+                author_kind, author_id, last_editor_kind, last_editor_id, seq)
+             VALUES (?1, ?2, ?3, 1, 'a1', '{\"type\":\"text\"}', 'agent', 'a', 'agent', 'a', ?4)
+             ON CONFLICT (board_id, element_id) DO UPDATE SET
+               version = excluded.version, last_editor_kind = 'agent', last_editor_id = 'a',
+               seq = excluded.seq",
+            (board, id, version, seq),
+        )?)
+    })
+}
+
 #[test]
 fn boards_agent_guards() {
     let w = world();
+    let refused = |r: Result<usize, DbError>| match r.unwrap_err() {
+        DbError::Coded { code, message } => (code, message),
+        e => panic!("{e}"),
+    };
     // Agents cannot write human boards.
-    let e = agent_write(&w, &w.human, "x", 1).unwrap_err();
-    assert!(
-        matches!(
-            e,
-            DbError::Coded {
-                code: DbCode::Forbidden,
-                ..
-            }
-        ),
-        "{e}"
+    assert_eq!(
+        refused(agent_write(&w, &w.human, "x", 1)).0,
+        DbCode::Forbidden
     );
-    assert_eq!(agent_write(&w, &w.ai, "ag", 1).unwrap(), 1);
-    // The version must increase.
-    let e = agent_write(&w, &w.ai, "ag", 1).unwrap_err();
-    assert!(
-        matches!(e, DbError::Coded { code: DbCode::Conflict, ref message } if message == "element version must increase"),
-        "{e}"
+    agent_write(&w, &w.ai, "ag", 1).unwrap();
+    assert_eq!(
+        refused(agent_write(&w, &w.ai, "ag", 1)),
+        (DbCode::Conflict, "element version must increase".into())
     );
-    assert_eq!(agent_write(&w, &w.ai, "ag", 2).unwrap(), 2);
+    agent_write(&w, &w.ai, "ag", 2).unwrap();
     // A human-created element on the AI board is off limits for agents.
     apply(&w, &w.ai, &[el("h", 1, 1, json!({}))]);
-    let e = agent_write(&w, &w.ai, "h", 2).unwrap_err();
-    assert!(
-        matches!(e, DbError::Coded { code: DbCode::Forbidden, ref message } if message == "agents cannot modify a human-created element"),
-        "{e}"
+    assert_eq!(
+        refused(agent_write(&w, &w.ai, "h", 2)),
+        (
+            DbCode::Forbidden,
+            "agents cannot modify a human-created element".into()
+        )
     );
     // A human beats the agent on an exact tie: stored one version up, the agent stays the author.
     let ack = apply(&w, &w.ai, &[el("ag", 2, 99, json!({}))]);
     assert_eq!(ack["accepted"][0]["version"], 3);
-    let conn = w.db.reader().unwrap();
-    let snap = boards::snapshot(&conn, &w.ai, None).unwrap();
-    assert_eq!(
-        snap.meta["ag"],
-        json!({"authorKind": "agent", "lastEditorKind": "human", "seq": 4})
-    );
-    assert_eq!(
-        boards::board_seq(&conn, &w.ai).unwrap(),
-        4,
-        "failed writes gave their seq back"
-    );
+    let snap = boards::snapshot(&w.db.reader().unwrap(), &w.ai, None).unwrap();
+    assert_eq!(snap.meta["ag"]["authorKind"], "agent");
+    assert_eq!(snap.meta["ag"]["lastEditorKind"], "human");
 }
 
 #[test]

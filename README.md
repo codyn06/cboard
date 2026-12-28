@@ -10,7 +10,7 @@ One workspace for you and your AI agents: notebooks, canvases, documents and a p
 </picture>
 
 - **Stored on your computer.** Projects live in one local SQLite database and work offline. There is no account, and cboard itself never calls an AI model.
-- **Built for agents.** The app includes an MCP server with 29 tools. Claude Code, Codex, Cursor and other clients read the graph, record decisions, and edit notebooks and canvases. It needs no token and accepts connections from your computer only.
+- **Built for agents.** The app includes an MCP server with 20 tools. Claude Code, Codex, Cursor and other clients read the graph, record decisions, and edit notebooks and canvases. It needs no token and accepts connections from your computer only.
 - **Works together, even offline.** Share a project with a `cboard://join` link through a `cboard-relay` server that you can run yourself. Edits merge on their own.
 - **Knows your code.** `cboard sync` adds a repository's files, symbols and imports to the graph.
 

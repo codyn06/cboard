@@ -1,5 +1,6 @@
 mod export;
 
+use crate::runtime::{copies, CopyStatus};
 use crate::{
     api::{is_loopback_base_url, ApiClient, SessionInfo, WsEvent},
     canvas_view::{
@@ -53,6 +54,7 @@ use crate::{
 };
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
+use cboard_core::time::Timestamp;
 use cboard_core::{
     component::is_virtual,
     scene::{SceneOp, MAX_OPS_PER_CALL},
@@ -328,6 +330,8 @@ pub struct LaunchConfig {
     pub self_update: Option<SelfUpdate>,
     /// The `cboard` command this app came with, and where to install it.
     pub cli_tool: Option<cli_tool::Places>,
+    /// How the daily database copy of the embedded server is doing.
+    pub copies: Option<CopyStatus>,
 }
 
 impl Default for LaunchConfig {
@@ -347,6 +351,7 @@ impl Default for LaunchConfig {
             update_url: None,
             self_update: None,
             cli_tool: None,
+            copies: None,
         }
     }
 }
@@ -473,6 +478,7 @@ struct QueuedSceneWrite {
 
 /// How long a closing window waits for its last writes before it asks.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const COPIES_POLL: Duration = Duration::from_secs(10);
 const CLOSE_POLL: Duration = Duration::from_millis(25);
 /// How long writes may take when the system ends the app; Windows allows it about five seconds.
 const EXIT_WAIT: Duration = Duration::from_secs(1);
@@ -500,6 +506,9 @@ pub struct CboardApp {
     server_url: String,
     embedded_server: bool,
     data_dir: Option<PathBuf>,
+    copies: Option<CopyStatus>,
+    /// The last copy and error last drawn.
+    copies_seen: (Option<Timestamp>, Option<String>),
     api: Option<Arc<ApiClient>>,
     event_tx: mpsc::UnboundedSender<AppEvent>,
 
@@ -929,6 +938,8 @@ impl CboardApp {
             server_url: config.server_url,
             embedded_server: config.embedded_server,
             data_dir: config.data_dir,
+            copies: config.copies,
+            copies_seen: (None, None),
             api,
             event_tx,
             projects: Vec::new(),
@@ -1051,6 +1062,7 @@ impl CboardApp {
         app._subscriptions.extend(sub_keeper);
         // It may have finished while there was no window.
         app.remember_cli_tool(cx);
+        app.watch_copies(cx);
 
         if connect_live {
             if app.api.is_none() {
@@ -2477,9 +2489,47 @@ impl CboardApp {
         });
     }
 
+    /// Draws what the daily database copy reports, and tells of a failure with one toast.
+    fn watch_copies(&mut self, cx: &mut Context<Self>) {
+        if self.copies.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(COPIES_POLL).await;
+            if this.update(cx, |app, cx| app.check_copies(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn check_copies(&mut self, cx: &mut Context<Self>) {
+        let Some(copies) = self.copies.clone() else {
+            return;
+        };
+        if let Some(why) = copies.take_new_failure() {
+            let message = format!("The database copy failed: {why}");
+            self.toast(ToastKind::Error, message, cx);
+        }
+        let seen = (copies.last_copy(), copies.error());
+        if seen != self.copies_seen {
+            self.copies_seen = seen;
+            cx.notify();
+        }
+    }
+
     /// Creates the folder first: nothing may have been logged yet.
     pub fn open_log_folder(&mut self, cx: &mut Context<Self>) {
-        let Some(dir) = self.data_dir.as_ref().map(|d| d.join("logs")) else {
+        self.open_data_folder("logs", "Could not open the log folder.", cx);
+    }
+
+    pub fn open_copies_folder(&mut self, cx: &mut Context<Self>) {
+        let failure = "Could not open the folder of the copies.";
+        self.open_data_folder(copies::DIR_NAME, failure, cx);
+    }
+
+    fn open_data_folder(&mut self, name: &str, failure: &'static str, cx: &mut Context<Self>) {
+        let Some(dir) = self.data_dir.as_ref().map(|d| d.join(name)) else {
             return;
         };
         let url = std::fs::create_dir_all(&dir)
@@ -2488,7 +2538,7 @@ impl CboardApp {
             .and_then(|dir| reqwest::Url::from_directory_path(dir).ok());
         match url {
             Some(url) => cx.open_url(url.as_str()),
-            None => self.toast(ToastKind::Error, "Could not open the log folder.", cx),
+            None => self.toast(ToastKind::Error, failure, cx),
         }
     }
 
@@ -5635,6 +5685,7 @@ impl Render for CboardApp {
                     server_url: &self.server_url,
                     embedded_server: self.embedded_server,
                     data_dir: data_dir_str.as_deref(),
+                    copies: self.copies.as_ref().map(|c| (c.last_copy(), c.error())),
                     server_healthy: self.server_healthy,
                     session_name: &self.session_name,
                     project_role: self.project_role.as_deref(),

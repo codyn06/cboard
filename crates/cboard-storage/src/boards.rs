@@ -1,6 +1,6 @@
-//! Board storage (packages/board-sync store.ts, http.ts and the element write of agent.ts): access
-//! mode, board lists, scene reads by seq, the human ops batch with the version/tie rules, the agent
-//! element write, and image files with the project quota. The triggers of migration 0001 are the
+//! Board storage (packages/board-sync store.ts and http.ts): access mode, board lists, scene reads by
+//! seq, the human ops batch with the version/tie rules, and image files with the project quota. No
+//! client writes boards any more; sync still carries them and its tests write them here. The triggers of migration 0001 are the
 //! backstop for every rule (CB403 human boards, CB409 versions, CB400 size, CB413 quota, CB451).
 
 use crate::DbError;
@@ -449,58 +449,6 @@ pub fn apply_ops(
         "rejected": rejected,
     });
     Ok(ApplyResult::Applied { ack, written })
-}
-
-/// One element written by an agent (the storage half of agent.ts applyAiBoardOps; the op
-/// translation, validation and authorisation are the MCP tool's, ticket 4b). Inserts when the
-/// element does not exist, otherwise updates it; the triggers refuse human boards (CB403), human
-/// elements (CB403) and a version that does not increase (CB409). Returns the new board seq.
-#[allow(clippy::too_many_arguments)]
-pub fn write_agent_element(
-    conn: &Connection,
-    board_id: &str,
-    agent_id: &str,
-    element_id: &str,
-    version: i64,
-    version_nonce: i64,
-    index: Option<&str>,
-    is_deleted: bool,
-    data: &Value,
-) -> Result<i64, DbError> {
-    let exists: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM whiteboard_elements WHERE board_id = ?1 AND element_id = ?2)",
-        (board_id, element_id),
-        |r| r.get(0),
-    )?;
-    savepoint(conn, || {
-        let seq = next_seq(conn, board_id)?;
-        let sql = if exists {
-            "UPDATE whiteboard_elements
-                SET version = ?3, version_nonce = ?4, \"index\" = ?5, is_deleted = ?6, data = ?7,
-                    last_editor_kind = 'agent', last_editor_id = ?8, seq = ?9
-              WHERE board_id = ?1 AND element_id = ?2"
-        } else {
-            "INSERT INTO whiteboard_elements
-               (board_id, element_id, version, version_nonce, \"index\", is_deleted, data,
-                author_kind, author_id, last_editor_kind, last_editor_id, seq)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'agent', ?8, 'agent', ?8, ?9)"
-        };
-        conn.execute(
-            sql,
-            rusqlite::params![
-                board_id,
-                element_id,
-                version,
-                version_nonce,
-                index,
-                is_deleted,
-                data.to_string(),
-                agent_id,
-                seq
-            ],
-        )?;
-        Ok(seq)
-    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

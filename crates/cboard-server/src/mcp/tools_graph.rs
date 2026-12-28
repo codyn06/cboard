@@ -4,7 +4,7 @@
 
 use super::{
     budget::{cut_text, fit_budget, fit_list, fits_budget, shrink_node_body, List, BUDGET},
-    fail_result, ok_result, tools_board, tools_journal, ToolFail,
+    fail_result, ok_result, ToolFail,
 };
 use crate::{
     app::AppState,
@@ -21,7 +21,7 @@ use cboard_core::{
     graph::freshness::{classify, SyncStatus},
     graph::pack::DEFAULT_TOKEN_BUDGET,
     graph::registry::{registry, KNOWLEDGE_LAYERS},
-    policy::{Action, Surface},
+    policy::Action,
     text::utf16_len,
 };
 use cboard_storage::{
@@ -41,8 +41,6 @@ use std::time::{Duration, Instant};
 
 /// A tool result over this many bytes is replaced by a "narrow the request" notice.
 const RESULT_LIMIT: usize = 90_000;
-/// Board and journal results may be larger: 10 journal entries of 20,000 characters fit.
-const BOARD_RESULT_LIMIT: usize = 1024 * 1024;
 const SEARCH_BODY_LIMIT: usize = 300;
 const DEFAULT_QUERY_LIMIT: i64 = 20;
 
@@ -242,7 +240,7 @@ pub async fn call(
     };
     // The guide is the one tool without a project.
     if name == "graph_guide" {
-        return ok_result(&GUIDE, result_limit(name));
+        return ok_result(&GUIDE, RESULT_LIMIT);
     }
     let id = match resolve_project(st, binding).await {
         Ok(id) => id,
@@ -262,15 +260,6 @@ pub async fn call(
         "get_contribution_status" => contribution_status(st, p, id, a).await,
         "graph_health" => graph_health(st, p, id, a).await,
         "render_view" => render_view(st, p, id, a).await,
-        "list_boards" => tools_board::list_boards(st, p, id, a).await,
-        "read_human_board" => tools_board::read_board(st, p, id, a, Surface::Human).await,
-        "read_ai_board" => tools_board::read_board(st, p, id, a, Surface::Ai).await,
-        "render_board_snapshot" => tools_board::render_board_snapshot(st, p, id, a).await,
-        "create_ai_board" => tools_board::create_ai_board(st, p, id, a).await,
-        "apply_ai_board_ops" => tools_board::apply_ai_board_ops(st, p, id, a).await,
-        "list_journal_entries" => tools_journal::list_journal_entries(st, p, id, a).await,
-        "add_journal_entry" => tools_journal::add_journal_entry(st, p, id, a).await,
-        "update_journal_entry" => tools_journal::update_journal_entry(st, p, id, a).await,
         "query_scene" => super::tools_scene::query_scene(st, p, id, a).await,
         "read_scene_node" => super::tools_scene::read_scene_node(st, p, id, a).await,
         "write_scene_ops" => super::tools_scene::write_scene_ops(st, p, id, a).await,
@@ -281,27 +270,8 @@ pub async fn call(
         other => Err(ToolFail::internal(format!("tool {other} has no handler"))),
     };
     match out {
-        Ok(data) => ok_result(&data, result_limit(name)),
+        Ok(data) => ok_result(&data, RESULT_LIMIT),
         Err(f) => fail_result(&f),
-    }
-}
-
-fn result_limit(name: &str) -> usize {
-    const BOARD_TOOLS: [&str; 9] = [
-        "list_boards",
-        "read_human_board",
-        "read_ai_board",
-        "render_board_snapshot",
-        "create_ai_board",
-        "apply_ai_board_ops",
-        "list_journal_entries",
-        "add_journal_entry",
-        "update_journal_entry",
-    ];
-    if BOARD_TOOLS.contains(&name) {
-        BOARD_RESULT_LIMIT
-    } else {
-        RESULT_LIMIT
     }
 }
 
@@ -764,8 +734,8 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        // 22 graph/board/journal tools plus 5 scene tools (M2).
-        assert_eq!(names.len(), 29);
+        // 13 graph tools, 5 scene tools and 2 pack tools.
+        assert_eq!(names.len(), 20);
         assert!(!names.contains(&"list_projects"));
         for t in definitions() {
             assert!(t["inputSchema"]["type"] == "object", "{}", t["name"]);

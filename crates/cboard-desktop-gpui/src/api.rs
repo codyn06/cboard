@@ -763,6 +763,17 @@ impl ApiClient {
         self.send_get(&scene_read_path(project_id, root)).await
     }
 
+    /// What the notebook list is made of, without the project's content; see
+    /// `cboard_notes::notes::notebooks`.
+    pub async fn fetch_notebook_list(
+        &self,
+        project_id: &str,
+    ) -> Result<cboard_notes::model::SceneResponse, String> {
+        let pid = percent_encode_component(project_id);
+        self.send_get(&format!("/v1/projects/{pid}/scene/notebooks"))
+            .await
+    }
+
     pub async fn write_scene_ops(
         &self,
         project_id: &str,

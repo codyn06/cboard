@@ -10,6 +10,7 @@ use loro::{ExportMode, LoroDoc};
 use rusqlite::params;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 const P: &str = "019a4000-0000-7000-8000-0000000000aa";
 const BOARD: &str = "019a4000-0000-7000-8000-0000000000bb";
@@ -1270,5 +1271,161 @@ async fn a_refused_change_with_missing_history_does_not_spoil_a_good_one() {
     assert!(store.import_remote(P, &bad).await.is_err());
     store.import_remote(P, &good).await.unwrap();
     assert_eq!(scene_rows(&store).await.len(), 2);
+    assert_projection_is_exact(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_deleted_import_does_not_come_back() {
+    let db = legacy_db();
+    migrate_all(&db).unwrap();
+    let store = SceneStore::new(db.clone()).with_compact_after(2);
+    let old = |rows: Vec<cboard_sync::scene::SceneRow>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|r| r.legacy_id.is_some())
+            .map(|r| r.node_id)
+            .collect()
+    };
+    let before = old(scene_rows(&store).await);
+    let delete: Vec<SceneOp> = ops(&format!(r#"[{{"op":"delete","node":"{}"}}]"#, before[0]));
+    store.write_ops(P, &delete, Origin::Local).await.unwrap();
+    let left = old(scene_rows(&store).await).len();
+    assert!(left < before.len());
+    store.catch_up_legacy(P).await.unwrap();
+    assert_eq!(old(scene_rows(&store).await).len(), left);
+
+    // The next start reads the deletion from the log, a later one from the snapshot.
+    for round in 0..2 {
+        let log: i64 = db
+            .writer()
+            .query_row("SELECT count(*) FROM project_crdt_oplog", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(log == 0, round == 1, "{log}");
+        let store = SceneStore::new(db.clone()).with_compact_after(2);
+        store.catch_up_legacy(P).await.unwrap();
+        assert_eq!(old(scene_rows(&store).await).len(), left, "round {round}");
+        store
+            .write_ops(P, &title("x"), Origin::Local)
+            .await
+            .unwrap();
+    }
+}
+
+const Q: &str = "019a4000-0000-7000-8000-0000000000cc";
+
+fn title(t: &str) -> Vec<SceneOp> {
+    ops(&format!(
+        r#"[{{"op":"create","kind":"NotebookDoc","meta":{{"title":"{t}"}}}}]"#
+    ))
+}
+
+#[tokio::test]
+async fn only_projects_with_new_older_rows_need_a_catch_up() {
+    let db = legacy_db();
+    migrate_all(&db).unwrap();
+    db.writer()
+        .execute(
+            "INSERT INTO projects(id, title, visibility, owner_id) VALUES (?1, 'Q', 'private', 'u1')",
+            [Q],
+        )
+        .unwrap();
+    let store = SceneStore::new(db.clone());
+    let none: Vec<String> = Vec::new();
+    assert_eq!(store.projects_to_catch_up().unwrap(), none);
+
+    add_journal(&db.writer(), "j9", "2026-11-05T10:00:00Z");
+    assert_eq!(store.projects_to_catch_up().unwrap(), [P]);
+    store.catch_up_legacy(P).await.unwrap();
+    assert_eq!(store.projects_to_catch_up().unwrap(), none);
+
+    let element = |sql: &str| {
+        let c = db.writer();
+        c.execute("UPDATE whiteboard_seq SET seq = seq + 1", [])
+            .unwrap();
+        c.execute(sql, []).unwrap();
+    };
+    element(
+        "INSERT INTO whiteboard_elements(board_id, element_id, version, version_nonce, \"index\", data, author_kind, author_id, last_editor_kind, last_editor_id, seq)
+         SELECT board_id, 'e9', 1, 1, 'a9', data, 'human', 'u1', 'human', 'u1', seq + 2
+           FROM whiteboard_elements WHERE element_id = 'e1'",
+    );
+    assert_eq!(store.projects_to_catch_up().unwrap(), [P], "a new element");
+    element(
+        "UPDATE whiteboard_elements SET is_deleted = 1, version = 2, seq = seq + 1
+          WHERE element_id = 'e9'",
+    );
+    assert_eq!(store.projects_to_catch_up().unwrap(), none);
+}
+
+#[tokio::test]
+async fn a_scene_that_nobody_uses_leaves_memory_and_loads_again() {
+    let db = base_db();
+    db.writer()
+        .execute(
+            "INSERT INTO projects(id, title, visibility, owner_id) VALUES (?1, 'Q', 'private', 'u1')",
+            [Q],
+        )
+        .unwrap();
+    let store = SceneStore::new(db.clone());
+    store
+        .write_ops(P, &title("One"), Origin::Local)
+        .await
+        .unwrap();
+    store
+        .write_ops(Q, &title("Two"), Origin::Local)
+        .await
+        .unwrap();
+    let peer = store.read(P, |d| d.peer_id()).await.unwrap();
+    assert_eq!(store.loaded_projects(), 2);
+
+    drop(store.take_idle(Duration::from_secs(3600), None));
+    assert_eq!(store.loaded_projects(), 2, "used a moment ago");
+    drop(store.take_idle(Duration::ZERO, Some(&P.to_uppercase())));
+    assert_eq!(store.loaded_projects(), 1, "the open project stays");
+    drop(store.take_idle(Duration::ZERO, None));
+    assert_eq!(store.loaded_projects(), 0);
+
+    store
+        .write_ops(P, &title("Three"), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(store.read(P, |d| d.peer_id()).await.unwrap(), peer);
+    assert_eq!(scene_rows(&store).await.len(), 2);
+}
+
+/// Two copies of one scene in memory would give the same number to two writes and lose one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_lose_nothing_while_scenes_leave_memory() {
+    const WRITERS: usize = 4;
+    const EACH: usize = 40;
+    let db = base_db();
+    let store = Arc::new(SceneStore::new(db.clone()));
+    let writers: Vec<_> = (0..WRITERS)
+        .map(|w| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                for i in 0..EACH {
+                    store
+                        .write_ops(P, &title("x"), Origin::Local)
+                        .await
+                        .unwrap();
+                    // Uneven pauses, so that the scene is sometimes in use and sometimes not.
+                    tokio::time::sleep(Duration::from_millis(((w * 3 + i) % 7) as u64)).await;
+                }
+            })
+        })
+        .collect();
+    let mut freed = 0;
+    while writers.iter().any(|w| !w.is_finished()) {
+        freed += store.take_idle(Duration::ZERO, None).len();
+        tokio::time::sleep(Duration::from_micros(200)).await;
+    }
+    for w in writers {
+        w.await.unwrap();
+    }
+    assert!(freed > 0, "no scene was freed between the writes");
+    assert_eq!(
+        scene_rows(&SceneStore::new(db.clone())).await.len(),
+        WRITERS * EACH
+    );
     assert_projection_is_exact(&db, &store).await;
 }

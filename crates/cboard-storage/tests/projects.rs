@@ -292,15 +292,13 @@ fn projects_delete_requires_archive_and_exact_name_then_removes_everything() {
             7,
         )
         .unwrap();
-        cboard_storage::journal::create(
-            &l.db,
-            &l.ids,
-            l.tick(),
-            &l.human(),
-            p,
-            &json!({"kind": "did", "title": "t"}),
-        )
-        .unwrap();
+        l.db.writer()
+            .execute(
+                "INSERT INTO journal_entries(id, project_id, journal, author_kind, author_id, kind, title)
+             VALUES (?1, ?2, 'human', 'human', ?3, 'note', 'n')",
+                (format!("j-{p}"), p, &l.user),
+            )
+            .unwrap();
     }
     let r = projects::delete(&l.db, &l.ids, l.tick(), &l.user, &id, "Doomed");
     assert_eq!(

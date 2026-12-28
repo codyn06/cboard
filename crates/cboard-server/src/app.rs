@@ -24,7 +24,7 @@ use rusqlite::Connection;
 use serde_json::Value;
 use std::{
     path::PathBuf,
-    sync::{Arc, RwLock},
+    sync::{Arc, RwLock, Weak},
     time::Duration,
 };
 
@@ -53,7 +53,11 @@ pub struct ServerConfig {
     /// Start the relay room loops and the legacy scene catch-up. A server that only answers
     /// in-process calls (`cboard mcp` without a running server) turns this off.
     pub start_background: bool,
+    /// How long a project's scene stays in memory after its last use. The open project's stays.
+    pub scene_idle_time: Duration,
 }
+
+const SCENE_IDLE_TIME: Duration = Duration::from_secs(10 * 60);
 
 impl ServerConfig {
     pub fn new(db: Arc<Db>, session_key: Vec<u8>, local_user: String) -> Self {
@@ -71,6 +75,7 @@ impl ServerConfig {
             initial_active_project: None,
             initial_workspace: None,
             start_background: true,
+            scene_idle_time: SCENE_IDLE_TIME,
         }
     }
 
@@ -337,6 +342,24 @@ pub fn build_app(cfg: ServerConfig) -> Result<Router, StartupError> {
     Ok(build_app_with_state(cfg)?.0)
 }
 
+/// Takes the scenes of projects that nobody uses out of memory, until the server ends.
+async fn free_idle_scenes(st: Weak<AppState>, idle: Duration) {
+    let every = (idle / 10).max(Duration::from_millis(1));
+    loop {
+        tokio::time::sleep(every).await;
+        let Some(st) = st.upgrade() else { return };
+        let open = st
+            .active_project_id
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let freed = st.scene.take_idle(idle, open.as_deref());
+        if !freed.is_empty() {
+            tokio::task::spawn_blocking(move || drop(freed));
+        }
+    }
+}
+
 /// The router and its state (for callers outside HTTP).
 pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>), StartupError> {
     let key = SessionKey::new(cfg.session_key).map_err(StartupError)?;
@@ -387,18 +410,26 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             pdf: crate::pdf::PdfService::default(),
         })
     };
+    if tokio::runtime::Handle::try_current().is_ok() {
+        tokio::spawn(free_idle_scenes(
+            Arc::downgrade(&state),
+            cfg.scene_idle_time,
+        ));
+    }
     if start_background && tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
-        // Phase B of the scene migration: legacy rows written since the last start (the board
-        // and journal MCP tools still write them) are added to each project's scene.
+        // Phase B of the scene migration: legacy rows written since the last start (sync with
+        // an older version and `cboard db import` still write them) are added to each project's scene.
         let st = Arc::clone(&state);
         tokio::spawn(async move {
-            let projects: Vec<String> = {
-                let conn = st.db.writer();
-                let rows = conn
-                    .prepare("SELECT id FROM projects")
-                    .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect());
-                rows.unwrap_or_default()
+            let found = blocking(&st, |st| Ok(st.scene.projects_to_catch_up())).await;
+            let projects = match found {
+                Ok(Ok(projects)) => projects,
+                Ok(Err(e)) => {
+                    cboard_core::log_error!("cboard: scene catch-up failed: {e}");
+                    return;
+                }
+                Err(_) => return,
             };
             for p in projects {
                 match st.scene.catch_up_legacy(&p).await {

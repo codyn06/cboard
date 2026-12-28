@@ -177,18 +177,14 @@ async fn http_projects_delete_needs_an_archived_project_and_its_name() {
     let id = r.json()["id"].as_str().unwrap().to_owned();
     app.bind("delete-project", &id);
     // Children exist: boards, a token, a journal entry.
-    let who = cboard_storage::access::Principal::Human {
-        id: app.user.clone(),
-    };
-    cboard_storage::journal::create(
-        &app.db,
-        &cboard_core::seams::SystemIdGen,
-        app.clock.now(),
-        &who,
-        &id,
-        &json!({"kind": "note", "title": "n"}),
-    )
-    .unwrap();
+    app.db
+        .writer()
+        .execute(
+            "INSERT INTO journal_entries(id, project_id, journal, author_kind, author_id, kind, title)
+             VALUES (?1, ?2, 'human', 'human', ?3, 'note', 'n')",
+            ("j1", &id, &app.user),
+        )
+        .unwrap();
     cboard_storage::tokens::issue(
         &app.db,
         &cboard_core::seams::SystemIdGen,

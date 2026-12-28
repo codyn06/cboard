@@ -1343,6 +1343,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cboard-core",
+ "cboard-notes",
  "cboard-relay",
  "cboard-storage",
  "cboard-sync",
@@ -1370,11 +1371,13 @@ dependencies = [
  "base64 0.22.1",
  "cboard-core",
  "getrandom 0.4.3",
+ "libc",
  "rusqlite",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "thiserror 2.0.21",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
