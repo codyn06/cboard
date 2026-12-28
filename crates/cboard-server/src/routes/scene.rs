@@ -3,10 +3,11 @@
 //! need membership and writes a writer role on the human surface (the journal rules).
 
 mod components;
+pub(crate) mod replies;
 
 use super::uuid_segment;
 use crate::{
-    app::{blocking, Call, Reply},
+    app::{blocking, AppState, Call, Reply},
     errors::{map_access, ApiError, ApiResult},
     mcp::tools_scene::{row_json, COLUMNS},
 };
@@ -21,6 +22,8 @@ use cboard_sync::{
 };
 use rusqlite::types::Value as SqlValue;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// 500 operations with text splices and meta fit well inside this.
 const OPS_BODY_MAX: usize = 2 * 1024 * 1024;
@@ -28,7 +31,7 @@ const OPS_BODY_MAX: usize = 2 * 1024 * 1024;
 const MAX_CANVASES: usize = 100;
 
 async fn authorize(
-    st: &std::sync::Arc<crate::app::AppState>,
+    st: &Arc<AppState>,
     principal: Principal,
     project: String,
     action: Action,
@@ -220,10 +223,26 @@ pub(crate) fn scene_error(e: SceneError) -> ApiError {
     }
 }
 
+/// Stores the operations and tells everyone who shows the scene.
+async fn write(st: &AppState, project: &str, ops: &[SceneOp]) -> ApiResult<Value> {
+    let out = st
+        .scene
+        .write_ops(project, ops, Origin::Local)
+        .await
+        .map_err(scene_error)?;
+    if !out.update.is_empty() {
+        st.scene_committed(project);
+    }
+    Ok(json!({"applied": ops.len(), "created": out.created}))
+}
+
 /// `POST /v1/projects/:id/scene/ops`: a JSON array of scene operations, applied atomically.
+/// With an `Idempotency-Key` header (a UUID), a repeat of a stored write gets the first reply and
+/// writes nothing; the key with other operations is a 409. See [`replies`].
 pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
-    let principal = Principal::Human { id: call.actor() };
+    let caller = call.actor();
+    let principal = Principal::Human { id: caller.clone() };
     let id = authorize(
         &call.st,
         principal,
@@ -232,6 +251,10 @@ pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
         Some(Surface::Human),
     )
     .await?;
+    let key = match call.headers.get("idempotency-key") {
+        Some(v) => Some(uuid_segment(v.to_str().unwrap_or(""), "Idempotency-Key")?),
+        None => None,
+    };
     let list = match call.json_body(OPS_BODY_MAX).await? {
         Value::Array(list) => list,
         _ => {
@@ -250,18 +273,42 @@ pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
             format!("ops do not match the scene operation schema: {e}"),
         )
     })?;
-    let out = call
-        .st
-        .scene
-        .write_ops(&id, &ops, Origin::Local)
-        .await
-        .map_err(scene_error)?;
-    if !out.update.is_empty() {
-        call.st.scene_committed(&id);
+    let Some(key) = key else {
+        return Ok(Reply::ok(write(&call.st, &id, &ops).await?));
+    };
+    let digest = Sha256::digest(serde_json::to_vec(&ops).map_err(ApiError::internal)?).into();
+    let st = Arc::clone(&call.st);
+    let key = replies::Key {
+        project: id.clone(),
+        caller,
+        key,
+    };
+    // Waits for the same write if it is still running.
+    let mut slot = st.scene_replies.slot(key, st.now()).lock_owned().await;
+    if let Some(stored) = slot.as_ref() {
+        if stored.ops != digest {
+            return Err(ApiError::new(
+                409,
+                "IDEMPOTENCY_KEY_REUSED",
+                "this Idempotency-Key was used for other operations",
+            ));
+        }
+        return Ok(Reply::ok(stored.reply.clone()));
     }
-    Ok(Reply::ok(
-        json!({"applied": ops.len(), "created": out.created}),
-    ))
+    // A task of its own: a client that hangs up ends this handler, but not the write, so a stored
+    // write is always remembered.
+    let reply = tokio::spawn(async move {
+        let reply = write(&st, &id, &ops).await?;
+        *slot = Some(replies::Stored {
+            at: st.now(),
+            ops: digest,
+            reply: reply.clone(),
+        });
+        Ok::<_, ApiError>(reply)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    Ok(Reply::ok(reply))
 }
 
 #[cfg(test)]

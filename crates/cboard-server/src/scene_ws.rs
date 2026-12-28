@@ -468,7 +468,7 @@ async fn serve(
                     }
                     Ok(Some(_)) => {}
                     Err(e) => {
-                        eprintln!("cboard: scene socket internal error on {project}: {}", e.message);
+                        cboard_core::log_error!("cboard: scene socket internal error on {project}: {}", e.message);
                         c.close(close::INTERNAL, "internal_error");
                     }
                 }

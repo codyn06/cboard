@@ -76,7 +76,7 @@ pub fn claim(
                 if ask_to_show(&address) {
                     return Ok(Claim::Shown);
                 }
-                eprintln!("cboard: cannot lock {}: {e}", lock_path.display());
+                cboard_core::log_error!("cboard: cannot lock {}: {e}", lock_path.display());
                 return first(address, None, on_show);
             }
         }
