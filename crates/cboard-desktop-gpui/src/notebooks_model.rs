@@ -75,7 +75,7 @@ impl NotebookState {
         }
     }
 
-    /// Takes a full scene read. Opens the first notebook when none is open or the open one is
+    /// Takes the notebook list read, or the whole scene in memory. Opens the first notebook when none is open or the open one is
     /// gone; a truncated read or a notebook still awaiting its list entry never closes it.
     pub fn apply_list(&mut self, resp: &SceneResponse) {
         self.list = notes::notebooks(resp)

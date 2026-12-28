@@ -13,14 +13,16 @@ use crate::{
 };
 use cboard_core::{
     policy::{Action, Surface},
-    scene::{valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL, MAX_READ_ROWS},
+    scene::{
+        valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL, MAX_READ_ROWS, NOTEBOOK_FORMATS,
+    },
 };
 use cboard_storage::access::{self, Principal};
 use cboard_sync::{
     scene::{richtext_of, styles_of},
     scene_store::Origin,
 };
-use rusqlite::types::Value as SqlValue;
+use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
@@ -29,6 +31,19 @@ use std::sync::Arc;
 const OPS_BODY_MAX: usize = 2 * 1024 * 1024;
 /// Root canvases listed with every read, so the shell can pick one to draw and create in.
 const MAX_CANVASES: usize = 100;
+/// The root notebooks, in order. The index keeps every other kind of row unread.
+const NOTEBOOK_ROWS: &str = "SELECT node_id, position, title, json_extract(meta, '$.format')
+    FROM scene_nodes INDEXED BY scene_nodes_kind
+    WHERE project_id = ?1 AND kind = 'NotebookDoc' AND parent_id IS NULL AND valid = 1
+      AND json_extract(meta, '$.legacy_id') IS NULL
+    ORDER BY position LIMIT ?2";
+/// The first child of a notebook that the app shows: not a journal row, not a legacy import.
+const FIRST_PAGE: &str = "SELECT node_id, kind, position, json_extract(meta, '$.template')
+    FROM scene_nodes
+    WHERE project_id = ?1 AND parent_id = ?2 AND valid = 1
+      AND kind NOT IN ('JournalDay', 'JournalEntry')
+      AND json_extract(meta, '$.legacy_id') IS NULL
+    ORDER BY position LIMIT 1";
 
 async fn authorize(
     st: &Arc<AppState>,
@@ -216,6 +231,60 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     Ok(Reply::ok(body))
 }
 
+/// A meta value of one key as `{key: value}`, or `{}` when it is not a string.
+fn text_meta(key: &str, value: SqlValue) -> Value {
+    match value {
+        SqlValue::Text(v) => json!({ key: v }),
+        _ => json!({}),
+    }
+}
+
+/// The rows `cboard_notes::notes::notebooks` reads from a whole scene, with only the fields it
+/// reads: the root notebooks, and the first page of each one that does not name its format.
+fn notebook_list(conn: &Connection, project: &str) -> ApiResult<Value> {
+    let mut books = conn.prepare(NOTEBOOK_ROWS)?;
+    let mut first = conn.prepare(FIRST_PAGE)?;
+    let mut rows = books.query(rusqlite::params![project, MAX_READ_ROWS as i64 + 1])?;
+    let (mut nodes, mut count, mut truncated) = (Vec::new(), 0, false);
+    while let Some(r) = rows.next()? {
+        if count == MAX_READ_ROWS {
+            truncated = true;
+            break;
+        }
+        count += 1;
+        let id: String = r.get(0)?;
+        let format: SqlValue = r.get(3)?;
+        let named = matches!(&format, SqlValue::Text(f) if NOTEBOOK_FORMATS.contains(&f.as_str()));
+        nodes.push(json!({"id": id, "kind": "NotebookDoc", "parent": null,
+            "position": r.get::<_, i64>(1)?, "title": r.get::<_, String>(2)?,
+            "meta": text_meta("format", format)}));
+        if named {
+            continue;
+        }
+        let page = first
+            .query_row([project, id.as_str()], |p| {
+                Ok(
+                    json!({"id": p.get::<_, String>(0)?, "kind": p.get::<_, String>(1)?,
+                    "parent": id, "position": p.get::<_, i64>(2)?,
+                    "meta": text_meta("template", p.get(3)?)}),
+                )
+            })
+            .optional()?;
+        nodes.extend(page);
+    }
+    Ok(json!({"nodes": nodes, "truncated": truncated}))
+}
+
+/// `GET /v1/projects/:id/scene/notebooks`: the notebook list as a small scene reply, so its
+/// time and size do not follow the text and ink of the project (#423). Access as [`get`].
+pub async fn notebooks(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    let principal = Principal::Human { id: call.actor() };
+    let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
+    let body = blocking(&call.st, move |st| st.read(|conn| notebook_list(conn, &id))).await?;
+    Ok(Reply::ok(body))
+}
+
 pub(crate) fn scene_error(e: SceneError) -> ApiError {
     match e {
         SceneError::Storage(cause) => ApiError::internal(cause),
@@ -314,6 +383,31 @@ pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cboard_storage::db::Db;
+
+    #[test]
+    fn the_notebook_list_reads_no_content_rows() {
+        let db = Db::open_in_memory().unwrap();
+        cboard_storage::migrate::migrate(&db).unwrap();
+        let conn = db.writer();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let steps = stmt
+                .query_map(["p", "1"], |r| r.get::<_, String>(3))
+                .unwrap();
+            steps.map(|s| s.unwrap()).collect::<Vec<_>>().join("; ")
+        };
+        let books = plan(NOTEBOOK_ROWS);
+        assert!(
+            books.contains("USING INDEX scene_nodes_kind (project_id=? AND kind=?)"),
+            "{books}"
+        );
+        // In sibling order from the index, so it stops at the first page it keeps.
+        assert_eq!(
+            plan(FIRST_PAGE),
+            "SEARCH scene_nodes USING INDEX scene_nodes_children (project_id=? AND parent_id=?)"
+        );
+    }
 
     #[test]
     fn query_parsing() {
