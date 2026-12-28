@@ -344,6 +344,9 @@ once it is older, by the one from the release.
 
 Uninstalling the app leaves the command there. Delete it yourself if you do not want it.
 
+The app writes errors and crashes to `logs/cboard.log` in its data folder; the file stays on your
+computer. **Settings > General > Open log folder** opens the folder.
+
 ## Moving from v0.3.0
 
 - The browser app is gone, and so are `cboard serve --open`, `--web-dir` and `--web-dist`.

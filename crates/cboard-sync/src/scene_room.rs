@@ -112,7 +112,7 @@ pub(crate) async fn create_scene_room(
     match created {
         Ok(room) => Some(room),
         Err(e) => {
-            eprintln!("cboard-sync: no scene room for project {project_id}: {e}");
+            cboard_core::log_error!("cboard-sync: no scene room for project {project_id}: {e}");
             None
         }
     }
@@ -149,7 +149,7 @@ where
         Ok(Ok(None)) | Err(_) => return PushResult::Ok,
         Ok(Err(SyncError::PayloadTooLarge(msg))) => return PushResult::TooLarge(msg),
         Ok(Err(e)) => {
-            eprintln!("cboard-sync: scene export failed for project {project}: {e}");
+            cboard_core::log_error!("cboard-sync: scene export failed for project {project}: {e}");
             return PushResult::Ok;
         }
     };
@@ -240,7 +240,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
         let our_vv = match scene.read(project, |doc| doc.oplog_vv()).await {
             Ok(vv) => vv,
             Err(e) => {
-                eprintln!("cboard-sync: cannot load scene of project {project}: {e}");
+                cboard_core::log_error!("cboard-sync: cannot load scene of project {project}: {e}");
                 let _ = ws.close(None).await;
                 break;
             }
@@ -280,7 +280,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                             }
                             PushResult::SocketClosed => break,
                             PushResult::TooLarge(msg) => {
-                                eprintln!(
+                                cboard_core::log_error!(
                                     "cboard-sync: scene update too large for project {project}: {msg}"
                                 );
                                 if let Some(cb) = &on_error {
@@ -317,7 +317,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                         }
                                         PushResult::SocketClosed => break,
                                         PushResult::TooLarge(msg) => {
-                                            eprintln!(
+                                            cboard_core::log_error!(
                                                 "cboard-sync: scene backlog too large for project {project}: {msg}"
                                             );
                                             if let Some(cb) = &on_error {
@@ -347,7 +347,7 @@ pub(crate) async fn run_scene_room_loop_with_errors(
                                                 }
                                             }
                                         }
-                                        Err(e) => eprintln!(
+                                        Err(e) => cboard_core::log_error!(
                                             "cboard-sync: dropped remote update for project {project}: {e}"
                                         ),
                                     }

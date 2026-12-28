@@ -404,7 +404,9 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
                 match st.scene.catch_up_legacy(&p).await {
                     Ok(0) => {}
                     Ok(_) => st.scene_committed(&p),
-                    Err(e) => eprintln!("cboard: scene catch-up for project {p} failed: {e}"),
+                    Err(e) => cboard_core::log_error!(
+                        "cboard: scene catch-up for project {p} failed: {e}"
+                    ),
                 }
             }
         });

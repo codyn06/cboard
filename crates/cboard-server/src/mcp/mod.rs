@@ -47,7 +47,7 @@ impl ToolFail {
 
     pub fn internal(cause: impl std::fmt::Display) -> Self {
         // Clients only see INTERNAL; the cause stays in the server log.
-        eprintln!("cboard mcp: unexpected error: {cause}");
+        cboard_core::log_error!("cboard mcp: unexpected error: {cause}");
         Self::new("INTERNAL", "Internal error.")
     }
 }

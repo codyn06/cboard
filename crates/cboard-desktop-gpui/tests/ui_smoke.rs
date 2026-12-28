@@ -9879,3 +9879,24 @@ fn settings_relay_card_button_opens_the_share_dialog(cx: &mut TestAppContext) {
         assert!(window.try_find("share-dialog").is_some());
     });
 }
+
+#[gpui_kit::test]
+fn settings_has_a_button_that_opens_the_log_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = LaunchConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..LaunchConfig::default()
+    };
+    let (window, _app) = mount_notebooks_with(cx, config);
+    step(cx, window, |window, cx| {
+        window.click("settings-btn", cx);
+        window.render_frame(cx);
+        window.click("settings-open-logs", cx);
+    });
+    assert!(dir.path().join("logs").is_dir());
+    let url = cx.opened_url().expect("folder opened");
+    assert!(
+        url.starts_with("file://") && url.ends_with("/logs/"),
+        "{url}"
+    );
+}
