@@ -11,8 +11,8 @@ use crate::{
     color_picker::{ColorPickerEvent, ColorPickerView},
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
     graph_view::{
-        GraphDisplayChanged, GraphView, OpenBoardElement, OpenWorkspaceDoc, SavedGraphState,
-        StartGraphSidebarResize,
+        GraphDisplayChanged, GraphSeen, GraphView, OpenBoardElement, OpenWorkspaceDoc,
+        SavedGraphState, StartGraphSidebarResize,
     },
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
@@ -5556,9 +5556,11 @@ impl Render for CboardApp {
                     let graph = self.graph.get_or_insert_with(|| {
                         let saved = self.saved_graph_state.take();
                         let display = self.prefs.graph_display;
+                        let seen = self.prefs.graph_seen(&project);
                         let view = cx.new(|cx| {
                             let mut v = GraphView::new(api, project, self.theme_mode, window, cx);
                             v.set_display(display, window, cx);
+                            v.set_seen(seen);
                             if let Some(st) = saved {
                                 v.restore_state(st, window, cx);
                             }
@@ -5566,6 +5568,12 @@ impl Render for CboardApp {
                         });
                         cx.subscribe(&view, |this, _, ev: &GraphDisplayChanged, _| {
                             this.prefs.graph_display = ev.0;
+                            this.persist_prefs();
+                        })
+                        .detach();
+                        cx.subscribe(&view, |this, _, ev: &GraphSeen, _| {
+                            let ids = this.projects.iter().map(|p| p.id.as_str());
+                            this.prefs.see_graph(&ev.project, ev.revision, ids);
                             this.persist_prefs();
                         })
                         .detach();

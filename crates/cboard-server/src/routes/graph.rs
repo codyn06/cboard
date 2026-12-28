@@ -390,6 +390,18 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
             })
             .await
         }
+        ["changes"] => {
+            let limit = match param("limit") {
+                None => 20,
+                Some(v) => js_int(&v).ok_or_else(invalid_bound)?,
+            };
+            let cursor = param("cursor");
+            read_with(st, principal, project, move |r| {
+                r.recent_changes(limit, cursor.as_deref())
+                    .map_err(rest_graph_error)
+            })
+            .await
+        }
         ["documents"] => {
             read_with(st, principal, project, |r| {
                 r.document_tree().map_err(rest_graph_error)

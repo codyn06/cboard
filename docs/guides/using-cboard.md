@@ -102,6 +102,10 @@ Agents can call `graph_guide` for the full list of types, statuses and relations
 You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
 your agents edit the same content, and an agent can change or delete something you made.
 
+**Changes** in the Graph tab lists what agents changed in the graph, newest first, with who did it and
+the reason given for a change. A number on the button and **New** marks show what arrived since you
+last looked; click a node, or press Enter on it, to open it.
+
 ## Pictures in documents
 
 In **Documents**, choose **Insert picture** beside the document's title, paste a picture or copied
