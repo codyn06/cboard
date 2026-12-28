@@ -111,6 +111,8 @@ pub struct AppState {
     pub sync: Arc<cboard_sync::SyncManager>,
     /// Per-project scene documents (notebook, journal, canvas, studio); see `cboard_sync::scene_store`.
     pub scene: Arc<cboard_sync::scene_store::SceneStore>,
+    /// Replies of recent `scene/ops` writes, for clients that lost one.
+    pub(crate) scene_replies: routes::scene::replies::Replies,
     pub(crate) mcp_body_timeout: Duration,
     /// Currently open project in the UI (or pinned via CLI), scoped for local MCP tools.
     pub active_project_id: Arc<RwLock<Option<String>>>,
@@ -378,6 +380,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             scene_rooms,
             sync,
             scene,
+            scene_replies: Default::default(),
             mcp_body_timeout: cfg.mcp_body_timeout,
             active_project_id: Arc::new(RwLock::new(initial_active)),
             #[cfg(feature = "pdf")]
