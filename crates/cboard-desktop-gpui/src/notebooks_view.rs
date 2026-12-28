@@ -978,7 +978,7 @@ impl NotebooksView {
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let Some(job) =
-            api.spawn_future(async move { api_call.fetch_notes_scene(&project, None).await })
+            api.spawn_future(async move { api_call.fetch_notebook_list(&project).await })
         else {
             return;
         };
@@ -8957,5 +8957,67 @@ mod tests {
             v.pick_color(2, cx);
             assert_eq!(v.state().block_colors[&id], INK_COLORS[2]);
         });
+    }
+
+    /// #423: a refresh lists the notebooks without reading the whole project.
+    #[gpui_kit::test]
+    fn a_refresh_reads_the_list_and_only_the_open_notebook(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let setup = ApiClient::new(server.base_url.clone()).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let project = rt.block_on(async {
+            let project = setup.create_project("List", "private").await.unwrap().id;
+            for title in ["One", "Two"] {
+                let ops = create_notebook_ops(title);
+                setup.write_scene_ops(&project, ops).await.unwrap();
+            }
+            project
+        });
+        let faults = Faults::before(&server.base_url);
+        let api = Arc::new(ApiClient::new(faults.base_url.clone()).unwrap());
+        let mut view = None;
+        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+            let v = cx.new(|cx| {
+                let open = NotebookSelection::default();
+                NotebooksView::new(Some(api), project.clone(), open, None, window, cx)
+            });
+            view = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view.expect("view built");
+        let settled = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            view.read_with(cx, |v, _| {
+                v.list_task.is_none() && v.pages_task.is_none() && !v.state.pages.is_empty()
+            })
+        };
+        until(cx, "no notebook", settled);
+        view.update(cx, |v, cx| v.refresh(cx));
+        until(cx, "no second read", settled);
+
+        let (titles, open) = view.read_with(cx, |v, _| {
+            let titles: Vec<String> = v.state.list.iter().map(|n| n.title.clone()).collect();
+            (titles, v.state.selection.notebook.clone().unwrap())
+        });
+        assert_eq!(titles, ["One", "Two"]);
+        let reads: Vec<String> = faults
+            .requests()
+            .into_iter()
+            .filter(|r| r.starts_with("GET ") && r.contains("/scene"))
+            .collect();
+        let list = format!("GET /v1/projects/{project}/scene/notebooks HTTP/1.1");
+        let pages = format!(
+            "GET /v1/projects/{project}/scene?root={} HTTP/1.1",
+            crate::api::percent_encode_component(&open)
+        );
+        assert_eq!(reads, [list.clone(), pages.clone(), list, pages]);
+        server.shutdown();
     }
 }

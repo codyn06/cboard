@@ -29,6 +29,7 @@ hayro = { version = "0.10", optional = true }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [dev-dependencies]
+cboard-notes = { path = "../cboard-notes" }
 cboard-relay = { path = "../cboard-relay" }
 tower.workspace = true
 tempfile.workspace = true

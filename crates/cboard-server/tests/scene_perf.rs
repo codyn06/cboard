@@ -136,6 +136,7 @@ fn peak_mb() -> f64 {
 }
 
 /// #424: the time of one small edit must not follow the size of the project.
+/// #423: nor must the time and size of the notebook list read, beside the whole read it replaced.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "timing report, run with --release --ignored --nocapture"]
 async fn one_small_edit_timings() {
@@ -184,6 +185,20 @@ async fn one_small_edit_timings() {
             .query_row("SELECT count(*) FROM scene_nodes", [], |r| r.get(0))
             .unwrap();
         println!("rows: {rows}, strokes: {strokes}");
+        for path in ["scene", "scene/notebooks"] {
+            let (mut times, mut bytes) = (Vec::new(), 0);
+            for _ in 0..7 {
+                let t = Instant::now();
+                let r = app.get(&format!("/v1/projects/{p}/{path}")).await;
+                times.push(t.elapsed().as_secs_f64() * 1e3);
+                assert_eq!(r.status, 200);
+                bytes = r.body.len();
+            }
+            println!(
+                "GET /{path:15} median {:7.2} ms, {bytes} bytes",
+                median(times)
+            );
+        }
         for (name, op) in [
             (
                 "edit text",

@@ -4,6 +4,10 @@
 mod common;
 use axum::{body::Body, http::Request};
 use cboard_core::scene::{MAX_OPS_PER_CALL, MAX_READ_ROWS};
+use cboard_notes::{
+    model::SceneResponse,
+    notes::{notebooks, Notebook},
+};
 use common::*;
 use serde_json::{json, Value};
 
@@ -651,4 +655,270 @@ async fn a_write_whose_client_hung_up_is_finished_and_remembered() {
     assert_eq!(again.status, 200);
     let shown = app.get(&format!("/v1/projects/{p}/scene")).await.json();
     assert_eq!(ids(&shown), [created(&again, "c")]);
+}
+
+/// The list as the app reads it from `path`, under `/v1/projects/:p/`.
+async fn listed(app: &mut TestApp, p: &str, path: &str) -> (SceneResponse, Vec<Notebook>) {
+    let r = app.get(&format!("/v1/projects/{p}/{path}")).await;
+    assert_eq!(
+        r.status,
+        200,
+        "{path}: {}",
+        String::from_utf8_lossy(&r.body)
+    );
+    let resp: SceneResponse = serde_json::from_value(r.json()).unwrap();
+    let list = notebooks(&resp);
+    (resp, list)
+}
+
+/// Puts a projection row in place directly, as a remote peer or a legacy import would. A row
+/// whose id says `invalid` breaks the scene rules.
+fn row(
+    app: &TestApp,
+    p: &str,
+    id: &str,
+    kind: &str,
+    parent: Option<&str>,
+    position: i64,
+    meta: Value,
+) {
+    app.db
+        .writer()
+        .execute(
+            "INSERT INTO scene_nodes(project_id, node_id, parent_id, kind, position, depth, title, text, meta, valid)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?2, 'row text', ?7, instr(?2, 'invalid') = 0)",
+            rusqlite::params![
+                p,
+                id,
+                parent,
+                kind,
+                position,
+                i64::from(parent.is_some()),
+                meta.to_string()
+            ],
+        )
+        .unwrap();
+}
+
+/// #423: the list read gives the same list as the whole-project read, without the content.
+#[tokio::test]
+async fn the_notebook_list_read_lists_what_the_whole_read_lists() {
+    let (mut app, p) = owner_app().await;
+    let ops = format!("/v1/projects/{p}/scene/ops");
+    let book = |client: &str, meta: Value| json!({"op": "create", "kind": "NotebookDoc", "client_id": client, "meta": meta});
+    let page = |book: &str, client: &str, template: &str| {
+        json!({"op": "create", "kind": "SpatialCanvas", "client_id": client,
+               "parent": format!("${book}"), "meta": {"template": template}})
+    };
+    let r = app
+        .post(
+            &ops,
+            json!([
+                book("a", json!({"title": "Notebook", "format": "notebook"})),
+                page("a", "a1", "doc"),
+                {"op": "create", "kind": "RichBlock", "parent": "$a1", "text": "secret words",
+                 "meta": {"block": "paragraph"}},
+                {"op": "create", "kind": "InkLayer", "client_id": "ink", "parent": "$a1"},
+                {"op": "create", "kind": "InkStroke", "parent": "$ink",
+                 "meta": {"points": [[1.0, 2.0, 0.5]], "color": "#111111", "width": 2}},
+                book("b", json!({"title": "Document", "format": "document"})),
+                page("b", "b1", "ruled"),
+                book("c", json!({"title": "Old document"})),
+                page("c", "c1", "doc"),
+                page("c", "c2", "ruled"),
+                book("d", json!({"title": "Old notebook"})),
+                page("d", "d1", "ruled"),
+                page("d", "d2", "doc"),
+                book("e", json!({})),
+                book("f", json!({"title": "Deleted", "format": "notebook"})),
+                page("f", "f1", "ruled"),
+                book("g", json!({"title": "Moved page"})),
+                page("g", "g1", "ruled"),
+                page("g", "g2", "doc"),
+                book("h", json!({"title": "Block first"})),
+                {"op": "create", "kind": "RichBlock", "parent": "$h", "text": "loose words"},
+                page("h", "h1", "doc"),
+                {"op": "create", "kind": "SpatialCanvas", "client_id": "canvas"}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let (f, g, g2) = (created(&r, "f"), created(&r, "g"), created(&r, "g2"));
+    let r = app
+        .post(
+            &ops,
+            json!([
+                {"op": "delete", "node": f},
+                {"op": "move", "node": g2, "parent": g, "index": 0}
+            ]),
+        )
+        .await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+
+    // Rows no write through this server makes.
+    let nb = "NotebookDoc";
+    let canvas = "SpatialCanvas";
+    let doc = json!({"template": "doc"});
+    let ruled = json!({"template": "ruled"});
+    let legacy = json!({"template": "ruled", "legacy_id": "board-1"});
+    row(&app, &p, "invalid-book", nb, None, 100, json!({}));
+    row(&app, &p, "legacy-book", nb, None, 101, legacy.clone());
+    row(&app, &p, "legacy-board", canvas, None, 102, legacy.clone());
+    row(
+        &app,
+        &p,
+        "nested-book",
+        nb,
+        Some("legacy-board"),
+        0,
+        json!({}),
+    );
+    // Hidden or invalid rows before the first page do not count.
+    row(
+        &app,
+        &p,
+        "odd",
+        nb,
+        None,
+        103,
+        json!({"format": "scroll", "legacy_id": null}),
+    );
+    row(
+        &app,
+        &p,
+        "odd-invalid",
+        canvas,
+        Some("odd"),
+        0,
+        ruled.clone(),
+    );
+    row(&app, &p, "odd-legacy", canvas, Some("odd"), 1, legacy);
+    row(
+        &app,
+        &p,
+        "odd-journal",
+        "JournalEntry",
+        Some("odd"),
+        2,
+        json!({}),
+    );
+    row(&app, &p, "odd-doc", canvas, Some("odd"), 3, doc.clone());
+    row(&app, &p, "pdf-first", nb, None, 104, json!({"format": 7}));
+    row(
+        &app,
+        &p,
+        "pdf",
+        "PdfDocument",
+        Some("pdf-first"),
+        0,
+        doc.clone(),
+    );
+    row(&app, &p, "pdf-doc", canvas, Some("pdf-first"), 1, doc);
+
+    let (_, whole) = listed(&mut app, &p, "scene").await;
+    let (resp, list) = listed(&mut app, &p, "scene/notebooks").await;
+    assert_eq!(list, whole);
+    assert!(!resp.truncated);
+    let found: Vec<(&str, bool)> = list
+        .iter()
+        .map(|n| (n.title.as_str(), n.document))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("Notebook", false),
+            ("Document", true),
+            ("Old document", true),
+            ("Old notebook", false),
+            ("Untitled notebook", false),
+            ("Moved page", true),
+            ("Block first", false),
+            ("odd", true),
+            ("pdf-first", false),
+        ]
+    );
+    for n in &resp.nodes {
+        assert!(n.text.is_empty() && n.richtext.is_null(), "{n:?}");
+        let meta = n.meta.as_object().unwrap();
+        assert!(
+            meta.keys().all(|k| k == "format" || k == "template"),
+            "{n:?}"
+        );
+        assert!(
+            n.kind == "NotebookDoc" || n.parent.is_some(),
+            "no other root: {n:?}"
+        );
+    }
+    let raw = app
+        .get(&format!("/v1/projects/{p}/scene/notebooks"))
+        .await
+        .json();
+    for key in [
+        "richtext",
+        "points",
+        "secret words",
+        "loose words",
+        "row text",
+    ] {
+        assert!(!raw.to_string().contains(key), "{key}: {raw}");
+    }
+}
+
+/// #423: `truncated` is about the list itself, not the size of the project.
+#[tokio::test]
+async fn the_notebook_list_read_is_truncated_only_by_its_notebooks() {
+    let (mut app, p) = owner_app().await;
+    let fill = |app: &TestApp, kind: &str, from: usize, to: usize| {
+        app.db
+            .write(|c| {
+                let mut ins = c.prepare(
+                    "INSERT INTO scene_nodes(project_id, node_id, kind, position, depth, meta, valid)
+                     VALUES (?1, ?2, ?3, ?4, 0, '{\"format\":\"notebook\"}', 1)",
+                )?;
+                for i in from..to {
+                    ins.execute((&p, format!("{i}@1"), kind, i as i64))?;
+                }
+                Ok::<_, rusqlite::Error>(())
+            })
+            .unwrap();
+    };
+    fill(&app, "Frame", 0, MAX_READ_ROWS + 1);
+    fill(&app, "NotebookDoc", 30_000, 30_002);
+    let (resp, list) = listed(&mut app, &p, "scene/notebooks").await;
+    assert_eq!((list.len(), resp.truncated), (2, false));
+
+    fill(&app, "NotebookDoc", 40_000, 40_000 + MAX_READ_ROWS - 1);
+    let (resp, list) = listed(&mut app, &p, "scene/notebooks").await;
+    assert_eq!((list.len(), resp.truncated), (MAX_READ_ROWS, true));
+}
+
+#[tokio::test]
+async fn the_notebook_list_read_needs_what_the_scene_read_needs() {
+    let (mut app, _) = owner_app().await;
+    let other = app.other_user("Other");
+    let (theirs, _, _) = app.project_of(&other, "Theirs", "private");
+    let scene = format!("/v1/projects/{theirs}/scene");
+    let list = format!("{scene}/notebooks");
+    let anon = |path: &str| {
+        Request::builder()
+            .uri(path)
+            .header("host", HOST)
+            .header("origin", ORIGIN)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    for (role, status) in [(Some("viewer"), 200), (None, 404)] {
+        app.set_role(&theirs, &app.user.clone(), role);
+        assert_eq!(app.get(&scene).await.status, status, "{role:?}");
+        assert_eq!(app.get(&list).await.status, status, "{role:?}");
+    }
+    let refused = app.send(anon(&scene)).await;
+    let r = app.send(anon(&list)).await;
+    assert_ne!(r.status, 200);
+    assert_eq!((r.status, r.error()), (refused.status, refused.error()));
+    assert_eq!(
+        app.get("/v1/projects/nope/scene/notebooks").await.status,
+        400
+    );
 }
