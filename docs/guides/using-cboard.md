@@ -133,6 +133,11 @@ locked contents with it.
 **Equal spacing.** While you move or resize, a layer snaps to the gap its neighbours already have, and
 marks show the equal gaps. Hold `Alt` to place it freely.
 
+**Measuring.** With a layer selected, hold `Alt` and point at another one to see the distances
+between the two in page units; where they overlap or one holds the other, you see the space between
+their matching sides. Point at the frame around the selection, or at empty space in it, to see the
+distances to its four edges. Several selected layers are measured as one box.
+
 **Grids.** A selected frame has a **Grid** section in the inspector: show it, and set its size and
 colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
 the cells are too small to read, it is neither drawn nor snapped to.

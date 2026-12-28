@@ -102,6 +102,7 @@ impl CboardApp {
         self.viewport.update(cx, |vp, cx| {
             vp.cancel_drag(cx);
             vp.set_space_held(false, cx);
+            vp.set_alt(false, cx);
         });
         self.set_eyedropper(false, cx);
         self.close_color_picker(None, cx);

@@ -752,6 +752,13 @@ impl CboardApp {
             }
         });
 
+        // Alt let go in another window is never reported here.
+        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.viewport.update(cx, |vp, cx| vp.set_alt(false, cx));
+            }
+        });
+
         let sub_bounds = cx.observe_window_bounds(window, |this, window, _cx| {
             let b = window.bounds();
             let w = f32::from(b.size.width);
@@ -1057,6 +1064,7 @@ impl CboardApp {
                 sub_share_admin,
                 sub_appearance,
                 sub_bounds,
+                sub_active,
                 sub_rail,
                 sub_viewport,
                 sub_inspector,
@@ -6138,6 +6146,10 @@ impl Render for CboardApp {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                this.viewport
+                    .update(cx, |vp, cx| vp.set_alt(ev.modifiers.alt, cx));
+            }))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,
