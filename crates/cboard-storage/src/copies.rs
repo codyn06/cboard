@@ -1,0 +1,337 @@
+//! Copies of the database in `backups`, next to the database file.
+//!
+//! INV: nothing but a file with a name made here is ever removed, and only under the folder lock.
+
+use crate::db::{Db, DbError};
+use cboard_core::{
+    seams::{Clock, SystemClock},
+    time::Timestamp,
+};
+use rusqlite::{
+    backup::{Backup, StepResult},
+    Connection, OpenFlags,
+};
+use std::{
+    fs::{self, File, OpenOptions},
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+pub const DIR_NAME: &str = "backups";
+const LOCK_FILE: &str = ".lock";
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Daily,
+    Migration,
+}
+
+impl Kind {
+    fn suffix(self) -> &'static str {
+        match self {
+            Self::Daily => "-daily.db",
+            Self::Migration => "-migration.db",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub daily: usize,
+    pub migration: usize,
+    pub total_bytes: u64,
+    /// Free space needed on top of the size of the database.
+    pub spare_bytes: u64,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            daily: 7,
+            migration: 2,
+            total_bytes: 5 << 30,
+            spare_bytes: 1 << 30,
+        }
+    }
+}
+
+/// What a copy takes from its surroundings.
+pub struct Env<'a> {
+    pub now: Timestamp,
+    /// Bytes this user can still write in a folder.
+    pub free_space: &'a dyn Fn(&Path) -> io::Result<u64>,
+    pub limits: Limits,
+}
+
+impl Env<'static> {
+    pub fn system() -> Self {
+        Self {
+            now: SystemClock.now(),
+            free_space: &free_space,
+            limits: Limits::default(),
+        }
+    }
+}
+
+pub fn dir_for(db_path: &Path) -> PathBuf {
+    db_path.with_file_name(DIR_NAME)
+}
+
+/// Makes a copy now and removes the ones past the limits.
+pub fn copy(db_path: &Path, kind: Kind, env: &Env<'_>) -> Result<PathBuf, DbError> {
+    let _lock = lock(db_path)?;
+    copy_locked(db_path, kind, env)
+}
+
+/// One process at a time copies, removes or migrates. Released when the file is dropped.
+pub(crate) fn lock(db_path: &Path) -> Result<File, DbError> {
+    let dir = dir_for(db_path);
+    create_dir(&dir)
+        .and_then(|()| {
+            let file = OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join(LOCK_FILE))?;
+            file.lock()?;
+            Ok(file)
+        })
+        .map_err(|e| failed(format!("cannot use the folder {}: {e}", dir.display())))
+}
+
+/// The caller holds [`lock`].
+pub(crate) fn copy_locked(db_path: &Path, kind: Kind, env: &Env<'_>) -> Result<PathBuf, DbError> {
+    let dir = dir_for(db_path);
+    remove_partials(&dir);
+
+    let wal = db_path.with_file_name(format!(
+        "{}-wal",
+        db_path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let size =
+        fs::metadata(db_path).map_or(0, |m| m.len()) + fs::metadata(wal).map_or(0, |m| m.len());
+    let need = size.saturating_add(env.limits.spare_bytes);
+    let free =
+        (env.free_space)(&dir).map_err(|e| failed(format!("cannot read the free space: {e}")))?;
+    if free < need {
+        return Err(failed(format!(
+            "not enough free space: {} MB needed, {} MB free",
+            need.div_ceil(1 << 20),
+            free >> 20
+        )));
+    }
+
+    let mut at = env.now;
+    while dir.join(file_name(at, kind)).exists() {
+        at = Timestamp::from_unix_ms(at.unix_ms() + 1);
+    }
+    let name = file_name(at, kind);
+    let made = dir.join(&name);
+    let partial = dir.join(format!(
+        "{}.{}.partial",
+        name.trim_end_matches(".db"),
+        std::process::id()
+    ));
+    let written = write_copy(db_path, &partial).and_then(|()| {
+        fs::rename(&partial, &made).map_err(|e| failed(format!("cannot name the copy: {e}")))
+    });
+    if let Err(e) = written {
+        remove_partials(&dir);
+        return Err(e);
+    }
+    rotate(&dir, env, &made);
+    Ok(made)
+}
+
+/// SQLite's online backup from its own connection: writers go on, the WAL is included and rowids,
+/// which the full-text tables point to, stay.
+fn write_copy(db_path: &Path, partial: &Path) -> Result<(), DbError> {
+    create_file(partial).map_err(|e| failed(format!("cannot create the copy: {e}")))?;
+    let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    source.busy_timeout(Duration::from_secs(5))?;
+    let mut target = Connection::open(partial)?;
+    if Backup::new(&source, &mut target)?.step(-1)? != StepResult::Done {
+        return Err(failed("the database stayed busy".into()));
+    }
+    target.close().map_err(|(_, e)| e)?;
+
+    let target = Connection::open(partial)?;
+    Db::register_functions(&target)?;
+    // The copied header says WAL; a copy has to open without other files.
+    target.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(()))?;
+    let check: String = target.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if check != "ok" {
+        return Err(failed(format!("the copy did not pass its check: {check}")));
+    }
+    target.close().map_err(|(_, e)| e)?;
+    Ok(())
+}
+
+fn failed(why: String) -> DbError {
+    DbError::Setup(why)
+}
+
+fn create_dir(dir: &Path) -> io::Result<()> {
+    match fs::create_dir(dir) {
+        Err(e) if e.kind() != io::ErrorKind::AlreadyExists || !dir.is_dir() => return Err(e),
+        _ => {}
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn create_file(path: &Path) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map(drop)
+}
+
+fn file_name(at: Timestamp, kind: Kind) -> String {
+    format!(
+        "cboard-{}{}",
+        at.to_string().replace(':', "-"),
+        kind.suffix()
+    )
+}
+
+/// None for any name this module does not make.
+fn parse_name(name: &str) -> Option<(Timestamp, Kind)> {
+    let kind = [Kind::Daily, Kind::Migration]
+        .into_iter()
+        .find(|k| name.ends_with(k.suffix()))?;
+    let stamp = name.strip_prefix("cboard-")?.strip_suffix(kind.suffix())?;
+    let (date, time) = stamp.split_once('T')?;
+    let at = Timestamp::parse(&format!("{date}T{}", time.replace('-', ":"))).ok()?;
+    (file_name(at, kind) == name).then_some((at, kind))
+}
+
+/// A half-written copy, or a file SQLite put beside one.
+fn is_partial(name: &str) -> bool {
+    let name = ["-journal", "-wal", "-shm"]
+        .iter()
+        .find_map(|s| name.strip_suffix(s))
+        .unwrap_or(name);
+    name.strip_suffix(".partial")
+        .and_then(|n| n.rsplit_once('.'))
+        .is_some_and(|(stem, pid)| {
+            pid.parse::<u32>().is_ok() && parse_name(&format!("{stem}.db")).is_some()
+        })
+}
+
+/// Under the lock no copy is being written, so each partial file was left by a crash.
+fn remove_partials(dir: &Path) {
+    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_str().is_some_and(is_partial) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+}
+
+struct Copy {
+    at: Timestamp,
+    kind: Kind,
+    bytes: u64,
+    path: PathBuf,
+}
+
+fn list(dir: &Path) -> Vec<Copy> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let (at, kind) = parse_name(entry.file_name().to_str()?)?;
+            let meta = entry.metadata().ok().filter(|m| m.is_file())?;
+            Some(Copy {
+                at,
+                kind,
+                bytes: meta.len(),
+                path: entry.path(),
+            })
+        })
+        .collect()
+}
+
+/// Keeps the last copies of each kind, then stays under the size limit. `made` is never removed.
+fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
+    let mut copies = list(dir);
+    // Oldest first. A time ahead of the clock was written before the clock was set back.
+    copies.sort_by_key(|c| (c.path == made, c.at <= env.now, c.at));
+    let remove = |c: &Copy| match fs::remove_file(&c.path) {
+        Ok(()) => true,
+        Err(e) => {
+            cboard_core::log_error!("cboard: cannot remove {}: {e}", c.path.display());
+            false
+        }
+    };
+    for (kind, keep) in [
+        (Kind::Daily, env.limits.daily),
+        (Kind::Migration, env.limits.migration),
+    ] {
+        let mut extra = copies
+            .iter()
+            .filter(|c| c.kind == kind)
+            .count()
+            .saturating_sub(keep);
+        copies.retain(|c| {
+            if extra == 0 || c.kind != kind || c.path == made {
+                return true;
+            }
+            extra -= 1;
+            !remove(c)
+        });
+    }
+    let mut total: u64 = copies.iter().map(|c| c.bytes).sum();
+    for c in &copies {
+        if total <= env.limits.total_bytes || c.path == made {
+            break;
+        }
+        if remove(c) {
+            total -= c.bytes;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn free_space(dir: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let wide: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: `wide` is NUL-terminated and outlives the call, and unused outputs may be null.
+    let ok = unsafe {
+        GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut free,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(free)
+}
+
+#[cfg(unix)]
+// The field types differ between systems.
+#[allow(clippy::unnecessary_cast)]
+fn free_space(dir: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    // SAFETY: an all-zero `statvfs` is valid, and `path` is NUL-terminated.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+}

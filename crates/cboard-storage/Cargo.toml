@@ -7,11 +7,18 @@ publish.workspace = true
 [dependencies]
 base64.workspace = true
 cboard-core.workspace = true
-rusqlite.workspace = true
+rusqlite = { workspace = true, features = ["backup"] }
 serde_json.workspace = true
 getrandom = "0.4"
 sha2 = "0.10"
 thiserror.workspace = true
+
+# Free disk space. Both are in the tree already.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"

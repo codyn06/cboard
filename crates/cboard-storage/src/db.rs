@@ -149,7 +149,7 @@ impl Db {
         Ok(())
     }
 
-    fn register_functions(conn: &Connection) -> Result<(), DbError> {
+    pub(crate) fn register_functions(conn: &Connection) -> Result<(), DbError> {
         let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
         conn.create_scalar_function("similarity", 2, flags, |ctx| {
             let (a, b) = (ctx.get_raw(0), ctx.get_raw(1));
@@ -199,6 +199,11 @@ impl Db {
         Self::register_functions(conn)?;
         conn.pragma_update(None, "query_only", "ON")?;
         Ok(())
+    }
+
+    /// The database file; None in memory.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// The single writer connection. Use `BEGIN IMMEDIATE` for writes.
