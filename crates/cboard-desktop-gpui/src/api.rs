@@ -22,6 +22,9 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
 };
 
+#[cfg(test)]
+pub(crate) mod faults;
+
 const CSRF_HEADER: &str = "x-cboard-csrf";
 
 #[derive(Debug, Clone)]
@@ -354,6 +357,19 @@ impl ApiClient {
         body: Option<Value>,
         timeout: Option<std::time::Duration>,
     ) -> Result<Value, String> {
+        self.send_mutating(method, path, body, timeout, None)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    async fn send_mutating(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Option<std::time::Duration>,
+        key: Option<&str>,
+    ) -> Result<Value, WriteError> {
         for attempt in 0..2 {
             let sess = self.fetch_session().await?;
             let url = format!("{}{path}", self.base_url);
@@ -370,6 +386,9 @@ impl ApiClient {
             if !sess.csrf_token.is_empty() {
                 req = req.header(CSRF_HEADER, &sess.csrf_token);
             }
+            if let Some(key) = key {
+                req = req.header("idempotency-key", key);
+            }
             if let Some(ref payload) = body {
                 req = req.json(payload);
             }
@@ -382,8 +401,12 @@ impl ApiClient {
                 return res
                     .json::<Value>()
                     .await
-                    .map_err(|e| format!("invalid {path} response JSON: {e}"));
+                    .map_err(|e| format!("invalid {path} response JSON: {e}").into());
             }
+            let refused = |message| WriteError {
+                message,
+                status: Some(status.as_u16()),
+            };
             if attempt == 0 && matches!(status.as_u16(), 401 | 403) {
                 let text = res.text().await.unwrap_or_default();
                 let is_csrf_or_auth = status.as_u16() == 401
@@ -393,11 +416,11 @@ impl ApiClient {
                     self.clear_auth();
                     continue;
                 }
-                return Err(extract_error_from_text(status, &text));
+                return Err(refused(extract_error_from_text(status, &text)));
             }
-            return Err(read_error_message(res, status).await);
+            return Err(refused(read_error_message(res, status).await));
         }
-        Err("session refresh failed".to_owned())
+        Err("session refresh failed".to_owned().into())
     }
 
     pub async fn fetch_projects(&self) -> Result<Vec<ProjectEntry>, String> {
@@ -756,6 +779,23 @@ impl ApiClient {
         serde_json::from_value(reply_val).map_err(|e| format!("invalid scene ops reply: {e}"))
     }
 
+    /// Like [`Self::write_scene_ops`], but a repeat with the same `key` (a UUID) and the same `ops`
+    /// is stored once. A server that was started again, or one older than the key, stores the
+    /// repeat as a new write.
+    pub(crate) async fn write_scene_ops_once(
+        &self,
+        project_id: &str,
+        ops: &Value,
+        key: &str,
+    ) -> Result<SceneOpsReply, WriteError> {
+        let pid = percent_encode_component(project_id);
+        let path = format!("/v1/projects/{pid}/scene/ops");
+        let reply = self
+            .send_mutating(Method::POST, &path, Some(ops.clone()), None, Some(key))
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid scene ops reply: {e}").into())
+    }
+
     pub fn subscribe_scene_ws(&self, project_id: &str) -> mpsc::UnboundedReceiver<WsEvent> {
         self.stop_scene_ws();
         let (tx, rx) = mpsc::unbounded_channel();
@@ -1078,6 +1118,36 @@ pub fn is_loopback_base_url(base_url: &str) -> bool {
         || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
 }
 
+/// Why a write was not confirmed.
+#[derive(Debug)]
+pub(crate) struct WriteError {
+    pub message: String,
+    /// The status of the server's answer, if one came.
+    status: Option<u16>,
+}
+
+impl WriteError {
+    /// Whether the server surely did not store the write. If `sent_before`, that takes an answer
+    /// about the operations themselves: a 403 or 404 comes before the server looks for the key.
+    pub fn refused(&self, sent_before: bool) -> bool {
+        match self.status {
+            Some(400) => true,
+            Some(408) => false,
+            Some(s) => !sent_before && (400..500).contains(&s),
+            None => false,
+        }
+    }
+}
+
+impl From<String> for WriteError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            status: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ReadError {
     pub message: String,
@@ -1210,6 +1280,21 @@ impl ApiClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_clear_refusal_means_a_write_was_not_stored() {
+        let refused = |status, sent_before| {
+            let message = String::new();
+            WriteError { message, status }.refused(sent_before)
+        };
+        for status in [400, 403, 404, 409, 413] {
+            assert!(refused(Some(status), false), "{status}");
+            assert_eq!(refused(Some(status), true), status == 400, "{status}");
+        }
+        for status in [None, Some(408), Some(500), Some(503)] {
+            assert!(!refused(status, false) && !refused(status, true));
+        }
+    }
 
     #[test]
     fn converts_http_and_https_to_ws_urls() {

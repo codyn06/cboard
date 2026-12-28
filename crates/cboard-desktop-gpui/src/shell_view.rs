@@ -8032,6 +8032,7 @@ mod tests {
         project: String,
         doc: String,
         server: crate::runtime::EmbeddedServer,
+        faults: crate::api::faults::Faults,
         _data: tempfile::TempDir,
     }
 
@@ -8056,7 +8057,8 @@ mod tests {
                     .next();
                 (project, doc.unwrap())
             });
-            let api = Arc::new(ApiClient::new(server.base_url.clone()).unwrap());
+            let faults = crate::api::faults::Faults::before(&server.base_url);
+            let api = Arc::new(ApiClient::new(faults.base_url.clone()).unwrap());
             let (window, app) = test_app(cx);
             app.update(cx, |a, cx| {
                 a.api = Some(Arc::clone(&api));
@@ -8086,6 +8088,7 @@ mod tests {
                 project,
                 doc,
                 server,
+                faults,
                 _data: data,
             }
         }
@@ -8147,7 +8150,7 @@ mod tests {
         }
 
         /// Exits, then lets the view handle its answers: they must not send anything twice.
-        fn exit_and_check(&mut self, cx: &mut TestAppContext, expected: &[&str]) {
+        fn exit_and_check(&mut self, cx: &mut TestAppContext, expected: &[&str], failed: usize) {
             self.app.update(cx, |a, cx| a.save_before_exit(cx));
             assert_eq!(self.stored(), expected, "stored when the exit went on");
             assert_eq!(self.api.writes_in_flight(), 0);
@@ -8157,7 +8160,7 @@ mod tests {
                 self.wait_for_answers();
             }
             assert_eq!(self.stored(), expected, "stored after the late answers");
-            assert_eq!(self.api.failed_writes(), 0);
+            assert_eq!(self.api.failed_writes(), failed);
             self.server.shutdown();
         }
     }
@@ -8174,7 +8177,7 @@ mod tests {
         let mut t = ServedDoc::open(cx);
         t.type_lines(cx, &["One", "Two"]);
         let release = let_go_soon(t.hold_network());
-        t.exit_and_check(cx, &["One", "Two"]);
+        t.exit_and_check(cx, &["One", "Two"], 0);
         release.join().unwrap();
     }
 
@@ -8187,7 +8190,7 @@ mod tests {
         assert_eq!(t.api.writes_in_flight(), 1, "a document save counts");
         t.type_lines(cx, &[" more", "Three"]);
         let release = let_go_soon(hold);
-        t.exit_and_check(cx, &["One", "Two more", "Three"]);
+        t.exit_and_check(cx, &["One", "Two more", "Three"], 0);
         release.join().unwrap();
     }
 
@@ -8203,7 +8206,21 @@ mod tests {
         t.wait_for_answers();
         assert!(cx.read(|cx| notes(&t.app, cx).read(cx).unsaved()));
         t.type_lines(cx, &[" more", "Three"]);
-        t.exit_and_check(cx, &["One", "Two more", "Three"]);
+        t.exit_and_check(cx, &["One", "Two more", "Three"], 0);
+    }
+
+    #[gpui_kit::test]
+    fn exit_stores_document_text_once_when_an_answer_is_lost(cx: &mut TestAppContext) {
+        use crate::api::faults::Fault;
+        for fault in [Fault::LoseAnswer, Fault::Break, Fault::Refuse] {
+            let mut t = ServedDoc::open(cx);
+            t.faults.plan(&[fault]);
+            t.type_lines(cx, &["One", "Two"]);
+            t.start_save(cx);
+            t.type_lines(cx, &[" more", "Three"]);
+            t.exit_and_check(cx, &["One", "Two more", "Three"], 1);
+            assert!(t.faults.done());
+        }
     }
 
     #[gpui_kit::test]

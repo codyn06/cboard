@@ -1298,15 +1298,26 @@ fn block_ops(from: &Block, to: &Block) -> Vec<SceneOp> {
     ops
 }
 
-/// What the plan writes, and what the server then holds.
+/// What one group of ops does to the blocks the server holds.
+#[derive(Debug, Clone)]
+pub enum Step {
+    Delete(String),
+    Change(Block),
+    /// A new block, still under its "~" name, and its client id.
+    Create(Block, String),
+}
+
+/// Ops that must be sent in one write, all on one block.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub ops: Vec<SceneOp>,
+    pub step: Step,
+}
+
+/// The groups that write the difference, in the order to send.
 #[derive(Debug, Clone)]
 pub struct SyncPlan {
-    /// Ops in the order to send, in groups that can be cut between (each group is whole).
-    pub groups: Vec<Vec<SceneOp>>,
-    /// The blocks once the groups are applied, new ones still under their "~" names.
-    pub after: Vec<Block>,
-    /// The client id and the temp id of each block the plan creates.
-    pub created: Vec<(String, String)>,
+    pub groups: Vec<Group>,
 }
 
 impl SyncPlan {
@@ -1315,15 +1326,14 @@ impl SyncPlan {
     }
 
     pub fn op_count(&self) -> usize {
-        self.groups.iter().map(Vec::len).sum()
+        self.groups.iter().map(|g| g.ops.len()).sum()
     }
 }
 
 /// The ops that turn `base` (the blocks the server holds, with their child positions) into `local`,
 /// both the blocks of `page`. `seq` numbers the client ids so no two writes share one.
 pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> SyncPlan {
-    let mut groups: Vec<Vec<SceneOp>> = Vec::new();
-    let mut created: Vec<(String, String)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     let by_id: HashMap<&str, &Block> = base.iter().map(|b| (b.id.as_str(), b)).collect();
     let kept: std::collections::HashSet<&str> = local.iter().map(|b| b.id.as_str()).collect();
     // The child position of every block the server holds, as the plan changes them.
@@ -1333,25 +1343,26 @@ pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> 
         for p in pos.values_mut().filter(|p| **p > gone) {
             *p -= 1;
         }
-        groups.push(vec![SceneOp::Delete { node: b.id.clone() }]);
+        groups.push(Group {
+            ops: vec![SceneOp::Delete { node: b.id.clone() }],
+            step: Step::Delete(b.id.clone()),
+        });
     }
     let first_kept = local
         .iter()
         .find_map(|b| by_id.contains_key(b.id.as_str()).then(|| pos[&b.id]));
     let mut prev: Option<usize> = None;
-    let mut after: Vec<Block> = Vec::with_capacity(local.len());
     for b in local {
         match by_id.get(b.id.as_str()) {
             Some(old) => {
                 let ops = block_ops(old, b);
                 if !ops.is_empty() {
-                    groups.push(ops);
+                    groups.push(Group {
+                        ops,
+                        step: Step::Change(b.clone()),
+                    });
                 }
-                let at = pos[&b.id];
-                prev = Some(at);
-                let mut same = b.clone();
-                same.pos = at;
-                after.push(same);
+                prev = Some(pos[&b.id]);
             }
             None => {
                 *seq += 1;
@@ -1384,31 +1395,74 @@ pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> 
                     vec![Span::plain(&text)]
                 };
                 ops.extend(mark_ops(&reference, &plain, &b.spans));
-                groups.push(ops);
-                created.push((client, b.id.clone()));
                 pos.insert(b.id.clone(), at);
                 prev = Some(at);
                 let mut made = b.clone();
                 made.pos = at;
-                after.push(made);
+                groups.push(Group {
+                    ops,
+                    step: Step::Create(made, client),
+                });
             }
         }
     }
-    SyncPlan {
-        groups,
-        after,
-        created,
-    }
+    SyncPlan { groups }
 }
 
-/// Cuts a plan's groups into writes of at most `max` ops each (a group is never cut, so a block
-/// created in a write is always marked in the same one).
-pub fn chunk_groups(groups: &[Vec<SceneOp>], max: usize) -> Vec<Vec<SceneOp>> {
-    let mut out: Vec<Vec<SceneOp>> = Vec::new();
+/// Moves `base` on by the steps of a stored write. `made` has the real id of each client id; returns
+/// the real id of each "~" name.
+pub fn advance(
+    base: &mut Vec<Block>,
+    steps: &[Step],
+    made: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut real = HashMap::new();
+    for step in steps {
+        match step {
+            Step::Delete(id) => {
+                if let Some(i) = base.iter().position(|b| b.id == *id) {
+                    let gone = base.remove(i).pos;
+                    for b in base.iter_mut().filter(|b| b.pos > gone) {
+                        b.pos -= 1;
+                    }
+                }
+            }
+            Step::Change(to) => {
+                if let Some(b) = base.iter_mut().find(|b| b.id == to.id) {
+                    let pos = b.pos;
+                    *b = to.clone();
+                    b.pos = pos;
+                }
+            }
+            Step::Create(new, client) => {
+                for b in base.iter_mut().filter(|b| b.pos >= new.pos) {
+                    b.pos += 1;
+                }
+                let mut new = new.clone();
+                if let Some(id) = made.get(client) {
+                    real.insert(std::mem::replace(&mut new.id, id.clone()), id.clone());
+                }
+                base.push(new);
+            }
+        }
+    }
+    base.sort_by_key(|b| b.pos);
+    real
+}
+
+/// Cuts a plan into writes of at most `max` ops each (a group is never cut, so a block created in a
+/// write is always marked in the same one).
+pub fn chunk_groups(groups: Vec<Group>, max: usize) -> Vec<Vec<Group>> {
+    let mut out: Vec<Vec<Group>> = Vec::new();
+    let mut len = 0;
     for g in groups {
+        len += g.ops.len();
         match out.last_mut() {
-            Some(last) if last.len() + g.len() <= max => last.extend(g.iter().cloned()),
-            _ => out.push(g.clone()),
+            Some(last) if len <= max => last.push(g),
+            _ => {
+                len = g.ops.len();
+                out.push(vec![g]);
+            }
         }
     }
     out
@@ -1908,7 +1962,8 @@ mod tests {
         let (mut scene, nb, page, mut seq) = scene_with(&["Alpha"]);
         let mut save = |base: &[Block], local: &[Block]| {
             let plan = plan_sync(&page, base, local, &mut seq);
-            let ops = serde_json::to_value(chunk_groups(&plan.groups, 500).concat()).unwrap();
+            let ops: Vec<SceneOp> = plan.groups.into_iter().flat_map(|g| g.ops).collect();
+            let ops = serde_json::to_value(ops).unwrap();
             apply_local_ordered(&mut scene, &ops, &mut seq).unwrap();
             read(&scene, &nb)
         };
@@ -1972,30 +2027,27 @@ mod tests {
         let mut local = base.clone();
         let mut ids = TempIds::default();
         edit(&mut local, &mut ids);
-        let plan = plan_sync(&page, &base, &local, &mut seq);
-        let ops: Vec<Value> = chunk_groups(&plan.groups, 500)
-            .iter()
-            .flatten()
-            .map(|o| serde_json::to_value(o).unwrap())
-            .collect();
-        let made = apply_local_ordered(&mut scene, &Value::Array(ops), &mut seq).unwrap();
-        let real: HashMap<String, String> = plan
-            .created
-            .iter()
-            .filter_map(|(client, temp)| {
-                made.iter()
-                    .find(|c| c.client_id.as_deref() == Some(client))
-                    .map(|c| (temp.clone(), c.node_id.clone()))
-            })
-            .collect();
-        let want: Vec<Block> = plan
-            .after
-            .iter()
-            .map(|b| Block {
-                id: real.get(&b.id).cloned().unwrap_or_else(|| b.id.clone()),
-                ..b.clone()
-            })
-            .collect();
+        let mut want = base.clone();
+        let mut names = HashMap::new();
+        // Each write moves the base to what the scene then holds.
+        for write in chunk_groups(plan_sync(&page, &base, &local, &mut seq).groups, 3) {
+            let ops: Vec<&SceneOp> = write.iter().flat_map(|g| &g.ops).collect();
+            let ops = serde_json::to_value(ops).unwrap();
+            let made = apply_local_ordered(&mut scene, &ops, &mut seq).unwrap();
+            let made = made
+                .into_iter()
+                .filter_map(|c| Some((c.client_id?, c.node_id)));
+            let steps: Vec<Step> = write.into_iter().map(|g| g.step).collect();
+            names.extend(advance(&mut want, &steps, &made.collect()));
+            let got = read(&scene, &nb);
+            assert!(same_content(&want, &got), "want {want:#?}\ngot  {got:#?}");
+        }
+        for b in &mut local {
+            if let Some(id) = names.get(&b.id) {
+                b.id = id.clone();
+            }
+        }
+        assert!(same_content(&want, &local), "all of the edit is written");
         let got = read(&scene, &nb);
         assert!(
             same_content(&want, &got),
@@ -2091,8 +2143,12 @@ mod tests {
             .collect();
         let plan = plan_sync(&page, &base, &local, &mut seq);
         assert!(plan.op_count() > 500);
-        let chunks = chunk_groups(&plan.groups, 500);
-        assert!(chunks.iter().all(|c| c.len() <= 500) && chunks.len() > 1);
-        assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), plan.op_count());
+        let count = plan.op_count();
+        let chunks: Vec<usize> = chunk_groups(plan.groups, 500)
+            .iter()
+            .map(|c| c.iter().map(|g| g.ops.len()).sum())
+            .collect();
+        assert!(chunks.iter().all(|c| *c <= 500) && chunks.len() > 1);
+        assert_eq!(chunks.iter().sum::<usize>(), count);
     }
 }

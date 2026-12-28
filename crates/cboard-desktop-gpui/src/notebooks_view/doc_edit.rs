@@ -15,7 +15,7 @@ use gpui_kit::{
 };
 use serde_json::{json, Map};
 use std::{cell::Cell, ops::Range, time::Duration};
-use tokio::sync::oneshot;
+use tokio::sync::Mutex as AsyncMutex;
 
 /// How long the pointer rests after the last edit before it is written (typing is batched).
 const SAVE_DELAY: Duration = Duration::from_millis(150);
@@ -51,8 +51,11 @@ pub(super) struct DocEd {
     pub seq: u64,
     pub dirty: bool,
     pub in_flight: bool,
-    /// The write in flight, for the exit to send what was typed after it.
-    saving: Option<Saving>,
+    /// A write that may or may not be stored: it is sent again before anything new is planned.
+    /// `dirty` stays set with it.
+    unsure: Option<Write>,
+    /// What the save in flight knows of the server, for the exit to go on from.
+    saving: Option<Arc<AsyncMutex<Held>>>,
     /// The app is ending: the last write is on its way, and nothing may be sent after it.
     exiting: bool,
     pub again: bool,
@@ -99,6 +102,7 @@ impl DocEd {
             seq: 0,
             dirty: false,
             in_flight: false,
+            unsure: None,
             saving: None,
             exiting: false,
             again: false,
@@ -123,47 +127,93 @@ impl DocEd {
     }
 }
 
-/// The real id of each block a write created, by its client id.
-type Made = HashMap<String, String>;
-
-/// A write the view has not handled the answer of.
-struct Saving {
-    page: String,
-    plan: Arc<de::SyncPlan>,
-    /// Gets the answer on the network thread, before the view does. Closed if the write failed.
-    made: oneshot::Receiver<Made>,
+/// One request of a save.
+#[derive(Clone)]
+struct Write {
+    /// Names the write, so the server stores a repeat of it once.
+    key: String,
+    ops: Value,
+    steps: Vec<de::Step>,
 }
 
-/// Sends a plan, one write after the other.
-async fn write_plan(api: &ApiClient, project: &str, plan: &de::SyncPlan) -> Result<Made, String> {
-    let mut made = Made::new();
-    for ops in plan_writes(plan) {
-        let reply = api.write_scene_ops(project, ops).await?;
-        let created = reply.created.into_iter();
-        made.extend(created.filter_map(|c| Some((c.client_id?, c.node_id))));
-    }
-    Ok(made)
-}
-
-fn plan_writes(plan: &de::SyncPlan) -> Vec<Value> {
-    de::chunk_groups(&plan.groups, WRITE_CHUNK)
-        .iter()
-        .map(|ops| {
-            Value::Array(
-                ops.iter()
-                    .filter_map(|o| serde_json::to_value(o).ok())
-                    .collect(),
-            )
+fn plan_writes(plan: de::SyncPlan) -> Vec<Write> {
+    de::chunk_groups(plan.groups, WRITE_CHUNK)
+        .into_iter()
+        .map(|groups| Write {
+            key: uuid::Uuid::now_v7().to_string(),
+            ops: groups
+                .iter()
+                .flat_map(|g| &g.ops)
+                .filter_map(|o| serde_json::to_value(o).ok())
+                .collect(),
+            steps: groups.into_iter().map(|g| g.step).collect(),
         })
         .collect()
 }
 
-/// The real id of each temporary one the plan used.
-fn real_ids(plan: &de::SyncPlan, made: &Made) -> HashMap<String, String> {
-    plan.created
-        .iter()
-        .filter_map(|(client, temp)| made.get(client).map(|n| (temp.clone(), n.clone())))
-        .collect()
+/// What the server holds of a page, as far as its answers tell. A save moves it on write by write.
+struct Held {
+    page: String,
+    base: Vec<Block>,
+    /// The real id of each block created since the save began, by its temporary one.
+    real: HashMap<String, String>,
+    unsure: Option<Write>,
+}
+
+impl Held {
+    fn stored(&mut self, write: &Write, created: impl Iterator<Item = (Option<String>, String)>) {
+        let made = created.filter_map(|(client, id)| Some((client?, id)));
+        let real = de::advance(&mut self.base, &write.steps, &made.collect());
+        self.real.extend(real);
+    }
+
+    async fn send(
+        &mut self,
+        api: &ApiClient,
+        project: &str,
+        write: Write,
+        sent_before: bool,
+    ) -> Result<(), String> {
+        // Until an answer comes, also if this is cut off.
+        let write = self.unsure.insert(write).clone();
+        let answer = api
+            .write_scene_ops_once(project, &write.ops, &write.key)
+            .await;
+        match answer {
+            Ok(reply) => {
+                self.unsure = None;
+                let created = reply.created.into_iter();
+                self.stored(&write, created.map(|c| (c.client_id, c.node_id)));
+                Ok(())
+            }
+            Err(e) => {
+                if e.refused(sent_before) {
+                    self.unsure = None;
+                }
+                Err(e.message)
+            }
+        }
+    }
+
+    /// Learns whether the write without an answer is stored, by sending it again.
+    async fn settle(&mut self, api: &ApiClient, project: &str) -> Result<(), String> {
+        match self.unsure.clone() {
+            Some(write) => self.send(api, project, write, true).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn send_all(
+        &mut self,
+        api: &ApiClient,
+        project: &str,
+        writes: Vec<Write>,
+    ) -> Result<(), String> {
+        for write in writes {
+            self.send(api, project, write, false).await?;
+        }
+        Ok(())
+    }
 }
 
 fn name_blocks(blocks: &mut [Block], real: &HashMap<String, String>) {
@@ -1864,6 +1914,7 @@ impl NotebooksView {
             self.ed.skipped_read = false;
             self.ed.dirty = false;
             self.ed.again = false;
+            self.ed.unsure = None;
             self.ed.timer = None;
         }
         self.ed.base = page.blocks.clone();
@@ -1891,31 +1942,41 @@ impl NotebooksView {
             return;
         }
         let page_id = page.id.clone();
-        let plan = de::plan_sync(&page_id, &self.ed.base, &page.blocks, &mut self.ed.seq);
-        if plan.is_empty() {
-            self.ed.dirty = false;
-            self.ed_settled(cx);
-            return;
-        }
+        // What was typed since a write without an answer is planned once that write is settled.
+        let writes = if self.ed.unsure.is_some() {
+            Vec::new()
+        } else {
+            let plan = de::plan_sync(&page_id, &self.ed.base, &page.blocks, &mut self.ed.seq);
+            if plan.is_empty() {
+                self.ed.dirty = false;
+                self.ed_settled(cx);
+                return;
+            }
+            plan_writes(plan)
+        };
+        let mut held = Held {
+            page: page_id.clone(),
+            base: self.ed.base.clone(),
+            real: HashMap::new(),
+            unsure: self.ed.unsure.clone(),
+        };
         if let Some(local) = self.local.as_mut() {
-            let mut made = Made::new();
-            for ops in plan_writes(&plan) {
-                match apply_local_ordered(local, &ops, &mut self.local_seq) {
+            for write in &writes {
+                match apply_local_ordered(local, &write.ops, &mut self.local_seq) {
                     Ok(created) => {
-                        for c in created {
-                            if let Some(client) = c.client_id {
-                                made.insert(client, c.node_id);
-                            }
-                        }
+                        let created = created.into_iter();
+                        held.stored(write, created.map(|c| (c.client_id, c.node_id)));
                     }
                     Err(e) => {
                         self.error = Some(e);
+                        self.ed_take(&held);
                         cx.notify();
                         return;
                     }
                 }
             }
-            self.ed_ack(&plan, &page_id, made, cx);
+            self.ed_take(&held);
+            self.ed_saved(&page_id, cx);
             return;
         }
         let Some(api) = self.api.clone() else {
@@ -1923,21 +1984,18 @@ impl NotebooksView {
         };
         let project = self.project.clone();
         let call = Arc::clone(&api);
-        let plan = Arc::new(plan);
-        let sent = Arc::clone(&plan);
-        let (answer, answered) = oneshot::channel();
+        let saving = Arc::new(AsyncMutex::new(held));
+        // Held until the save ends, so the exit can wait for it.
+        let Ok(mut held) = Arc::clone(&saving).try_lock_owned() else {
+            return;
+        };
         let Some(job) = api.spawn_write(async move {
-            let made = write_plan(&call, &project, &sent).await?;
-            let _ = answer.send(made.clone());
-            Ok(made)
+            held.settle(&call, &project).await?;
+            held.send_all(&call, &project, writes).await
         }) else {
             return;
         };
-        self.ed.saving = Some(Saving {
-            page: page_id.clone(),
-            plan: Arc::clone(&plan),
-            made: answered,
-        });
+        self.ed.saving = Some(Arc::clone(&saving));
         self.ed.in_flight = true;
         self.ed.epoch += 1;
         self.writes_in_flight += 1;
@@ -1947,12 +2005,13 @@ impl NotebooksView {
                 view.writes_in_flight = view.writes_in_flight.saturating_sub(1);
                 view.ed.in_flight = false;
                 view.ed.saving = None;
+                // Only the exit can hold it now, and then nothing is planned here any more.
+                if let Ok(held) = saving.try_lock() {
+                    view.ed_take(&held);
+                }
                 match result {
-                    Ok(made) => view.ed_ack(&plan, &page_id, made, cx),
+                    Ok(()) => view.ed_saved(&page_id, cx),
                     Err(e) => {
-                        // shortcut: a write cut short in the middle of a long batch leaves the server
-                        // part-way, and the retry diffs against the same base; upgrade to a per-chunk
-                        // base when pastes past one write matter.
                         view.ed.failures += 1;
                         view.ed.again = false;
                         view.ed.switch_to = None;
@@ -1986,7 +2045,7 @@ impl NotebooksView {
         if !self.ed.in_flight {
             self.ed_flush(cx);
         }
-        let (Some(first), Some(api)) = (self.ed.saving.take(), self.api.clone()) else {
+        let (Some(saving), Some(api)) = (self.ed.saving.take(), self.api.clone()) else {
             return;
         };
         let Some(page) = self.state.pages.first() else {
@@ -1997,52 +2056,40 @@ impl NotebooksView {
         }
         self.ed.exiting = true;
         let (page_id, mut blocks) = (page.id.clone(), page.blocks.clone());
-        let (mut base, mut seq) = (self.ed.base.clone(), self.ed.seq);
+        let (base, mut seq) = (self.ed.base.clone(), self.ed.seq);
         let project = self.project.clone();
         let call = Arc::clone(&api);
         // Not awaited: it counts as in flight, which is what the exit waits for.
         drop(api.spawn_write(async move {
-            if let Ok(made) = first.made.await {
-                if first.page == page_id {
-                    let real = real_ids(&first.plan, &made);
-                    base = first.plan.after.clone();
-                    name_blocks(&mut base, &real);
-                    name_blocks(&mut blocks, &real);
+            let mut held = saving.lock_owned().await;
+            if let Err(e) = held.settle(&call, &project).await {
+                if held.unsure.is_some() {
+                    return Err(e);
                 }
             }
-            let plan = de::plan_sync(&page_id, &base, &blocks, &mut seq);
-            write_plan(&call, &project, &plan).await
+            if held.page != page_id {
+                held.base = base;
+            }
+            name_blocks(&mut blocks, &held.real);
+            let plan = de::plan_sync(&page_id, &held.base, &blocks, &mut seq);
+            held.send_all(&call, &project, plan_writes(plan)).await
         }));
     }
 
-    /// The server took the plan: its new blocks have real ids, which replace the temporary ones
-    /// wherever they are held (the screen, the undo steps, the base the next diff starts from).
-    fn ed_ack(&mut self, plan: &de::SyncPlan, page_id: &str, made: Made, cx: &mut Context<Self>) {
+    /// Takes up what a save learned: what the server holds now, and the real ids of new blocks,
+    /// which replace the temporary ones wherever they are held (the screen, the undo steps).
+    fn ed_take(&mut self, held: &Held) {
         self.ed.epoch += 1;
-        if self
-            .error
-            .as_deref()
-            .is_some_and(|e| e.starts_with("Could not save"))
-        {
-            self.error = None;
+        if self.ed.page != held.page {
+            return; // The document was left while this was written.
         }
-        let real = real_ids(plan, &made);
-        if self.ed.page != page_id {
-            // The document was left while this was written: nothing here is the editor's now.
-            if std::mem::take(&mut self.ed.again) {
-                self.ed_flush(cx);
-            }
-            self.ed_settled(cx);
-            return;
-        }
-        let mut after = plan.after.clone();
-        name_blocks(&mut after, &real);
-        self.ed.base = after;
+        self.ed.base = held.base.clone();
+        self.ed.unsure = held.unsure.clone();
+        let real = &held.real;
         if let Some(page) = self.state.pages.first_mut() {
-            name_blocks(&mut page.blocks, &real);
-            self.ed.dirty = !de::same_content(&self.ed.base, &page.blocks);
+            name_blocks(&mut page.blocks, real);
         }
-        self.ed.history.remap(&real);
+        self.ed.history.remap(real);
         if let Some(p) = self.picker.as_mut() {
             if let Some(n) = real.get(&p.block) {
                 p.block = n.clone();
@@ -2052,6 +2099,28 @@ impl NotebooksView {
             if let Some(n) = real.get(id) {
                 *id = n.clone();
             }
+        }
+    }
+
+    /// The save of `page_id` ended well: sends what was typed meanwhile, or settles.
+    fn ed_saved(&mut self, page_id: &str, cx: &mut Context<Self>) {
+        if self
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with("Could not save"))
+        {
+            self.error = None;
+        }
+        if self.ed.page != page_id {
+            // The document was left while this was written: nothing here is the editor's now.
+            if std::mem::take(&mut self.ed.again) {
+                self.ed_flush(cx);
+            }
+            self.ed_settled(cx);
+            return;
+        }
+        if let Some(page) = self.state.pages.first() {
+            self.ed.dirty = !de::same_content(&self.ed.base, &page.blocks);
         }
         self.ed.failures = 0;
         if self.ed.dirty || std::mem::take(&mut self.ed.again) {
