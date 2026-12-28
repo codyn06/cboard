@@ -1,6 +1,6 @@
 //! Sending an export to the tab that holds what is exported.
 
-use super::CboardApp;
+use super::{CboardApp, DocsTab};
 use crate::{
     model::{CommandKind, Surface},
     notebooks_view::NotesExport,
@@ -19,7 +19,7 @@ impl CboardApp {
     ) {
         let surface = match what {
             CommandKind::ExportDocument(_) => {
-                self.docs_mine = true;
+                self.docs_tab = DocsTab::Mine;
                 Surface::Documents
             }
             CommandKind::ExportNotebook(_) => Surface::Notebooks,

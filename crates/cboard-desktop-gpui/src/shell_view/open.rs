@@ -1,6 +1,6 @@
 //! Opening one place of the open project from another tab: a link, a search result, a list entry.
 
-use super::CboardApp;
+use super::{CboardApp, DocsTab};
 use crate::{
     doc_text::{parse_target, CiteTarget},
     model::{Surface, ToastKind},
@@ -41,11 +41,11 @@ impl CboardApp {
             Destination::Node(id) => self.jump = Some(id),
             Destination::Workspace(path) => {
                 self.open_doc_path = Some(path);
-                self.docs_mine = false;
+                self.docs_tab = DocsTab::Workspace;
             }
             Destination::Notes { document, .. } => {
                 if document {
-                    self.docs_mine = true;
+                    self.docs_tab = DocsTab::Mine;
                 }
                 self.pending_note = Some(place);
             }

@@ -106,6 +106,19 @@ your agents edit the same content, and an agent can change or delete something y
 the reason given for a change. A number on the button and **New** marks show what arrived since you
 last looked; click a node, or press Enter on it, to open it.
 
+### Pages your agents write
+
+Open **Documents** and choose **From agents** to read the PRD, Research, Plan, Handoff and other pages
+agents have written from the graph. If there are none, ask a connected agent to write the project
+documents. Pages are for reading only; to change one, ask an agent.
+
+- The list on the left holds each document's pages, with subpages indented. Up and Down move through
+  it, and each page ends with links to the previous and next one.
+- A number such as [1] is a citation. Click it, or the matching line under **Cited here**, to open
+  that node in the graph. A node that is gone is shown in grey.
+- **Out of date** means something the page cites has changed since it was written. The note at the top
+  names what changed. Ask an agent to refresh the page.
+
 ## Pictures in documents
 
 In **Documents**, choose **Insert picture** beside the document's title, paste a picture or copied
