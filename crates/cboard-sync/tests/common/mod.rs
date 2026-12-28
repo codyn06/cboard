@@ -184,3 +184,17 @@ pub async fn connect_room(
     );
     tokio_tungstenite::connect_async(req).await.unwrap().0
 }
+
+/// A journal entry of a person, as older versions stored it; sync still carries them.
+pub fn add_journal_entry(db: &Db, project: &str, user: &str, title: &str, body: &str) -> String {
+    let id = SystemIdGen.new_id().to_string();
+    let at = SystemClock.now().to_string();
+    db.writer()
+        .execute(
+            "INSERT INTO journal_entries(id, project_id, journal, author_kind, author_id, kind, title, body_md, created_at, updated_at)
+             VALUES (?1, ?2, 'human', 'human', ?3, 'note', ?4, ?5, ?6, ?6)",
+            (&id, project, user, title, body, at),
+        )
+        .unwrap();
+    id
+}

@@ -72,11 +72,10 @@ _Avoid_: outdated, expired.
 ## Retired
 
 **Board (whiteboard).** The canvas used before the scene, either a person's or an agent's. No client shows
-boards; the scene holds a copy. Agents can read the originals through MCP but never write a person's.
-Their tables are named `whiteboard*`.
+boards; the scene holds a copy, and no MCP tool reaches the originals. Their tables are named `whiteboard*`.
 
-**Journal.** A dated log that a project had, one for people and one for agents. No client shows it; only
-MCP tools still reach it. _Avoid_: diary, notes (as a feature name).
+**Journal.** A dated log that a project had, one for people and one for agents. No client shows it;
+agents can read the copy in the scene. _Avoid_: diary, notes (as a feature name).
 
 **Hosted mode.** The old online service, with accounts, tokens and sign-in. Code or docs marked "hosted" or
 "legacy" refer to it.

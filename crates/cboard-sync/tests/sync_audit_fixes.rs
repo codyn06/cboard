@@ -6,7 +6,7 @@ use cboard_core::{
     board::wire_element,
     seams::{Clock, IdGen, SystemClock, SystemIdGen},
 };
-use cboard_storage::{access::Principal, boards, journal, projects};
+use cboard_storage::{boards, projects};
 use cboard_sync::{
     chunk::{export_chunked_updates, MAX_WS_FRAME_BYTES},
     client::{run_room_loop, TAG_UPDATE},
@@ -15,7 +15,7 @@ use cboard_sync::{
     scene_store::Origin,
     RoomRecord, SyncError,
 };
-use common::{connect_room, ops, peer, start_relay, wait_until};
+use common::{add_journal_entry, connect_room, ops, peer, start_relay, wait_until};
 use futures_util::SinkExt;
 use loro::{ExportMode, LoroDoc, VersionVector};
 use serde_json::json;
@@ -44,16 +44,7 @@ fn pseudo_random_ascii(seed: u64, len: usize) -> String {
 
 /// A receives an entry B wrote, so A's room loop is past its connect-time capture.
 async fn wait_for_room_loops(a: &common::Peer, b: &common::Peer, pid: &str) {
-    let created = journal::create(
-        &b.db,
-        &SystemIdGen,
-        SystemClock.now(),
-        &Principal::Human { id: b.user.clone() },
-        pid,
-        &json!({ "kind": "note", "title": "Ready", "body_md": "" }),
-    )
-    .unwrap();
-    let id = created["id"].as_str().unwrap().to_owned();
+    let id = add_journal_entry(&b.db, pid, &b.user, "Ready", "");
     b.mgr.notify_local_change(pid);
     wait_until("A receives B's entry", || async {
         a.db.writer()
@@ -106,17 +97,7 @@ async fn p1_4_remote_update_preserves_uncaptured_local_edits() {
     })
     .unwrap();
 
-    let principal_a = Principal::Human { id: a.user.clone() };
-    let created_j = journal::create(
-        &a.db,
-        &SystemIdGen,
-        SystemClock.now(),
-        &principal_a,
-        &pid,
-        &json!({ "kind": "note", "title": "Original journal", "body_md": "v1" }),
-    )
-    .unwrap();
-    let journal_id = created_j["id"].as_str().unwrap().to_owned();
+    let journal_id = add_journal_entry(&a.db, &pid, &a.user, "Original journal", "v1");
 
     let invite = a.mgr.share(&pid, &relay.url, None).await.unwrap();
     b.mgr.join(&invite.format()).await.unwrap();
@@ -152,15 +133,12 @@ async fn p1_4_remote_update_preserves_uncaptured_local_edits() {
         )
     })
     .unwrap();
-    journal::update(
-        &a.db,
-        SystemClock.now(),
-        &principal_a,
-        &pid,
-        &journal_id,
-        &json!({ "title": "Local Uncaptured Journal" }),
-    )
-    .unwrap();
+    a.db.writer()
+        .execute(
+            "UPDATE journal_entries SET title = 'Local Uncaptured Journal', updated_at = ?2 WHERE id = ?1",
+            (&journal_id, SystemClock.now().to_string()),
+        )
+        .unwrap();
 
     // Concurrently B makes an unrelated edit and pushes it over the relay.
     let remote_el = wire_element(&json!({
@@ -520,19 +498,7 @@ async fn p1_6_projection_rejects_foreign_rows_and_never_takes_visibility() {
             .unwrap()
             .id
     };
-    let principal = Principal::Human { id: a.user.clone() };
-    let journal_b = journal::create(
-        &a.db,
-        &SystemIdGen,
-        SystemClock.now(),
-        &principal,
-        &pid_b,
-        &json!({ "kind": "note", "title": "Secret B Journal", "body_md": "stay private" }),
-    )
-    .unwrap()["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let journal_b = add_journal_entry(&a.db, &pid_b, &a.user, "Secret B Journal", "stay private");
 
     let base_doc = || {
         let d = load_doc(&[], 42).unwrap();
@@ -970,20 +936,11 @@ async fn p2_1_share_and_join_project_over_8mib_succeeds() {
     let b = peer(&tmp.path().join("b.db"));
 
     let pid = a.new_project("Large Project > 8 MiB");
-    let principal = Principal::Human { id: a.user.clone() };
     // ~9.6 MiB of incompressible ASCII across 600 journal entries (~16 KiB each), so the Loro
     // snapshot easily exceeds the 8 MiB relay WebSocket frame cap.
     for i in 0..600u64 {
         let body = pseudo_random_ascii(i + 1, 16_000);
-        journal::create(
-            &a.db,
-            &SystemIdGen,
-            SystemClock.now(),
-            &principal,
-            &pid,
-            &json!({ "kind": "note", "title": format!("Entry {i}"), "body_md": body }),
-        )
-        .unwrap();
+        add_journal_entry(&a.db, &pid, &a.user, &format!("Entry {i}"), &body);
     }
 
     // Sanity check: confirm full snapshot really exceeds MAX_WS_FRAME_BYTES!

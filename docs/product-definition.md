@@ -188,8 +188,6 @@ decision on inference first (section 11).
 
 - **What agents can do.** Read and write the scene, query the graph, submit contributions and read
   documents. The tools are defined in `crates/cboard-server/src/mcp/tools.json`.
-- **Older tools.** Tools for the retired whiteboards and journals still exist until they are removed;
-  agents can never write a person's whiteboard or journal through them.
 - **Transport.** Streamable HTTP at `/mcp`, stateless. `cboard mcp` offers the same tools over stdio.
 - **Access.** The server accepts local connections only and checks the `Host` and `Origin` headers, so
   that a web page cannot call it. It needs no token and treats the caller as the owner's agent.
@@ -258,4 +256,3 @@ history and pull requests for users are out of scope.
 1. **Inference.** Whether cboard gets an answering assistant, where its model runs, and who pays. If it
    does, credentials never reach a client, and the model's weights, code and training data must all be
    open source.
-2. **Older MCP tools.** When the whiteboard and journal tools are removed.

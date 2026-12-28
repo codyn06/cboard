@@ -736,12 +736,12 @@ async fn mcp_explicit_data_dir_never_proxies_to_running_server() {
         let added = mcp.request(
             "tools/call",
             json!({
-                "name": "add_journal_entry",
-                "arguments": {
-                    "title": "Isolated note",
-                    "body_md": "Must land in B only",
-                    "kind": "note"
-                }
+                "name": "write_scene_ops",
+                "arguments": {"ops": [{
+                    "op": "create",
+                    "kind": "NotebookDoc",
+                    "meta": {"title": "Must land in B only"}
+                }]}
             }),
         );
         (me, added)
@@ -757,15 +757,19 @@ async fn mcp_explicit_data_dir_never_proxies_to_running_server() {
         "tool call failed: {added}"
     );
 
-    let count_journal = |dir: &Path| -> i64 {
+    let count_notebooks = |dir: &Path| -> i64 {
         let db = Db::open(dir.join("cboard.db")).unwrap();
         let conn = db.reader().unwrap();
-        conn.query_row("SELECT COUNT(*) FROM journal_entries", [], |r| r.get(0))
-            .unwrap()
+        conn.query_row(
+            "SELECT COUNT(*) FROM scene_nodes WHERE title = 'Must land in B only'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
     };
-    assert_eq!(count_journal(isolated_dir.path()), 1);
+    assert_eq!(count_notebooks(isolated_dir.path()), 1);
     assert_eq!(
-        count_journal(server_dir.path()),
+        count_notebooks(server_dir.path()),
         0,
         "server A must remain untouched when --data-dir B is passed"
     );

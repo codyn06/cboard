@@ -351,8 +351,8 @@ computer. **Settings > General > Open log folder** opens the folder.
 
 - The browser app is gone, and so are `cboard serve --open`, `--web-dir` and `--web-dist`.
   `CBOARD_WEB_DIST` is ignored. Use the desktop app.
-- Your data stays. Whiteboards are copied into the project's canvases. Agents can still read the
-  original boards and the journals through MCP, but the app has no screen for them.
+- Your data stays. Whiteboards are copied into the project's canvases. Agents can read the journals
+  through MCP, but the app has no screen for them.
 - PDF files can be imported into notebooks again: see [PDF files](#pdf-files).
 - v0.3.0 does not offer the new version as an update. Download the installer and run it.
 
