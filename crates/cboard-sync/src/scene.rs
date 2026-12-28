@@ -6,6 +6,9 @@
 //! and importing legacy whiteboards and journal entries. Persistence lives in `scene_store`.
 
 mod components;
+pub(crate) mod index;
+#[cfg(test)]
+mod index_tests;
 
 use cboard_core::component::{is_override_key, MAX_OVERRIDE_KEY};
 use cboard_core::repo_path;
@@ -24,6 +27,7 @@ use std::hash::{BuildHasherDefault, DefaultHasher};
 
 pub(crate) mod layout;
 mod styles;
+use index::{Index, Seen};
 pub use styles::styles_of;
 
 pub const SCENE_TREE: &str = "scene";
@@ -274,18 +278,18 @@ fn create_node(
     Ok(id)
 }
 
-/// Applies a batch of operations to `doc` and commits. On error the doc may hold part of the
-/// batch: callers apply to a fork and drop it on error (see `scene_store`).
+/// Applies a batch of operations to `doc` with the backlinks they change, and commits. On error the
+/// doc may hold part of the batch.
 pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneError> {
-    apply_ops_projected(doc, ops).map(|(created, _)| created)
+    let created = edit(doc, ops)?;
+    update_backlinks(doc)?;
+    doc.commit();
+    Ok(created)
 }
 
-/// [`apply_ops`] that also returns the projection it computed for the backlinks, so the store
-/// writes it to SQLite without walking the tree a second time (#332).
-pub fn apply_ops_projected(
-    doc: &LoroDoc,
-    ops: &[SceneOp],
-) -> Result<(Vec<Created>, Projected), SceneError> {
+/// Applies a batch of operations to `doc` without the backlinks, which the store brings up to date.
+/// On error the doc may hold part of the batch, and the store drops it.
+pub(crate) fn edit(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneError> {
     if ops.len() > MAX_OPS_PER_CALL {
         return Err(SceneError::TooManyOps(ops.len()));
     }
@@ -492,9 +496,7 @@ pub fn apply_ops_projected(
     });
     touched.extend(made.chain(named).filter_map(|r| cx.resolve(r).ok()));
     layout::apply(doc, &touched)?;
-    let projected = sync_backlinks(doc)?;
-    doc.commit();
-    Ok((created, projected))
+    Ok(created)
 }
 
 /// One row of the `scene_nodes` projection.
@@ -581,20 +583,84 @@ pub fn ensure_repo_doc(doc: &LoroDoc, path: &str) -> Result<(String, bool), Scen
     Ok((id.to_string(), true))
 }
 
-/// Pending DFS visit: (node, parent, parent kind, parent valid, depth, position).
-type Visit = (
-    TreeID,
-    Option<TreeID>,
-    Option<SceneNodeKind>,
-    bool,
-    i64,
-    i64,
-);
+/// Links of one node, sorted, each once.
+type Links = Vec<(LinkKind, String)>;
 
-/// Projection of the whole scene: every live node in tree order, plus the links of valid nodes.
-/// A node is valid when its kind is known, it may sit under its parent, its parent is valid,
-/// and it is the oldest node carrying its `legacy_id` (two independent legacy imports merged).
-pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
+fn links_of(text: &str) -> Links {
+    let mut links: Links = parse_links(text)
+        .into_iter()
+        .map(|l| (l.kind, l.target))
+        .collect();
+    links.sort();
+    links.dedup();
+    links
+}
+
+/// A node as the document holds it, without its place.
+struct Content {
+    kind_str: String,
+    kind: Option<SceneNodeKind>,
+    meta: Map<String, Value>,
+    text: String,
+    legacy_id: Option<String>,
+}
+
+fn read_content(tree: &LoroTree, id: TreeID) -> Option<Content> {
+    let m = tree.get_meta(id).ok()?;
+    let kind_str = meta_str(&m, "kind").unwrap_or_default();
+    Some(Content {
+        kind: SceneNodeKind::parse(&kind_str),
+        kind_str,
+        meta: meta_json(&m),
+        text: meta_text(&m).map(|t| t.to_string()).unwrap_or_default(),
+        legacy_id: meta_str(&m, "legacy_id"),
+    })
+}
+
+impl Content {
+    fn into_row(self, id: TreeID, seen: &Seen) -> SceneRow {
+        SceneRow {
+            node_id: id.to_string(),
+            parent_id: seen.parent.map(|p| p.to_string()),
+            kind: self.kind_str,
+            position: seen.position,
+            depth: seen.depth,
+            title: self
+                .kind
+                .map(|k| title_for(k, &self.meta, &self.text))
+                .unwrap_or_default(),
+            text: self.text,
+            meta: Value::Object(self.meta),
+            legacy_id: self.legacy_id,
+            valid: seen.valid,
+        }
+    }
+}
+
+/// Whether the node has a known kind and the meta that kind needs.
+fn well_formed(content: &Content) -> bool {
+    content.kind.is_some_and(|k| {
+        k != SceneNodeKind::JournalDay
+            || content
+                .meta
+                .get("date")
+                .and_then(Value::as_str)
+                .is_some_and(valid_journal_day)
+    })
+}
+
+/// One node of the projection.
+struct Walked {
+    id: TreeID,
+    seen: Seen,
+    row: SceneRow,
+    links: Links,
+}
+
+/// Every live node in tree order. A node is valid when its kind is known, it may sit under its
+/// parent, its parent is valid, and it is the oldest node carrying its `legacy_id` (two independent
+/// legacy imports merged).
+fn walk(doc: &LoroDoc) -> Vec<Walked> {
     let tree = doc.get_tree(SCENE_TREE);
     // Oldest node per legacy id wins (deterministic across peers: compare (peer, counter)).
     let mut winners: HashMap<String, TreeID> = HashMap::new();
@@ -614,107 +680,77 @@ pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
         }
     }
     let repo_docs = repo_doc_winners(&tree);
-    let mut rows = Vec::new();
-    let mut links = Vec::new();
-    let mut stack: Vec<Visit> = Vec::new();
-    let roots = tree.roots();
-    for (i, r) in roots.iter().enumerate().rev() {
-        stack.push((*r, None, None, true, 0, i as i64));
+    let mut out: Vec<Walked> = Vec::new();
+    // (node, index of its parent in `out`, position)
+    let mut stack: Vec<(TreeID, Option<usize>, i64)> = Vec::new();
+    for (i, r) in tree.roots().iter().enumerate().rev() {
+        stack.push((*r, None, i as i64));
     }
-    while let Some((id, parent, parent_kind, parent_valid, depth, position)) = stack.pop() {
-        let Ok(m) = tree.get_meta(id) else { continue };
-        let kind_str = meta_str(&m, "kind").unwrap_or_default();
-        let kind = SceneNodeKind::parse(&kind_str);
-        let meta = meta_json(&m);
-        let text = meta_text(&m).map(|t| t.to_string()).unwrap_or_default();
-        let legacy_id = meta_str(&m, "legacy_id");
-        let unique = legacy_id
+    while let Some((id, parent, position)) = stack.pop() {
+        let Some(content) = read_content(&tree, id) else {
+            continue;
+        };
+        let above = parent.map(|p| (out[p].id, out[p].seen));
+        let unique = content
+            .legacy_id
             .as_ref()
             .is_none_or(|l| winners.get(l) == Some(&id));
-        let valid = parent_valid
-            && unique
-            && kind.is_some_and(|k| {
-                k.allowed_under(parent_kind)
-                    && (k != SceneNodeKind::JournalDay
-                        || meta
-                            .get("date")
-                            .and_then(Value::as_str)
-                            .is_some_and(valid_journal_day))
-                    && (k != SceneNodeKind::RepoDoc
-                        || meta
-                            .get("path")
-                            .and_then(Value::as_str)
-                            .and_then(|p| repo_docs.get(p))
-                            == Some(&id))
-            });
-        if valid && !text.is_empty() {
-            for l in parse_links(&text) {
-                links.push(LinkRow {
-                    source: id.to_string(),
-                    kind: l.kind,
-                    target: l.target,
-                });
-            }
-        }
-        rows.push(SceneRow {
-            node_id: id.to_string(),
-            parent_id: parent.map(|p| p.to_string()),
-            kind: kind_str,
+        let counts = content.kind != Some(SceneNodeKind::RepoDoc)
+            || content
+                .meta
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|p| repo_docs.get(p))
+                == Some(&id);
+        let fit = unique && counts && well_formed(&content);
+        let seen = Seen {
+            parent: above.map(|(p, _)| p),
+            kind: content.kind,
             position,
-            depth,
-            title: kind.map(|k| title_for(k, &meta, &text)).unwrap_or_default(),
-            text,
-            meta: Value::Object(meta),
-            legacy_id,
-            valid,
-        });
-        if let Some(children) = tree.children(id) {
-            for (i, c) in children.iter().enumerate().rev() {
-                stack.push((*c, Some(id), kind, valid, depth + 1, i as i64));
-            }
+            depth: above.map_or(0, |(_, s)| s.depth + 1),
+            fit,
+            valid: fit
+                && above.is_none_or(|(_, s)| s.valid)
+                && content
+                    .kind
+                    .is_some_and(|k| k.allowed_under(above.and_then(|(_, s)| s.kind))),
+        };
+        let links = if seen.valid {
+            links_of(&content.text)
+        } else {
+            Links::new()
+        };
+        let at = out.len();
+        for (i, c) in tree
+            .children(id)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .rev()
+        {
+            stack.push((*c, Some(at), i as i64));
         }
+        out.push(Walked {
+            id,
+            seen,
+            row: content.into_row(id, &seen),
+            links,
+        });
     }
-    links.sort();
-    links.dedup();
+    out
+}
+
+/// Projection of the whole scene: every live node in tree order, plus the links of valid nodes.
+pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
+    let (_, rows, links) = Index::build(doc);
     (rows, links)
 }
 
 /// Rewrites the `backlinks` map from the links of valid nodes: key = link target, value = JSON
-/// array of `{source, kind}` sorted. Never edited directly; recomputed on every write/import.
+/// array of `{source, kind}` sorted. Never edited directly; every write and import brings it up to
+/// date.
 pub fn update_backlinks(doc: &LoroDoc) -> Result<(), SceneError> {
-    sync_backlinks(doc).map(|_| ())
-}
-
-/// The scene projection: rows plus the links of valid nodes.
-pub type Projected = (Vec<SceneRow>, Vec<LinkRow>);
-
-/// [`update_backlinks`] returning the [`project`] result it used. The `backlinks` map is not
-/// part of the projection, so the result stays valid after the map is rewritten.
-pub fn sync_backlinks(doc: &LoroDoc) -> Result<Projected, SceneError> {
-    let projected = project(doc);
-    let mut want: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for l in &projected.1 {
-        want.entry(l.target.clone())
-            .or_default()
-            .push(json!({"source": l.source, "kind": l.kind.as_str()}));
-    }
-    let map = doc.get_map(BACKLINKS);
-    let mut stale = Vec::new();
-    map.for_each(|k, _| {
-        if !want.contains_key(k) {
-            stale.push(k.to_owned());
-        }
-    });
-    for k in stale {
-        map.delete(&k).map_err(storage)?;
-    }
-    for (target, sources) in want {
-        let encoded = Value::Array(sources).to_string();
-        if meta_str(&map, &target).as_deref() != Some(encoded.as_str()) {
-            map.insert(&target, encoded).map_err(storage)?;
-        }
-    }
-    Ok(projected)
+    Index::build(doc).0.write_all_backlinks(doc)
 }
 
 /// Backlinks of one target as stored in the `backlinks` map.
