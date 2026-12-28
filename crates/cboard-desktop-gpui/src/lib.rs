@@ -24,6 +24,7 @@ pub mod model;
 pub mod narrow;
 pub mod notebooks_model;
 pub mod notebooks_view;
+pub mod palette_search;
 pub mod palette_view;
 pub mod pdf_model;
 pub mod prefs;

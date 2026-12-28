@@ -138,6 +138,7 @@ mod docs_tabs;
 use docs_tabs::DocsTab;
 mod layout_glue;
 mod open;
+mod search;
 pub use open::Destination;
 mod present;
 pub use present::Presented;
@@ -594,6 +595,7 @@ pub struct CboardApp {
     palette_scroll: ScrollHandle,
     palette_query: String,
     palette_index: usize,
+    palette_search: search::PaletteSearch,
     saved_graph_state: Option<SavedGraphState>,
 
     modal: Option<AppModal>,
@@ -696,6 +698,7 @@ impl CboardApp {
                         this.palette_query = input.read(cx).value().to_string();
                         this.palette_index = 0;
                         this.palette_scroll.scroll_to_item(0);
+                        this.search_palette(cx);
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } if this.palette_open => {
@@ -1018,6 +1021,7 @@ impl CboardApp {
             palette_scroll: ScrollHandle::new(),
             palette_query: String::new(),
             palette_index: 0,
+            palette_search: Default::default(),
             saved_graph_state: None,
             modal: None,
             modal_input,
@@ -4966,10 +4970,15 @@ impl CboardApp {
 
     // ---- Command Palette -----------------------------------------------------------------------
 
+    pub fn palette_index_for_test(&self) -> usize {
+        self.palette_index
+    }
+
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_index = 0;
+        self.reset_palette_search();
         self.palette_scroll.scroll_to_item(0);
         self.palette_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
@@ -4987,14 +4996,9 @@ impl CboardApp {
     }
 
     fn step_palette_index(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
-        let count = filter_commands(&all, &self.palette_query).len();
+        let count = self.palette_row_count();
         self.palette_index = step_selection(self.palette_index, count, forward);
-        self.palette_scroll.scroll_to_item(self.palette_index);
+        self.scroll_to_palette_row();
         self.palette_input.update(cx, |state, cx| {
             state.focus(window, cx);
         });
@@ -5008,14 +5012,12 @@ impl CboardApp {
             self.theme_mode.is_dark(),
         );
         let shown = filter_commands(&all, &self.palette_query);
-        if shown.is_empty() {
-            return;
-        }
-        let idx = self.palette_index.min(shown.len() - 1);
-        self.palette_index = idx;
-        if let Some(cmd) = shown.get(idx) {
-            let kind = cmd.kind.clone();
-            self.execute_command_with_window(kind, None, cx);
+        match shown.get(self.palette_index) {
+            Some(cmd) => {
+                let kind = cmd.kind.clone();
+                self.execute_command_with_window(kind, None, cx);
+            }
+            None => self.activate_search_hit(cx),
         }
     }
 
@@ -5295,27 +5297,22 @@ impl CboardApp {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_open {
-            let all = build_commands(
-                &self.projects,
-                self.active_project_id.is_some(),
-                self.theme_mode.is_dark(),
-            );
-            let count = filter_commands(&all, &self.palette_query).len();
+            let count = self.palette_row_count();
             match ev.keystroke.key.as_str() {
                 "down" => {
                     self.palette_index = step_selection(self.palette_index, count, true);
-                    self.palette_scroll.scroll_to_item(self.palette_index);
+                    self.scroll_to_palette_row();
                     cx.notify();
                 }
                 "up" => {
                     self.palette_index = step_selection(self.palette_index, count, false);
-                    self.palette_scroll.scroll_to_item(self.palette_index);
+                    self.scroll_to_palette_row();
                     cx.notify();
                 }
                 "tab" => {
                     let forward = !ev.keystroke.modifiers.shift;
                     self.palette_index = step_selection(self.palette_index, count, forward);
-                    self.palette_scroll.scroll_to_item(self.palette_index);
+                    self.scroll_to_palette_row();
                     self.palette_input.update(cx, |state, cx| {
                         state.focus(window, cx);
                     });
@@ -6259,6 +6256,7 @@ impl Render for CboardApp {
                     &self.palette_scroll,
                     &self.palette_query,
                     self.palette_index,
+                    self.palette_results(),
                     cx,
                 ))
             })

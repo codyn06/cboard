@@ -106,6 +106,10 @@ your agents edit the same content, and an agent can change or delete something y
 the reason given for a change. A number on the button and **New** marks show what arrived since you
 last looked; click a node, or press Enter on it, to open it.
 
+To find something in the open project, press Ctrl+K and type at least two characters. Below the matching
+commands, the palette lists text in notebooks, documents, canvases and graph nodes (not code or
+handwriting); press Enter or click a result to open that place.
+
 ### Pages your agents write
 
 Open **Documents** and choose **From agents** to read the PRD, Research, Plan, Handoff and other pages
