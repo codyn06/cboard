@@ -49,6 +49,41 @@ fn node_provenance() -> &'static str {
     "(SELECT json_group_array(json(x.locator)) FROM (SELECT p.locator FROM graph_node_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision ORDER BY p.ordinal) x)"
 }
 
+/// The head rows of the nodes (`g`, `h`), joined in the order the planner picks.
+pub(crate) const NODE_HEADS: &str = "graph_nodes g JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision";
+
+/// The head rows of the edges (`g`, `h`).
+pub(crate) const EDGE_HEADS: &str = "graph_edges g JOIN graph_edge_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision";
+
+/// The node rows of [`NODE_HEADS`], one head at a time: old revisions are never visited.
+pub(crate) const NODES_BY_HEAD: &str = "graph_node_heads h CROSS JOIN graph_nodes g ON h.project_id=:pid AND g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision";
+
+/// SQL boolean over a head node `g` joined with its type `t`: the reader may see it.
+pub(crate) fn node_where(include_documents: bool) -> String {
+    let docs = if include_documents {
+        ""
+    } else {
+        "AND t.layer<>'documents'"
+    };
+    let hw = hand_written("g", "t.layer");
+    let mk = marked("g");
+    let cited = cited_visible("g");
+    format!(
+        "{docs} AND (:inc OR g.lifecycle='active')
+ AND (:ctx OR {hw}) AND (:ctx OR {mk}) AND (:ctx OR t.layer<>'documents' OR {cited})"
+    )
+}
+
+/// SQL boolean: the node whose id is `id` is visible and its head passes `filter` (over alias `g`).
+/// `id` must not use the aliases `g`, `h`, `t` or `c`.
+pub(crate) fn node_visible(id: &str, include_documents: bool, filter: &str) -> String {
+    let rest = node_where(include_documents);
+    format!(
+        "EXISTS (SELECT 1 FROM {NODES_BY_HEAD} JOIN graph_node_types t ON t.type=g.type
+ WHERE h.id={id} AND ({filter}) {rest})"
+    )
+}
+
 /// `WITH <candidate_ctes> n AS (...), e AS (...) ` with a trailing space. `node_filter` and
 /// `edge_filter` are boolean SQL over alias `g`.
 pub(crate) fn graph_visibility(
@@ -59,7 +94,8 @@ pub(crate) fn graph_visibility(
     recursive: bool,
 ) -> String {
     visibility_over(
-        "graph_edges g JOIN graph_edge_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision",
+        NODE_HEADS,
+        EDGE_HEADS,
         include_documents,
         edge_filter,
         node_filter,
@@ -68,9 +104,10 @@ pub(crate) fn graph_visibility(
     )
 }
 
-/// [`graph_visibility`] with the FROM clause of `e` chosen by the caller. It must name the edge row
-/// `g`, at its head revision.
-fn visibility_over(
+/// [`graph_visibility`] with the FROM clauses of `n` and `e` chosen by the caller. `node_from` must
+/// name the head node `g`, `edge_from` the edge row `g` at its head revision.
+pub(crate) fn visibility_over(
+    node_from: &str,
     edge_from: &str,
     include_documents: bool,
     edge_filter: &str,
@@ -78,21 +115,14 @@ fn visibility_over(
     candidate_ctes: &str,
     recursive: bool,
 ) -> String {
-    let docs = if include_documents {
-        ""
-    } else {
-        "AND t.layer<>'documents'"
-    };
-    let hw = hand_written("g", "t.layer");
     let mk = marked("g");
-    let cited = cited_visible("g");
+    let visible = node_where(include_documents);
     format!(
         "WITH {rec}{candidate_ctes}n AS MATERIALIZED (
  SELECT g.*, t.layer AS layer, {prov} AS provenance, {mk} AS is_public
- FROM graph_nodes g JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+ FROM {node_from}
  JOIN graph_node_types t ON t.type=g.type
- WHERE g.project_id=:pid AND ({node_filter}) {docs} AND (:inc OR g.lifecycle='active')
- AND (:ctx OR {hw}) AND (:ctx OR {mk}) AND (:ctx OR t.layer<>'documents' OR {cited})
+ WHERE g.project_id=:pid AND ({node_filter}) {visible}
 ), e AS MATERIALIZED (
  SELECT g.*, (SELECT json_group_array(json(x.locator)) FROM (SELECT p.locator FROM graph_edge_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision ORDER BY p.ordinal) x) AS provenance
  FROM {edge_from}
@@ -137,14 +167,16 @@ pub(crate) fn edges_by_id(include_documents: bool) -> String {
             "SELECT candidate.{column} FROM json_each(:ids) x CROSS JOIN graph_edges candidate ON candidate.project_id=:pid AND candidate.id=x.value"
         )
     };
+    let ends = format!("{} UNION {}", end("from_id"), end("to_id"));
     visibility_over(
+        &format!("({ends}) y CROSS JOIN graph_node_heads h ON h.project_id=:pid AND h.id=y.from_id CROSS JOIN graph_nodes g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision"),
         // DISTINCT: a repeated id must not repeat its edge.
         "(SELECT DISTINCT value FROM json_each(:ids)) x
          CROSS JOIN graph_edge_heads h ON h.project_id=:pid AND h.id=x.value
          CROSS JOIN graph_edges g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision",
         include_documents,
         "1",
-        &format!("g.id IN ({} UNION {})", end("from_id"), end("to_id")),
+        "1",
         "",
         false,
     )
@@ -291,6 +323,10 @@ mod tests {
                 .unwrap()
                 .collect::<Result<_, _>>()
                 .unwrap();
+            assert!(
+                !plan.iter().any(|s| s.contains("graph_nodes_type")),
+                "every node of the project is read: {plan:#?}"
+            );
             for step in &plan {
                 let edge_table = ["candidate", "g USING", "graph_edges"]
                     .iter()
