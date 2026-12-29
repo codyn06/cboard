@@ -144,14 +144,27 @@ impl Session<'_> {
     }
 }
 
-/// One batch of edge head ids after `:scan`, in id order.
-fn edge_page_sql() -> String {
+/// One batch of edge head ids after `:scan`, in id order. `layered` keeps only edges with both ends
+/// in `:layers`, inside the scan so that a batch is not spent on edges that are left out.
+fn edge_page_sql(layered: bool) -> String {
+    let end = |col: &str| {
+        format!(
+            " AND EXISTS (SELECT 1 FROM graph_node_heads nh JOIN graph_nodes n ON n.project_id=nh.project_id AND n.id=nh.id AND n.revision=nh.revision
+             WHERE nh.project_id=g.project_id AND nh.id=g.{col} AND {})",
+            layer_filter("n.type")
+        )
+    };
+    let ends = if layered {
+        end("from_id") + &end("to_id")
+    } else {
+        String::new()
+    };
     // A bare `g.id>` bound, not `:scan IS NULL OR`, so the index seeks past the batches already read.
     format!(
         "SELECT g.id FROM graph_edge_heads h JOIN graph_edges g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision
          WHERE g.project_id=:pid AND (:ns IS NULL OR json_extract(g.properties,'$.contextNamespace')=:ns)
          AND g.id>coalesce(:scan,'') AND (:since IS NULL OR g.graph_revision>:since)
-         AND (:inc OR g.lifecycle='active') ORDER BY g.id LIMIT {EDGE_PAGE_SIZE}"
+         AND (:inc OR g.lifecycle='active'){ends} ORDER BY g.id LIMIT {EDGE_PAGE_SIZE}"
     )
 }
 
@@ -641,15 +654,17 @@ impl<'a> Reader<'a> {
             let mut round = 0;
             while more && rows.len() <= limit as usize && round < rounds {
                 round += 1;
-                let page = s.rows(
-                    &edge_page_sql(),
-                    vec![
-                        (":ns", opt_text(namespace)),
-                        (":scan", opt_text(scanned.as_deref())),
-                        (":since", opt_int(since)),
-                    ],
-                    |r| Ok(r.get::<_, String>(0)?),
-                )?;
+                let mut params = vec![
+                    (":ns", opt_text(namespace)),
+                    (":scan", opt_text(scanned.as_deref())),
+                    (":since", opt_int(since)),
+                ];
+                if layers.is_some() {
+                    params.push((":layers", list(layers)));
+                }
+                let page = s.rows(&edge_page_sql(layers.is_some()), params, |r| {
+                    Ok(r.get::<_, String>(0)?)
+                })?;
                 more = page.len() == EDGE_PAGE_SIZE;
                 let Some(last) = page.last().cloned() else {
                     break;
@@ -1060,7 +1075,23 @@ mod tests {
         let db = Db::open_in_memory().unwrap();
         migrate(&db).unwrap();
         let conn = db.writer();
-        let sql = format!("EXPLAIN QUERY PLAN {}", edge_page_sql());
+        for layered in [false, true] {
+            let plan = plan(&conn, &edge_page_sql(layered));
+            assert!(
+                plan.iter().any(|s| s.contains("(project_id=? AND id>?)")),
+                "{plan:#?}"
+            );
+            assert!(
+                !plan.iter().any(|s| s.contains("TEMP B-TREE")
+                    || s.starts_with("SCAN nh")
+                    || s.starts_with("SCAN n ")),
+                "{plan:#?}"
+            );
+        }
+    }
+
+    fn plan(conn: &Connection, sql: &str) -> Vec<String> {
+        let sql = format!("EXPLAIN QUERY PLAN {sql}");
         let mut stmt = conn.prepare(&sql).unwrap();
         // The plan does not depend on the bound values.
         for i in 1..=stmt.parameter_count() {
@@ -1071,9 +1102,7 @@ mod tests {
         while let Some(row) = rows.next().unwrap() {
             plan.push(row.get::<_, String>(3).unwrap());
         }
-        assert!(
-            plan.iter().any(|s| s.contains("(project_id=? AND id>?)")),
-            "{plan:#?}"
-        );
+        println!("{plan:#?}");
+        plan
     }
 }

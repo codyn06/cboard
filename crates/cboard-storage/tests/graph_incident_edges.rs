@@ -191,3 +191,53 @@ fn graph_view_pages_return_every_relation() {
     assert_eq!(got.len(), want.len());
     assert_eq!(got, want);
 }
+
+#[test]
+fn graph_edge_pages_keep_only_edges_with_both_ends_in_the_layers() {
+    let mut nodes = rows(4);
+    nodes[1].ty = "task".into();
+    nodes[2].ty = "file".into();
+    nodes[3].ty = "symbol".into();
+    // Code edges sort first and fill more than one scan batch.
+    let edges: Vec<SeedEdge> = (0..700)
+        .map(|i| edge(i, &nodes[2], &nodes[3]))
+        .chain((700..710).map(|i| edge(i, &nodes[0], &nodes[2])))
+        .chain((710..720).map(|i| edge(i, &nodes[3], &nodes[1])))
+        .chain((720..730).map(|i| edge(i, &nodes[0], &nodes[1])))
+        .collect();
+    let fx = seeded(&nodes, &edges);
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    let all = |layers: Option<&[&str]>, limit: i64| {
+        let layers: Option<Vec<String>> =
+            layers.map(|l| l.iter().map(|x| (*x).to_owned()).collect());
+        let (mut got, mut cursor) = (Vec::new(), None::<String>);
+        loop {
+            let page = reader
+                .query_edges(
+                    None,
+                    cursor.as_deref(),
+                    limit,
+                    false,
+                    None,
+                    layers.as_deref(),
+                    false,
+                )
+                .unwrap();
+            got.extend(ids(&page, "edges"));
+            if page["truncated"] != true {
+                return got;
+            }
+            cursor = Some(page["nextCursor"].as_str().unwrap().to_owned());
+        }
+    };
+    let want = |r: std::ops::Range<usize>| -> Vec<String> {
+        edges[r].iter().map(|e| e.0.clone()).collect()
+    };
+    let knowledge: &[&str] = &["research", "planning", "handoff", "whiteboard"];
+    for limit in [300, 3] {
+        assert_eq!(all(Some(knowledge), limit), want(720..730), "limit {limit}");
+    }
+    assert_eq!(all(Some(&["project_context"]), 300), want(0..700));
+    assert_eq!(all(None, 300), want(0..730));
+}

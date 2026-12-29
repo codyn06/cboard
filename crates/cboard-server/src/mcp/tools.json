@@ -161,7 +161,7 @@
   },
   {
     "name": "query_graph_edges",
-    "description": "Bounded visibility-filtered relationships, optionally scoped to an importer namespace. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and nextCursor continues after the last edge returned. A page can be empty with truncated: true and a nextCursor when a long run of edges is not visible to the caller: keep paging with nextCursor until truncated is false.",
+    "description": "Bounded visibility-filtered relationships, optionally scoped to an importer namespace. With layers, only edges with both ends in those layers are returned. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and nextCursor continues after the last edge returned. A page can be empty with truncated: true and a nextCursor when a long run of edges is not visible to the caller: keep paging with nextCursor until truncated is false.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
