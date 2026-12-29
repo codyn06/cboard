@@ -41,6 +41,8 @@ pub(super) struct SceneWire {
     design_pages: Vec<DesignPage>,
     #[serde(default)]
     styles: Styles,
+    #[serde(default)]
+    revision: Option<u64>,
 }
 
 impl From<SceneWire> for super::SceneResponse {
@@ -54,6 +56,7 @@ impl From<SceneWire> for super::SceneResponse {
             designs: wire.designs,
             design_pages: wire.design_pages,
             styles: wire.styles,
+            revision: wire.revision,
         }
     }
 }

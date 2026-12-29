@@ -167,7 +167,12 @@ async fn ws_scene_changed_hint_after_a_commit() {
         )
         .await;
     assert_eq!(r.status, 200);
-    assert_eq!(text(&mut ws).await, json!({"type": "changed"}));
+    let revision = &r.json()["revision"];
+    assert!(revision.is_u64());
+    assert_eq!(
+        text(&mut ws).await,
+        json!({"type": "changed", "revision": revision})
+    );
 }
 
 #[tokio::test]

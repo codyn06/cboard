@@ -950,6 +950,7 @@ mod tests {
                 canvases: vec!["page-1".into()],
                 designs: vec!["page-1".into()],
                 design_pages: Vec::new(),
+                revision: None,
             };
             app.seed_for_test(vec![project], Some("p1".into()), Some(scene), cx);
             for peer in 1..=9 {

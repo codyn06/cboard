@@ -24,7 +24,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Oplog entries folded into the snapshot once this many accumulate.
 pub const COMPACT_AFTER: i64 = 1000;
@@ -157,6 +157,10 @@ pub struct SceneStore {
     full_projections: AtomicU64,
     /// Remote imports rejected so far (lets tests wait for a rejection instead of sleeping).
     rejected_remote: AtomicU64,
+    /// The number of each project's last stored write, and the next one to give out. In memory
+    /// only: see [`SceneStore::revision`].
+    revisions: Mutex<HashMap<String, u64>>,
+    next_revision: AtomicU64,
 }
 
 /// Result of one committed write.
@@ -165,6 +169,10 @@ pub struct WriteOutcome {
     pub created: Vec<Created>,
     /// Loro update bytes this write added (empty when nothing changed).
     pub update: Vec<u8>,
+    /// The project's number after this write, and right before it (the same when nothing
+    /// changed). See [`SceneStore::revision`].
+    pub revision: u64,
+    pub previous_revision: u64,
 }
 
 /// The stored bytes of a scene, copied out so that the import holds no connection.
@@ -500,6 +508,15 @@ impl SceneStore {
             fault: Mutex::new(None),
             full_projections: AtomicU64::new(0),
             rejected_remote: AtomicU64::new(0),
+            revisions: Mutex::new(HashMap::new()),
+            // A new process starts past every number of the one before it (below 2^53, so that
+            // JSON keeps it exact).
+            next_revision: AtomicU64::new(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64)
+                    * 1000,
+            ),
         }
     }
 
@@ -548,9 +565,25 @@ impl SceneStore {
         }
     }
 
+    /// A number that stands for what is stored of the project: it grows with every stored
+    /// write and never comes back. Taken before a read, it is never newer than what was read.
+    pub fn revision(&self, project: &str) -> u64 {
+        *lock(&self.revisions)
+            .entry(project.to_ascii_lowercase())
+            .or_insert_with(|| self.next_revision.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Call under the project's lock, after its write is committed.
+    fn bump(&self, project: &str) -> u64 {
+        let next = self.next_revision.fetch_add(1, Ordering::Relaxed);
+        lock(&self.revisions).insert(project.to_ascii_lowercase(), next);
+        next
+    }
+
     /// Drops the document of a deleted project: its id can come back with an imported file.
     pub fn forget(&self, project: &str) {
         lock(&self.slots).remove(&project.to_ascii_lowercase());
+        lock(&self.revisions).remove(&project.to_ascii_lowercase());
     }
 
     /// Read access to the current document (under the project lock).
@@ -711,6 +744,7 @@ impl SceneStore {
         change: impl FnOnce(&LoroDoc) -> Result<Vec<Created>, SceneError>,
     ) -> Result<WriteOutcome, SceneError> {
         self.ensure_loaded(guard, project)?;
+        let previous_revision = self.revision(project);
         // INV: the slot is empty while the document is ahead of SQLite, so an error or a panic
         // below leaves nothing behind that was not stored.
         let mut loaded = guard.take().expect("loaded above");
@@ -732,6 +766,8 @@ impl SceneStore {
             return Ok(WriteOutcome {
                 created,
                 update: Vec::new(),
+                revision: previous_revision,
+                previous_revision,
             });
         }
         let changed = self.project_change(&mut loaded)?;
@@ -743,7 +779,12 @@ impl SceneStore {
         loaded.last_seq = self.store(&loaded, project, origin, &update, &changed)?;
         loaded.persisted = true;
         *guard = Some(loaded);
-        Ok(WriteOutcome { created, update })
+        Ok(WriteOutcome {
+            created,
+            update,
+            revision: self.bump(project),
+            previous_revision,
+        })
     }
 
     /// Works out the rows the change reached and brings the backlinks of the document up to date.

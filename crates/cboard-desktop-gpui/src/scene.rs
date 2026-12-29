@@ -4,8 +4,9 @@ use cboard_canvas::design::{world_boxes, LocalNode};
 use cboard_canvas::flags::{hidden_ids, locked_ids, HIDDEN, LOCKED};
 use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX_ZOOM, MIN_ZOOM};
 use cboard_core::component::{self, is_virtual, CopyInfo, CopyState};
+use cboard_core::layout::LAYOUT;
 use cboard_core::{
-    scene::{SceneNodeKind, SceneOp, PROTECTED_META},
+    scene::{SceneNodeKind, SceneOp, MAX_READ_ROWS, PROTECTED_META},
     style::Styles,
     undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
 };
@@ -23,6 +24,8 @@ pub use flags::Flag;
 mod columns;
 mod components;
 mod css;
+#[cfg(test)]
+mod equivalence;
 mod frames;
 pub use columns::{
     column_count, column_space, columns_shown, frame_columns, COLUMNS_SHOWN, COLUMN_COUNT,
@@ -150,6 +153,11 @@ pub struct SceneOpsReply {
     pub applied: usize,
     #[serde(default)]
     pub created: Vec<CreatedSceneNode>,
+    /// The scene's number after this write and right before it (#453); an older server sends none.
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default, rename = "previousRevision")]
+    pub previous_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -162,6 +170,8 @@ pub struct SceneResponse {
     pub design_pages: Vec<DesignPage>,
     /// Named styles of the project by name.
     pub styles: Styles,
+    /// The number of stored writes this read has seen (#453); see [`SceneOpsReply::revision`].
+    pub revision: Option<u64>,
 }
 
 const NEW_PAGE_CLIENT_ID: &str = "new-page";
@@ -408,6 +418,14 @@ impl SceneClip {
     }
 }
 
+// How many scenes this thread has built.
+#[cfg(test)]
+thread_local! {
+    // Clippy misreads the const block on this toolchain.
+    #[allow(clippy::missing_const_for_thread_local)]
+    pub(crate) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Debug, Clone)]
 pub struct DesignScene {
     pub root: String,
@@ -550,6 +568,8 @@ impl DesignScene {
         source_nodes: &[SceneNode],
         styles: Styles,
     ) -> Self {
+        #[cfg(test)]
+        BUILDS.with(|n| n.set(n.get() + 1));
         // Before the copies are built, so the layers inside them follow the styles too.
         let source_nodes = &*styles::shown(source_nodes, &styles);
         let (expansion, on_page) = expand_copies(root, source_nodes);
@@ -1165,6 +1185,112 @@ impl DesignScene {
             .collect()
     }
 
+    /// Whether the scene after `ops` has to be read: the server may do more with them than
+    /// [`Self::apply_ops`], which `scene/equivalence.rs` compares. In doubt, it has to.
+    pub fn needs_read_back(&self, ops: &[SceneOp]) -> bool {
+        let real = self.layers.iter().filter(|l| !is_virtual(&l.node.id));
+        let new = ops.iter().filter(|op| matches!(op, SceneOp::Create { .. }));
+        // Part of the scene is not here, or no longer fits one read, which the server then says.
+        if self.truncated || real.count() + new.count() > MAX_READ_ROWS {
+            return true;
+        }
+        let mut made: HashSet<String> = HashSet::new();
+        for op in ops {
+            let ok = match op {
+                SceneOp::Create {
+                    kind,
+                    parent: Some(parent),
+                    client_id,
+                    meta,
+                    ..
+                } => {
+                    made.extend(client_id.iter().map(|c| format!("${c}")));
+                    // A main is listed apart, a page is in the page list.
+                    !matches!(
+                        kind,
+                        SceneNodeKind::ComponentMaster | SceneNodeKind::SpatialCanvas
+                    ) && !meta.contains_key(LAYOUT)
+                        // The server turns a name or a kit item into a main it may make.
+                        && meta.get(component::COMPONENT).is_none_or(|c| self.is_main(c))
+                        && meta.values().all(stored_as_sent)
+                        && self.plain(parent, &made)
+                }
+                SceneOp::Move {
+                    node,
+                    parent: Some(parent),
+                    ..
+                } => {
+                    *node != self.root
+                        && self.plain(node, &made)
+                        && self.plain(parent, &made)
+                        && self.no_main_in(node)
+                }
+                // Mains outlive their deletion.
+                SceneOp::Delete { node } => {
+                    *node != self.root && self.plain(node, &made) && self.no_main_in(node)
+                }
+                // The page's own title is in the page list.
+                SceneOp::SetMeta { node, key, value } => {
+                    *node != self.root
+                        && ![LAYOUT, component::COMPONENT].contains(&key.as_str())
+                        && stored_as_sent(value)
+                        && self.plain(node, &made)
+                }
+                SceneOp::EditText { node, .. } | SceneOp::Mark { node, .. } => {
+                    self.plain(node, &made)
+                }
+                // No parent is the scene root, off this page. Styles reach the whole project.
+                SceneOp::Create { .. }
+                | SceneOp::Move { .. }
+                | SceneOp::SetStyle { .. }
+                | SceneOp::RenameStyle { .. }
+                | SceneOp::DeleteStyle { .. }
+                | SceneOp::ApplyStyle { .. } => false,
+            };
+            if !ok {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether `id` is a node of this page (or the page, or made by this batch) with no stack and
+    /// no main at or around it: the server lays those out, and their copies follow.
+    fn plain(&self, id: &str, made: &HashSet<String>) -> bool {
+        let mut at = id;
+        for _ in 0..=self.layers.len() {
+            if at == self.root || made.contains(at) {
+                return true;
+            }
+            let Some(layer) = self.get(at).filter(|_| !is_virtual(at)) else {
+                return false;
+            };
+            if layer.kind == Some(SceneNodeKind::ComponentMaster)
+                || layer.node.meta.get(LAYOUT).is_some()
+            {
+                return false;
+            }
+            at = layer.parent();
+        }
+        false
+    }
+
+    fn no_main_in(&self, id: &str) -> bool {
+        !self.descendants(id).iter().any(|d| {
+            self.get(d)
+                .is_some_and(|l| l.kind == Some(SceneNodeKind::ComponentMaster))
+        })
+    }
+
+    fn is_main(&self, id: &Value) -> bool {
+        let Some(id) = id.as_str() else {
+            return false;
+        };
+        let node = self.get(id).map(|l| &l.node);
+        node.or_else(|| self.library.get(id))
+            .is_some_and(|n| n.kind == SceneNodeKind::ComponentMaster.as_str())
+    }
+
     pub fn apply_ops(&self, ops: &[SceneOp], created: &[CreatedNode]) -> Self {
         let mut nodes: Vec<SceneNode> = self
             .layers
@@ -1198,20 +1324,20 @@ impl DesignScene {
                         alias.insert(format!("${cid}"), assigned.clone());
                     }
                     let resolved_parent = parent.as_deref().map(|p| resolve_ref(p, &alias));
-                    let title = meta
-                        .get("title")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
+                    // The server stores the kind in the meta.
+                    let mut meta = meta.clone();
+                    meta.insert("kind".to_owned(), json!(kind.as_str()));
                     let new_node = SceneNode {
                         id: assigned.clone(),
                         kind: kind.as_str().to_owned(),
                         parent: resolved_parent.clone(),
                         position: 0,
-                        title,
+                        title: String::new(),
                         text: text.clone().unwrap_or_default(),
-                        meta: Value::Object(meta.clone()),
+                        meta: Value::Object(meta),
                     };
+                    let mut new_node = new_node;
+                    retitle(&mut new_node);
                     let new_node = components::with_kit_main(&mut nodes, new_node);
                     insert_and_renumber(&mut nodes, new_node, resolved_parent.as_deref(), *index);
                 }
@@ -1224,12 +1350,17 @@ impl DesignScene {
                     let resolved_parent = parent.as_deref().map(|p| resolve_ref(p, &alias));
                     if let Some(pos) = nodes.iter().position(|n| n.id == node_id) {
                         let mut moving = nodes.remove(pos);
+                        renumber(&mut nodes, moving.parent.as_deref());
                         moving.parent = resolved_parent.clone();
                         insert_and_renumber(&mut nodes, moving, resolved_parent.as_deref(), *index);
                     }
                 }
                 SceneOp::Delete { node } => {
                     let target = resolve_ref(node, &alias);
+                    let parent = nodes
+                        .iter()
+                        .find(|n| n.id == target)
+                        .and_then(|n| n.parent.clone());
                     let mut remove_ids: HashSet<String> = HashSet::new();
                     let mut stack = vec![target];
                     while let Some(id) = stack.pop() {
@@ -1242,6 +1373,7 @@ impl DesignScene {
                         }
                     }
                     nodes.retain(|n| !remove_ids.contains(&n.id));
+                    renumber(&mut nodes, parent.as_deref());
                 }
                 SceneOp::SetMeta { node, key, value } => {
                     let node_id = resolve_ref(node, &alias);
@@ -1256,9 +1388,7 @@ impl DesignScene {
                                 map.insert(key.clone(), value.clone());
                             }
                         }
-                        if key == "title" {
-                            n.title = value.as_str().unwrap_or_default().to_owned();
-                        }
+                        retitle(n);
                     }
                 }
                 SceneOp::EditText {
@@ -1276,6 +1406,7 @@ impl DesignScene {
                         out.push_str(insert);
                         out.extend(chars[end..].iter());
                         n.text = out;
+                        retitle(n);
                     }
                 }
                 SceneOp::Mark { .. } => {}
@@ -1287,6 +1418,37 @@ impl DesignScene {
         }
 
         Self::from_styled_nodes(&self.root, self.truncated, &nodes, styles)
+    }
+}
+
+/// The server stores an integer past `i64` as a float.
+fn stored_as_sent(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => !n.is_u64() || n.is_i64(),
+        Value::Array(list) => list.iter().all(stored_as_sent),
+        Value::Object(map) => map.values().all(stored_as_sent),
+        _ => true,
+    }
+}
+
+/// The server's title of a node: its `title` or `name`, else the first line of its text.
+fn retitle(node: &mut SceneNode) {
+    let named = node.meta.get("title").or_else(|| node.meta.get("name"));
+    let raw = named
+        .and_then(Value::as_str)
+        .unwrap_or_else(|| node.text.lines().next().unwrap_or(""));
+    node.title = raw.chars().take(200).collect();
+}
+
+/// Closes the gap a node left among the children of `parent`.
+fn renumber(nodes: &mut [SceneNode], parent: Option<&str>) {
+    let mut siblings: Vec<&mut SceneNode> = nodes
+        .iter_mut()
+        .filter(|n| n.parent.as_deref() == parent)
+        .collect();
+    siblings.sort_by_key(|n| n.position);
+    for (at, n) in siblings.into_iter().enumerate() {
+        n.position = at as i64;
     }
 }
 
@@ -1800,6 +1962,7 @@ mod tests {
                 title: "Page 1".into(),
             }],
             styles: Default::default(),
+            revision: None,
         };
 
         let scene = DesignScene::new(&resp, "root");
@@ -1868,6 +2031,7 @@ mod tests {
                 client_id: Some("new-page".into()),
                 node_id: "12@34".into(),
             }],
+            ..Default::default()
         };
         assert_eq!(created_page_id(&reply).as_deref(), Some("12@34"));
 
@@ -1915,6 +2079,7 @@ mod tests {
                 title: "Page 1".into(),
             }],
             styles: Default::default(),
+            revision: None,
         };
         let mut scene = DesignScene::new(&empty_resp, "page-1");
         assert!(scene.node("page-1").is_some());
@@ -2042,6 +2207,7 @@ mod tests {
             designs: vec!["root".into()],
             design_pages: vec![],
             styles: Default::default(),
+            revision: None,
         };
         let scene = DesignScene::new(&resp, "root");
         assert!(scene.has_children("f1"));
@@ -2164,6 +2330,7 @@ mod tests {
             designs: vec!["root".into()],
             design_pages: vec![],
             styles: Default::default(),
+            revision: None,
         };
         let scene = DesignScene::new(&resp, "root");
         let outer = scene.get("outer").unwrap();
@@ -2223,6 +2390,7 @@ mod tests {
             designs: vec!["root".into()],
             design_pages: vec![],
             styles: Default::default(),
+            revision: None,
         };
         let scene = DesignScene::new(&resp, "root");
         let untitled = scene.get("text-untitled").unwrap();
