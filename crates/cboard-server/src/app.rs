@@ -58,6 +58,8 @@ pub struct ServerConfig {
 }
 
 const SCENE_IDLE_TIME: Duration = Duration::from_secs(10 * 60);
+/// A project with this long without an edit can have its update log merged (#460).
+const MERGE_QUIET: Duration = Duration::from_secs(5);
 
 impl ServerConfig {
     pub fn new(db: Arc<Db>, session_key: Vec<u8>, local_user: String) -> Self {
@@ -352,9 +354,10 @@ pub fn build_app(cfg: ServerConfig) -> Result<Router, StartupError> {
     Ok(build_app_with_state(cfg)?.0)
 }
 
-/// Takes the scenes of projects that nobody uses out of memory, until the server ends.
+/// Takes the scenes of projects that nobody uses out of memory, and merges the long update logs
+/// of quiet ones, until the server ends.
 async fn free_idle_scenes(st: Weak<AppState>, idle: Duration) {
-    let every = (idle / 10).max(Duration::from_millis(1));
+    let every = (idle / 10).clamp(Duration::from_millis(1), MERGE_QUIET);
     loop {
         tokio::time::sleep(every).await;
         let Some(st) = st.upgrade() else { return };
@@ -366,6 +369,12 @@ async fn free_idle_scenes(st: Weak<AppState>, idle: Duration) {
         let freed = st.scene.take_idle(idle, open.as_deref());
         if !freed.is_empty() {
             tokio::task::spawn_blocking(move || drop(freed));
+        }
+        let scene = Arc::clone(&st.scene);
+        drop(st);
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || scene.merge_due(MERGE_QUIET)).await
+        {
+            cboard_core::log_error!("cboard: an update log was not merged: {e}");
         }
     }
 }

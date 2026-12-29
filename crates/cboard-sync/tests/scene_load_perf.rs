@@ -89,3 +89,69 @@ async fn load_and_first_edit_of_a_large_scene() {
     println!("first edit after a load: {:?}", median(first));
     println!("later edit: {:?}", median(later));
 }
+
+/// #460: what the slowest of many small edits costs.
+#[tokio::test]
+#[ignore = "a measurement, not a check"]
+async fn many_small_edits_of_a_large_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("cboard.db")).unwrap();
+    migrate_all(&db).unwrap();
+    db.writer()
+        .execute_batch(&format!(
+            "INSERT INTO users(id, display_name) VALUES ('u1', 'U');
+             INSERT INTO projects(id, title, visibility, owner_id) VALUES ('{P}', 'P', 'private', 'u1');"
+        ))
+        .unwrap();
+    let db = Arc::new(db);
+    let store = SceneStore::new(db.clone());
+    let nodes = build(&store).await;
+    let stroke = store
+        .read(P, |d| {
+            let rows = cboard_sync::scene::project(d).0;
+            rows.into_iter().find(|r| r.kind == "InkStroke").unwrap()
+        })
+        .await
+        .unwrap()
+        .node_id;
+    let mut times = Vec::new();
+    let mut thousandth = None;
+    for i in 0..1100 {
+        let last: i64 = db
+            .writer()
+            .query_row(
+                "SELECT coalesce(max(seq), 0) FROM project_crdt_oplog",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let edit = ops(serde_json::json!([
+            {"op": "set_meta", "node": stroke, "key": "x", "value": i}
+        ]));
+        let started = Instant::now();
+        store.write_ops(P, &edit, Origin::Local).await.unwrap();
+        times.push(started.elapsed());
+        if last == 999 {
+            thousandth = Some((i, started.elapsed()));
+        }
+    }
+    let slowest = (0..times.len()).max_by_key(|&i| times[i]).unwrap();
+    let max = times[slowest];
+    times.sort();
+    println!("nodes: {nodes}, edits: {}", times.len());
+    println!("median: {:?}", times[times.len() / 2]);
+    println!("p99: {:?}", times[times.len() * 99 / 100]);
+    println!("max: {max:?} at edit {slowest}");
+    println!("max: (edit, time) that makes log row 1000: {thousandth:?}");
+    // merge:begin
+    let started = Instant::now();
+    let merge = store.prepare_merge(P).unwrap();
+    println!("merged later: built in {:?}", started.elapsed());
+    let started = Instant::now();
+    let done = merge.map(|m| store.commit_merge(m).unwrap());
+    println!(
+        "merged later: writer held {:?} ({done:?})",
+        started.elapsed()
+    );
+    // merge:end
+}
