@@ -1756,10 +1756,9 @@ impl CboardApp {
                     }
                 }
                 self.maybe_flush_ws_refetch(cx);
-                if !self.awaits_scene() {
-                    if let Some((page, layer)) = self.pending_place.take() {
-                        self.open_canvas_place(page, layer, cx);
-                    }
+                // It parks itself again if its target is still unknown and a read is coming.
+                if let Some((page, layer)) = self.pending_place.take() {
+                    self.open_canvas_place(page, layer, cx);
                 }
             }
             AppEvent::Ws(gen, ws_ev) => {
@@ -2259,7 +2258,7 @@ impl CboardApp {
                 let same_context = self.active_project_id.as_deref() == Some(project_id.as_str())
                     && self.active_page_id.as_deref() == Some(page_id.as_str());
                 // A read started before this write was answered may not have it: read again.
-                if same_context && self.scene.is_some() && self.scene_read.take().is_some() {
+                if same_context && self.scene_read.take().is_some() {
                     self.scene_generation = self.scene_generation.wrapping_add(1);
                     self.pending_ws_refetch = true;
                 }
@@ -3144,6 +3143,7 @@ impl CboardApp {
         self.close_color_picker(None, cx);
         self.pending_ws_refetch = false;
         self.scene_read = None;
+        self.pending_place = None;
         self.active_page_id = next_page.clone();
         self.scene = None;
         self.confirmed_scene = None;
@@ -3153,6 +3153,7 @@ impl CboardApp {
     }
 
     pub fn switch_page_from_rail(&mut self, page_id: String, cx: &mut Context<Self>) {
+        self.pending_place = None;
         if self.active_page_id.as_deref() == Some(page_id.as_str()) {
             return;
         }
@@ -6423,6 +6424,7 @@ impl CboardApp {
 
     fn open_board_element(&mut self, board_id: &str, element_id: &str, cx: &mut Context<Self>) {
         self.switch_surface(Surface::Canvas, None, cx);
+        self.pending_place = None;
         if self
             .scene
             .as_ref()
@@ -6433,13 +6435,18 @@ impl CboardApp {
         }
         let here = board_id.is_empty() || self.active_page_id.as_deref() == Some(board_id);
         if self.awaits_scene() {
-            if here {
-                self.pending_main = Some(element_id.to_owned());
-                return;
-            }
-            if !self.pages.iter().any(|p| p.id == board_id) {
-                let layer = Some(element_id.to_owned());
-                self.pending_place = Some((board_id.to_owned(), layer));
+            // The read in flight may be older than the element, so it is asked for again after it.
+            let page = match &self.active_page_id {
+                Some(active) if here => Some(active.clone()),
+                _ if here => {
+                    self.pending_main = Some(element_id.to_owned());
+                    return;
+                }
+                _ if self.pages.iter().any(|p| p.id == board_id) => None,
+                _ => Some(board_id.to_owned()),
+            };
+            if let Some(page) = page {
+                self.pending_place = Some((page, Some(element_id.to_owned())));
                 return;
             }
         }
@@ -8439,6 +8446,48 @@ mod tests {
                 .update(cx, |a, cx| a.switch_surface(surface, None, cx));
         }
 
+        /// A write of the shown page is answered.
+        fn answer_write(&self, cx: &mut TestAppContext) {
+            self.app.update(cx, |a, cx| {
+                a.in_flight_write = Some(99);
+                let done = AppEvent::SceneOpsCompleted {
+                    write_id: 99,
+                    project_id: self.project.clone(),
+                    page_id: self.page.clone(),
+                    ops: Vec::new(),
+                    kind: WriteKind::Normal {
+                        pending: None,
+                        nudge_group: None,
+                        enter_inline_text: false,
+                        select_created: false,
+                    },
+                    optimistically_applied: false,
+                    result: Err("lost".into()),
+                };
+                a.handle_event(done, cx);
+            });
+        }
+
+        fn add_page(&self, title: &str) -> String {
+            let ops = crate::scene::create_page_ops(title);
+            let write = self.writer.write_scene_ops(&self.project, ops);
+            crate::scene::created_page_id(&self.rt.block_on(write).unwrap()).unwrap()
+        }
+
+        fn open_link(&self, cx: &mut TestAppContext, page: &str, layer: Option<&str>) {
+            let place = Destination::Canvas {
+                page: page.to_owned(),
+                layer: layer.map(str::to_owned),
+            };
+            self.app.update(cx, |a, cx| a.open_destination(place, cx));
+        }
+
+        fn assert_on(&self, cx: &mut TestAppContext, page: &str) {
+            self.app.update(cx, |a, _| {
+                assert_eq!(a.active_page_id.as_deref(), Some(page));
+            });
+        }
+
         fn changed(&self, cx: &mut TestAppContext) {
             self.app.update(cx, |a, cx| {
                 a.handle_event(AppEvent::Ws(a.ws_generation, WsEvent::SceneChanged), cx)
@@ -8565,24 +8614,7 @@ mod tests {
     fn a_write_answered_during_a_read_replaces_that_read(cx: &mut TestAppContext) {
         let h = CanvasHarness::new(cx);
         h.changed(cx);
-        h.app.update(cx, |a, cx| {
-            a.in_flight_write = Some(99);
-            let done = AppEvent::SceneOpsCompleted {
-                write_id: 99,
-                project_id: h.project.clone(),
-                page_id: h.page.clone(),
-                ops: Vec::new(),
-                kind: WriteKind::Normal {
-                    pending: None,
-                    nudge_group: None,
-                    enter_inline_text: false,
-                    select_created: false,
-                },
-                optimistically_applied: false,
-                result: Err("lost".into()),
-            };
-            a.handle_event(done, cx);
-        });
+        h.answer_write(cx);
         assert_eq!(h.reads(cx), 2);
         settle(cx, &h.app);
         assert_eq!(h.reads(cx), 2);
@@ -8627,5 +8659,70 @@ mod tests {
     #[gpui_kit::test]
     fn a_page_made_while_the_canvas_was_hidden_opens(cx: &mut TestAppContext) {
         open_from_elsewhere(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn a_later_page_switch_gives_up_the_place_waited_for(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let other = h.add_page("Other");
+        h.changed(cx);
+        settle(cx, &h.app);
+        let wanted = h.add_page("Wanted");
+        h.changed(cx);
+        h.open_link(cx, &wanted, None);
+        h.app
+            .update(cx, |a, cx| a.switch_page_from_rail(other.clone(), cx));
+        settle(cx, &h.app);
+        h.assert_on(cx, &other);
+    }
+
+    #[gpui_kit::test]
+    fn a_place_opens_with_the_first_read_that_lists_it(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let wanted = h.add_page("Wanted");
+        h.changed(cx);
+        h.open_link(cx, &wanted, None);
+        h.changed(cx);
+        // Nothing after the first read is answered.
+        let silent = Arc::new(ApiClient::unanswered());
+        h.app.update(cx, |a, _| a.api = Some(silent));
+        let started = Instant::now();
+        while h.reads(cx) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(20), "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        h.assert_on(cx, &wanted);
+    }
+
+    #[gpui_kit::test]
+    fn a_graph_element_newer_than_the_read_in_flight_is_selected(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.changed(cx);
+        // The read is answered before the element exists; the app has not taken the answer yet.
+        std::thread::sleep(Duration::from_millis(500));
+        let made = h.add_frame(&h.page);
+        h.changed(cx);
+        h.app
+            .update(cx, |a, cx| a.open_board_element(&h.page, &made, cx));
+        settle(cx, &h.app);
+        h.app
+            .update(cx, |a, _| assert_eq!(a.selected_layers, vec![made.clone()]));
+    }
+
+    #[gpui_kit::test]
+    fn a_write_answered_during_a_page_load_replaces_that_read(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.app.update(cx, |a, cx| {
+            a.reset_active_page_for_fetch(Some(h.page.clone()), cx);
+            a.fetch_scene_for(&h.project, Some(h.page.clone()), true, cx);
+        });
+        h.answer_write(cx);
+        assert_eq!(h.reads(cx), 2);
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        h.app.update(cx, |a, cx| {
+            assert!(a.scene.is_some() && !a.viewport.read(cx).is_loading());
+        });
     }
 }

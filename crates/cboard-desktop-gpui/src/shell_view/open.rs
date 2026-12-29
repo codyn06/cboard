@@ -73,6 +73,7 @@ impl CboardApp {
         layer: Option<String>,
         cx: &mut Context<Self>,
     ) {
+        self.pending_place = None;
         let here = self.active_page_id.as_deref() == Some(page.as_str());
         let listed = self.pages.iter().any(|p| p.id == page);
         let known = layer
