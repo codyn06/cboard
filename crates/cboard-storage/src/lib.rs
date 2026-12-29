@@ -8,6 +8,7 @@ pub mod graph;
 pub mod import;
 pub mod migrate;
 pub mod projects;
+pub mod staged;
 pub mod tokens;
 pub mod users;
 pub mod workspaces;

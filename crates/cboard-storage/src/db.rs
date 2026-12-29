@@ -201,6 +201,20 @@ impl Db {
         Ok(())
     }
 
+    /// A second connection for rows whose references are checked later (see `staged`). The caller
+    /// also holds `writer` while it writes, and checkpoints itself.
+    pub(crate) fn staging_connection(&self) -> Result<Connection, DbError> {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| DbError::Setup("a project cannot be staged in memory".into()))?;
+        let conn = Connection::open(path)?;
+        Self::setup(&conn, true)?;
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        Ok(conn)
+    }
+
     /// The database file; None in memory.
     pub(crate) fn path(&self) -> Option<&Path> {
         self.path.as_deref()

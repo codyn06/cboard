@@ -59,7 +59,11 @@ older whiteboard and journal rows hold, also if the scene copy was deleted later
 - A project id that is taken gets a new id, and so does each taken board, journal entry and event
   id, with the references to them. Import never merges into or overwrites a project.
 - The scene gets a new random peer id. Read and search copies are rebuilt, not read from the file.
-- All rows are written in one transaction with every database check and trigger on.
+- The rows are written in many short transactions, so that a large import does not keep other writes
+  waiting. Until the last one, the project has no members and is listed in `project_delete_guard`:
+  nobody can see it, and the next import or start of the server deletes what an interrupted import
+  left. Every trigger and check of the database is on; the references between rows are checked
+  before the last transaction.
 
 A file is treated as written by a stranger. No entry name is used as a path. Sizes and counts are
 bounded by what is actually read, not by what the zip says: 200,000 entries, 64 KB manifest, 8 MB a

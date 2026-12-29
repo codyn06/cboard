@@ -1,17 +1,18 @@
 //! Reading a file that somebody else made. It is unpacked into a temporary folder and checked
-//! first, with names made here; then everything is stored in one transaction.
+//! first, with names made here; then it is stored as a project that nobody can see until all of it
+//! is there (`cboard_storage::staged`).
 
 use super::*;
 use crate::mcp::transport::LOCAL_MCP_AGENT_ID;
 use crate::picture::{self, Refused};
-use cboard_core::{error::DbCode, graph::documents::is_uuid_shape, seams::IdGen, time::Timestamp};
-use cboard_storage::{projects::MAX_OWNED_PROJECTS, Db};
+use cboard_core::{graph::documents::is_uuid_shape, seams::IdGen, time::Timestamp};
+use cboard_storage::{staged::Staged, Db};
 use cboard_sync::{
     scene::{only_scene_roots, portable, prepare_doc, project},
-    scene_store::write_projection,
+    scene_store::{insert_link, insert_row},
 };
 use loro::{ExportMode, LoroDoc, LoroValue};
-use rusqlite::{params_from_iter, types::Value as Sql, Connection};
+use rusqlite::{types::Value as Sql, Connection};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -366,7 +367,7 @@ fn exists(conn: &Connection, sql: &str, id: &str) -> Result<bool> {
 }
 
 fn plan(db: &Db, ids: &dyn IdGen, temp: &Path, old_project: String) -> Result<Ids> {
-    let conn = db.writer();
+    let conn = db.reader()?;
     let mut changed = HashMap::new();
     let mut claim = |id: &str, sql: &str| -> Result<String> {
         if exists(&conn, sql, id)? {
@@ -444,8 +445,8 @@ fn store(
     old_project: String,
     title: String,
 ) -> Result<Imported> {
+    let mut staged = Staged::new(db)?;
     let new_ids = plan(db, ids, temp, old_project)?;
-    // Worked out before the transaction, so that other writes wait less.
     let scene = scene
         .map(|doc| rewrite_scene(doc, importer, &new_ids))
         .transpose()?;
@@ -454,42 +455,49 @@ fn store(
         .fold(0i64, |n, b| (n << 8) | i64::from(*b))
         .saturating_abs()
         .max(2);
-    let project_id = new_ids.project.clone();
-    db.write(|conn| {
-        let owned: i64 = conn.query_row(
-            "SELECT count(*) FROM projects WHERE owner_id = ?1",
-            [importer],
-            |r| r.get(0),
-        )?;
-        if owned >= MAX_OWNED_PROJECTS {
-            return Err(ArchiveError::TooManyProjects);
-        }
-        conn.execute(
-            "INSERT INTO projects(id, title, visibility, owner_id) VALUES (?1, ?2, 'private', ?3)",
-            [&project_id, &title, importer],
-        )
-        .map_err(database)?;
-        conn.execute(
-            "INSERT INTO project_members(project_id, user_id, role) VALUES (?1, ?2, 'owner')",
-            [&project_id, importer],
-        )?;
-        for table in TABLES {
-            insert_table(conn, table, temp, importer, &new_ids, assets)?;
-        }
-        if let Some(scene) = &scene {
+    staged
+        .start(&new_ids.project, &title, importer)
+        .map_err(|e| match e {
+            DbError::Coded {
+                code: DbCode::Conflict,
+                ..
+            } => ArchiveError::TooManyProjects,
+            e => e.into(),
+        })?;
+    let mut links = Vec::new();
+    if let Some(scene) = scene {
+        staged.write(|conn| {
             conn.execute(
                 "INSERT INTO project_crdt_state(project_id, snapshot, peer_id) VALUES (?1, ?2, ?3)",
-                rusqlite::params![project_id, scene, peer],
-            )?;
-            let doc = LoroDoc::new();
-            prepare_doc(&doc);
-            doc.import(scene).map_err(internal)?;
-            write_projection(conn, &project_id, &doc).map_err(internal)?;
+                rusqlite::params![new_ids.project, scene, peer],
+            )
+        })?;
+        staged.commit()?;
+        let doc = LoroDoc::new();
+        prepare_doc(&doc);
+        doc.import(&scene).map_err(internal)?;
+        drop(scene);
+        let (rows, found) = project(&doc);
+        drop(doc);
+        for row in &rows {
+            staged.write(|conn| insert_row(conn, &new_ids.project, row).map_err(internal))?;
         }
-        Ok(())
+        links = found;
+    }
+    for table in TABLES {
+        insert_table(&mut staged, table, temp, importer, &new_ids, assets)?;
+    }
+    for link in &links {
+        staged.write(|conn| insert_link(conn, &new_ids.project, link).map_err(internal))?;
+    }
+    // Events outlive a project, so they are written when it is certain that there is one.
+    staged.publish(|conn| {
+        for_each_row(&temp.join(temp_name(&EVENTS)), |row| {
+            insert_table_row(conn, &EVENTS, &row, importer, &new_ids, None)
+        })
     })?;
     Ok(Imported {
-        id: project_id,
+        id: new_ids.project,
         title,
     })
 }
@@ -531,78 +539,104 @@ fn sql_value(table: &Table, row: &Row, name: &str, kind: Kind, ids: &Ids) -> Res
 }
 
 fn insert_table(
-    conn: &Connection,
+    staged: &mut Staged,
     table: &'static Table,
     temp: &Path,
     importer: &str,
     ids: &Ids,
     assets: &HashSet<String>,
 ) -> Result<()> {
-    let elements = std::ptr::eq(table, &ELEMENTS);
+    if std::ptr::eq(table, &EVENTS) {
+        return Ok(());
+    }
+    let holds_files = std::ptr::eq(table, &ASSETS) || std::ptr::eq(table, &BOARD_FILES);
     for_each_row(&temp.join(temp_name(table)), |row| {
-        let mut names = Vec::new();
-        let mut values = Vec::new();
-        for (name, kind) in table.columns {
-            // A column that the file leaves out takes the database's default.
-            if !row.contains_key(*name) {
-                continue;
-            }
-            let mut value = sql_value(table, &row, name, *kind, ids)?;
-            // Only the ids that are new for this database are replaced.
-            if matches!(*name, "id" | "board_id") {
-                if let Sql::Text(id) = &value {
-                    if let Some(new) = ids.changed.get(id) {
-                        value = Sql::Text(new.clone());
-                    }
-                }
-            }
-            // A board of another project must not get rows from this file.
-            if *name == "board_id" && !matches!(&value, Sql::Text(id) if ids.boards.contains(id)) {
-                return Err(damaged(format!(
-                    "{} names a board that is not in it",
-                    table.file
-                )));
-            }
-            names.push(*name);
-            values.push(value);
-        }
-        for actor in table.actors {
-            names.push(actor);
-            let actor = match str_of(&row, actor) {
-                AGENT => LOCAL_MCP_AGENT_ID,
-                _ => importer,
-            };
-            values.push(Sql::Text(actor.to_owned()));
-        }
-        if std::ptr::eq(table, &ASSETS) || std::ptr::eq(table, &BOARD_FILES) {
+        let mut data = None;
+        if holds_files {
             let sha256 = str_of(&row, "sha256");
             if !assets.contains(sha256) {
                 return Err(damaged("a file is missing"));
             }
-            names.push("data");
-            values.push(Sql::Blob(std::fs::read(temp.join(sha256))?));
+            // Others can write while it is read.
+            staged.commit()?;
+            data = Some(std::fs::read(temp.join(sha256))?);
         }
-        // These tables have no project column.
-        if !matches!(table.table, "whiteboard_elements" | "whiteboard_files") {
-            names.push("project_id");
-            values.push(Sql::Text(ids.project.clone()));
-        }
-        if elements {
-            return insert_element(conn, &names, values);
-        }
-        insert(conn, table.table, &names, values)
+        staged.write(|conn| insert_table_row(conn, table, &row, importer, ids, data))
     })
+}
+
+fn insert_table_row(
+    conn: &Connection,
+    table: &'static Table,
+    row: &Row,
+    importer: &str,
+    ids: &Ids,
+    data: Option<Vec<u8>>,
+) -> Result<()> {
+    let mut names = Vec::new();
+    let mut values = Vec::new();
+    for (name, kind) in table.columns {
+        // A column that the file leaves out takes the database's default.
+        if !row.contains_key(*name) {
+            continue;
+        }
+        let mut value = sql_value(table, row, name, *kind, ids)?;
+        // Only the ids that are new for this database are replaced.
+        if matches!(*name, "id" | "board_id") {
+            if let Sql::Text(id) = &value {
+                if let Some(new) = ids.changed.get(id) {
+                    value = Sql::Text(new.clone());
+                }
+            }
+        }
+        // A board of another project must not get rows from this file.
+        if *name == "board_id" && !matches!(&value, Sql::Text(id) if ids.boards.contains(id)) {
+            return Err(damaged(format!(
+                "{} names a board that is not in it",
+                table.file
+            )));
+        }
+        names.push(*name);
+        values.push(value);
+    }
+    for actor in table.actors {
+        names.push(actor);
+        let actor = match str_of(row, actor) {
+            AGENT => LOCAL_MCP_AGENT_ID,
+            _ => importer,
+        };
+        values.push(Sql::Text(actor.to_owned()));
+    }
+    if let Some(data) = data {
+        names.push("data");
+        values.push(Sql::Blob(data));
+    }
+    // These tables have no project column.
+    if !matches!(table.table, "whiteboard_elements" | "whiteboard_files") {
+        names.push("project_id");
+        values.push(Sql::Text(ids.project.clone()));
+    }
+    if std::ptr::eq(table, &ELEMENTS) {
+        return insert_element(conn, &names, values);
+    }
+    insert(conn, table.table, &names, values)
 }
 
 fn insert(conn: &Connection, table: &str, names: &[&str], values: Vec<Sql>) -> Result<()> {
     let columns: Vec<String> = names.iter().map(|n| format!("\"{n}\"")).collect();
     let slots = vec!["?"; names.len()].join(",");
-    conn.prepare_cached(&format!(
-        "INSERT INTO {table}({}) VALUES ({slots})",
-        columns.join(",")
-    ))
-    .and_then(|mut st| st.execute(params_from_iter(values)))
-    .map_err(database)?;
+    let run = || {
+        let mut st = conn.prepare_cached(&format!(
+            "INSERT INTO {table}({}) VALUES ({slots})",
+            columns.join(",")
+        ))?;
+        // SQLite has its own copy of a bound value, so a file is not held twice while it is stored.
+        for (i, value) in values.into_iter().enumerate() {
+            st.raw_bind_parameter(i + 1, value)?;
+        }
+        st.raw_execute()
+    };
+    run().map_err(database)?;
     Ok(())
 }
 

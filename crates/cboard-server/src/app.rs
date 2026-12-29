@@ -428,6 +428,13 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
     }
     if start_background && tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
+        // What an import that was cut off has left.
+        let db = Arc::clone(&state.db);
+        tokio::task::spawn_blocking(move || {
+            if let Err(e) = cboard_storage::staged::clear_up(&db) {
+                cboard_core::log_error!("cboard: an unfinished import is still stored: {e}");
+            }
+        });
         // Phase B of the scene migration: legacy rows written since the last start (sync with
         // an older version and `cboard db import` still write them) are added to each project's scene.
         let st = Arc::clone(&state);

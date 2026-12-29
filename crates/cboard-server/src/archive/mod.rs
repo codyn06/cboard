@@ -7,6 +7,7 @@ mod import;
 pub use export::export_project;
 pub use import::{import_project, Imported};
 
+use cboard_core::error::DbCode;
 use cboard_storage::DbError;
 
 pub const FORMAT: &str = "cboard-project";
@@ -61,7 +62,14 @@ impl From<rusqlite::Error> for ArchiveError {
 
 impl From<DbError> for ArchiveError {
     fn from(e: DbError) -> Self {
-        internal(e)
+        match e {
+            // Rows of the file that refer to nothing.
+            DbError::Coded {
+                code: DbCode::BadInput,
+                message,
+            } => Self::Refused(format!("the file is damaged: {message}")),
+            e => internal(e),
+        }
     }
 }
 
