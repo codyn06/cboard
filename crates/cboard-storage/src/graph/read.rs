@@ -1102,7 +1102,6 @@ mod tests {
         while let Some(row) = rows.next().unwrap() {
             plan.push(row.get::<_, String>(3).unwrap());
         }
-        println!("{plan:#?}");
         plan
     }
 }
