@@ -437,6 +437,9 @@ async fn serve(
                 Err(broadcast::error::RecvError::Closed) => break,
             },
             r = changed.recv() => match r {
+                // The latest at send time, so a client that has it can skip the read.
+                Ok("changed") => c.text(json!({"type": "changed",
+                    "revision": st.scene.revision(project)})),
                 Ok(kind) => c.text(json!({"type": kind})),
                 Err(broadcast::error::RecvError::Lagged(_)) => {
                     c.text(json!({"type": "changed"}));

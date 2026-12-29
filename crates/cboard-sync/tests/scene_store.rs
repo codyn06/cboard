@@ -1501,3 +1501,38 @@ async fn a_load_from_a_read_connection_has_the_snapshot_and_the_oplog() {
         assert_eq!(scene_rows(&store).await, rows);
     }
 }
+
+/// #453: every stored write has a number, so that a client can tell its own write from others.
+#[tokio::test]
+async fn stored_writes_are_numbered_per_project_and_past_a_restart() {
+    let db = base_db();
+    let store = SceneStore::new(Arc::clone(&db));
+    let start = store.revision(P);
+    let page: Vec<SceneOp> =
+        serde_json::from_str(r#"[{"op":"create","kind":"SpatialCanvas"}]"#).unwrap();
+
+    let a = store.write_ops(P, &page, Origin::Local).await.unwrap();
+    assert_eq!(a.previous_revision, start);
+    assert!(a.revision > start);
+    assert_eq!(store.revision(&P.to_ascii_uppercase()), a.revision);
+    let b = store.write_ops(P, &page, Origin::Agent).await.unwrap();
+    assert_eq!(b.previous_revision, a.revision);
+    assert!(b.revision > a.revision && b.revision < 1 << 53);
+
+    // Nothing stored, nothing new: a no-op and a refused batch.
+    let none = store.write_ops(P, &[], Origin::Local).await.unwrap();
+    assert_eq!(
+        (none.previous_revision, none.revision),
+        (b.revision, b.revision)
+    );
+    let bad: Vec<SceneOp> = serde_json::from_str(r#"[{"op":"delete","node":"9@9"}]"#).unwrap();
+    store.write_ops(P, &bad, Origin::Local).await.unwrap_err();
+    assert_eq!(store.revision(P), b.revision);
+
+    // A forgotten project never gets an old number back, nor does a new process.
+    store.forget(P);
+    let again = store.revision(P);
+    assert!(again > b.revision);
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(SceneStore::new(db).revision(P) > again);
+}
