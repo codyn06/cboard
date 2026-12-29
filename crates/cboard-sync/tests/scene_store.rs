@@ -218,7 +218,7 @@ async fn a_failed_write_changes_nothing() {
 #[tokio::test]
 async fn compaction_keeps_state_and_is_atomic() {
     let db = base_db();
-    let store = SceneStore::new(db.clone()).with_compact_after(3);
+    let store = SceneStore::new(db.clone()).with_compact_after(2);
     for _ in 0..3 {
         store
             .write_ops(
@@ -236,15 +236,8 @@ async fn compaction_keeps_state_and_is_atomic() {
         .query_row("SELECT snapshot FROM project_crdt_state", [], |r| r.get(0))
         .unwrap();
     store.inject_fault(Some(Fault::MidCompaction));
-    // seq 3 reaches the threshold: snapshot rewritten, then the fault fires before truncation
-    assert!(store
-        .write_ops(
-            P,
-            &ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#),
-            Origin::Local
-        )
-        .await
-        .is_err());
+    // The fault fires after the snapshot is rewritten, before the log is cut.
+    assert!(store.merge_due(Duration::ZERO).is_err());
     store.inject_fault(None);
     let snap_after: Vec<u8> = db
         .writer()
@@ -261,6 +254,7 @@ async fn compaction_keeps_state_and_is_atomic() {
         )
         .await
         .unwrap();
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
     assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), 0);
     let reopened = scene_rows(&SceneStore::new(db.clone())).await;
     assert_eq!(reopened.len(), rows.len() + 1);
@@ -1308,6 +1302,7 @@ async fn a_deleted_import_does_not_come_back() {
             .write_ops(P, &title("x"), Origin::Local)
             .await
             .unwrap();
+        store.merge_due(Duration::ZERO).unwrap();
     }
 }
 
@@ -1478,7 +1473,7 @@ fn a_load_does_not_wait_for_the_writer() {
 #[tokio::test]
 async fn a_load_from_a_read_connection_has_the_snapshot_and_the_oplog() {
     // With the first limit the writes stay in the oplog, with the second they are compacted.
-    for (compact_after, oplog) in [(100, 3), (2, 1)] {
+    for (compact_after, oplog) in [(100, 3), (2, 0)] {
         let (_dir, db) = file_db();
         let store = SceneStore::new(db.clone()).with_compact_after(compact_after);
         for _ in 0..4 {
@@ -1491,6 +1486,7 @@ async fn a_load_from_a_read_connection_has_the_snapshot_and_the_oplog() {
                 .await
                 .unwrap();
         }
+        store.merge_due(Duration::ZERO).unwrap();
         assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), oplog);
         let vv = store.read(P, |d| d.oplog_vv()).await.unwrap();
         let rows = scene_rows(&store).await;
@@ -1535,4 +1531,116 @@ async fn stored_writes_are_numbered_per_project_and_past_a_restart() {
     assert!(again > b.revision);
     std::thread::sleep(Duration::from_millis(5));
     assert!(SceneStore::new(db).revision(P) > again);
+}
+
+/// #460: merging the update log is not part of an edit.
+const LOG: &str = "SELECT count(*) FROM project_crdt_oplog";
+
+async fn add(store: &SceneStore, times: usize) {
+    for _ in 0..times {
+        store
+            .write_ops(P, &title("t"), Origin::Local)
+            .await
+            .unwrap();
+    }
+}
+
+/// A database opened again has the document that `store` holds.
+async fn assert_reloads(db: &Arc<Db>, store: &SceneStore) {
+    let vv = store.read(P, |d| d.oplog_vv()).await.unwrap();
+    let fresh = SceneStore::new(db.clone());
+    assert_eq!(fresh.read(P, |d| d.oplog_vv()).await.unwrap(), vv);
+    assert_eq!(scene_rows(&fresh).await, scene_rows(store).await);
+}
+
+fn merged_store(compact_after: i64) -> (Arc<Db>, SceneStore) {
+    let db = base_db();
+    let store = SceneStore::new(db.clone()).with_compact_after(compact_after);
+    (db, store)
+}
+
+#[tokio::test]
+async fn an_edit_past_the_threshold_only_appends_and_the_merge_runs_after_a_quiet_time() {
+    let (db, store) = merged_store(3);
+    add(&store, 7).await;
+    assert_eq!(count(&db, LOG), 6);
+    assert_eq!(store.merge_due(Duration::from_secs(3600)).unwrap(), 0);
+    assert_eq!(count(&db, LOG), 6);
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(count(&db, LOG), 0);
+    assert_reloads(&db, &store).await;
+    // A second round of the same.
+    add(&store, 3).await;
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(count(&db, LOG), 0);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn edits_made_during_a_merge_are_kept() {
+    let (db, store) = merged_store(3);
+    add(&store, 5).await;
+    let merge = store.prepare_merge(P).unwrap().expect("a long log");
+    add(&store, 2).await;
+    assert!(store.commit_merge(merge).unwrap());
+    assert_eq!(count(&db, LOG), 2);
+    assert_reloads(&db, &store).await;
+    // Numbers go on from the rows that stayed.
+    add(&store, 1).await;
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_merge_cut_off_at_any_point_loses_nothing() {
+    let (db, store) = merged_store(3);
+    add(&store, 5).await;
+    // Before the write: the prepared snapshot is never stored.
+    drop(store.prepare_merge(P).unwrap().expect("a long log"));
+    assert_eq!(count(&db, LOG), 4);
+    assert_reloads(&db, &store).await;
+    // Inside the write.
+    let merge = store.prepare_merge(P).unwrap().expect("a long log");
+    store.inject_fault(Some(Fault::MidCompaction));
+    assert!(store.commit_merge(merge).is_err());
+    store.inject_fault(None);
+    assert_eq!(count(&db, LOG), 4);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_merge_that_another_one_overtook_changes_nothing() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    let old = store.prepare_merge(P).unwrap().expect("a long log");
+    // The log reaches its cap and is merged by the edit, then numbered from 1 again.
+    add(&store, 8).await;
+    assert!(count(&db, LOG) < 8);
+    let left = count(&db, LOG);
+    assert!(!store.commit_merge(old).unwrap());
+    assert_eq!(count(&db, LOG), left);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_log_at_its_cap_is_merged_by_the_edit() {
+    let (db, store) = merged_store(2);
+    add(&store, 8).await;
+    assert_eq!(count(&db, LOG), 7);
+    add(&store, 1).await;
+    assert_eq!(count(&db, LOG), 0);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_waiting_merge_outlives_the_scene_in_memory_but_not_the_project() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    drop(store.take_idle(Duration::ZERO, None));
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(store.loaded_projects(), 0);
+    assert_eq!(count(&db, LOG), 0);
+    add(&store, 2).await;
+    db.writer().execute("DELETE FROM projects", []).unwrap();
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 0);
+    assert_eq!(count(&db, LOG), 0);
 }

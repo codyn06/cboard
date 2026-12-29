@@ -6,6 +6,9 @@
 //! one SQLite transaction. Only then does the document go back. An error at any step drops it, and
 //! the next use loads it from SQLite again, so memory and SQLite never diverge.
 //!
+//! The update log is merged into the snapshot outside the edits (#460): [`SceneStore::merge_due`]
+//! does it for a project that has been quiet. Only a log at its cap is merged by an edit.
+//!
 //! The projection is worked out from what the document reports as changed (#424). It is built in
 //! full, and compared with every stored row, on the first write after a load.
 
@@ -28,6 +31,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Oplog entries folded into the snapshot once this many accumulate.
 pub const COMPACT_AFTER: i64 = 1000;
+
+/// A log this many times [`COMPACT_AFTER`] long is merged by the edit that reaches it, so that it
+/// cannot grow without end when no quiet time comes.
+const CAP_FACTOR: i64 = 4;
 
 /// Loro peer used only for the deterministic first legacy import of a never-shared project, so
 /// re-running it reproduces identical ops. Local edits always use the project's random peer.
@@ -124,6 +131,17 @@ struct Loaded {
 
 type Slot = Arc<tokio::sync::Mutex<Option<Loaded>>>;
 
+/// A merged snapshot that is not stored yet.
+#[doc(hidden)]
+pub struct Merge {
+    project: String,
+    /// The snapshot the merge started from.
+    old: Vec<u8>,
+    snapshot: Vec<u8>,
+    /// The last log row that `snapshot` holds.
+    covered: i64,
+}
+
 /// A scene on its way out of memory.
 pub struct IdleScene(#[allow(dead_code)] Loaded);
 
@@ -152,6 +170,8 @@ pub struct SceneStore {
     db: Arc<Db>,
     slots: Mutex<HashMap<String, Slot>>,
     compact_after: i64,
+    /// Projects whose log is to be merged, with the time of their last edit.
+    unmerged: Mutex<HashMap<String, Instant>>,
     fault: Mutex<Option<Fault>>,
     /// Projections built in full so far (lets tests see that a small write does not build one).
     full_projections: AtomicU64,
@@ -505,6 +525,7 @@ impl SceneStore {
             db,
             slots: Mutex::new(HashMap::new()),
             compact_after: COMPACT_AFTER,
+            unmerged: Mutex::new(HashMap::new()),
             fault: Mutex::new(None),
             full_projections: AtomicU64::new(0),
             rejected_remote: AtomicU64::new(0),
@@ -584,6 +605,7 @@ impl SceneStore {
     pub fn forget(&self, project: &str) {
         lock(&self.slots).remove(&project.to_ascii_lowercase());
         lock(&self.revisions).remove(&project.to_ascii_lowercase());
+        lock(&self.unmerged).remove(&project.to_ascii_lowercase());
     }
 
     /// Read access to the current document (under the project lock).
@@ -691,6 +713,89 @@ impl SceneStore {
             false
         });
         freed
+    }
+
+    /// Merges the long logs of the projects that had no edit for `quiet`. Returns how many. It
+    /// takes long, but holds up writes only while it stores a result. A project that fails is
+    /// tried again after its next edit.
+    pub fn merge_due(&self, quiet: Duration) -> Result<usize, SceneError> {
+        let mut due = Vec::new();
+        lock(&self.unmerged).retain(|project, edited| {
+            let wait = edited.elapsed() < quiet;
+            if !wait {
+                due.push(project.clone());
+            }
+            wait
+        });
+        let (mut merged, mut failed) = (0, Ok(()));
+        for project in due {
+            let done = self.prepare_merge(&project).and_then(|m| match m {
+                Some(m) => self.commit_merge(m),
+                None => Ok(false),
+            });
+            match done {
+                Ok(done) => merged += usize::from(done),
+                Err(e) => failed = Err(e),
+            }
+        }
+        failed.map(|()| merged)
+    }
+
+    #[doc(hidden)]
+    /// Builds the merged snapshot from what is stored, without the project's lock: edits go on.
+    /// None when the log is short.
+    #[doc(hidden)]
+    pub fn prepare_merge(&self, project: &str) -> Result<Option<Merge>, SceneError> {
+        let stored = self.stored_bytes(project)?;
+        let (Some((old, _)), Some(&(covered, _))) = (&stored.state, stored.oplog.last()) else {
+            return Ok(None);
+        };
+        if (stored.oplog.len() as i64) < self.compact_after {
+            return Ok(None);
+        }
+        let (old, covered) = (old.clone(), covered);
+        let snapshot = load(stored)?
+            .doc
+            .export(ExportMode::Snapshot)
+            .map_err(|e| storage(format!("{e:?}")))?;
+        Ok(Some(Merge {
+            project: project.to_owned(),
+            old,
+            snapshot,
+            covered,
+        }))
+    }
+
+    /// Stores a merged snapshot and drops the rows it holds; later rows stay. False when the
+    /// stored snapshot is no longer the one the merge started from.
+    #[doc(hidden)]
+    pub fn commit_merge(&self, merge: Merge) -> Result<bool, SceneError> {
+        let fault = *lock(&self.fault);
+        self.db
+            .write(|conn| -> Result<bool, TxError> {
+                // INV: every merge changes the snapshot, and without one the log only grows. So
+                // an unchanged snapshot means that rows up to `covered` are those it was built
+                // from. `updated_at` stays the time of the last edit the snapshot holds.
+                let same = conn.execute(
+                    "UPDATE project_crdt_state SET snapshot = ?2, updated_at = COALESCE(
+                       (SELECT max(created_at) FROM project_crdt_oplog
+                         WHERE project_id = ?1 AND seq <= ?4), updated_at)
+                      WHERE project_id = ?1 AND snapshot = ?3",
+                    params![merge.project, merge.snapshot, merge.old, merge.covered],
+                )?;
+                if same == 0 {
+                    return Ok(false);
+                }
+                if fault == Some(Fault::MidCompaction) {
+                    return Err(TxError(storage("injected fault mid compaction")));
+                }
+                conn.execute(
+                    "DELETE FROM project_crdt_oplog WHERE project_id = ?1 AND seq <= ?2",
+                    params![merge.project, merge.covered],
+                )?;
+                Ok(true)
+            })
+            .map_err(|e| e.0)
     }
 
     #[doc(hidden)]
@@ -817,7 +922,8 @@ impl SceneStore {
         let fault = *self.fault.lock().unwrap_or_else(|p| p.into_inner());
         let doc = &loaded.doc;
         let seq = loaded.last_seq + 1;
-        self.db
+        let mut long = false;
+        let next = self.db
             .write(|conn| -> Result<i64, TxError> {
             let mut next = seq;
             if !loaded.persisted {
@@ -841,7 +947,15 @@ impl SceneStore {
                 if fault == Some(Fault::AfterOplog) {
                     return Err(TxError(SceneError::Storage("injected fault after oplog".into())));
                 }
-                if seq >= self.compact_after {
+                let first: i64 = conn.query_row(
+                    "SELECT min(seq) FROM project_crdt_oplog WHERE project_id = ?1",
+                    [project],
+                    |r| r.get(0),
+                )?;
+                let rows = seq - first + 1;
+                long = rows >= self.compact_after;
+                if rows >= self.compact_after.saturating_mul(CAP_FACTOR) {
+                    long = false;
                     let snap = doc.export(ExportMode::Snapshot).map_err(|e| storage(format!("{e:?}")))?;
                     conn.execute(
                         "UPDATE project_crdt_state SET snapshot = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE project_id = ?1",
@@ -862,7 +976,11 @@ impl SceneStore {
             }
             Ok(next)
         })
-            .map_err(|e| e.0)
+            .map_err(|e| e.0)?;
+        if long {
+            lock(&self.unmerged).insert(project.to_ascii_lowercase(), Instant::now());
+        }
+        Ok(next)
     }
 }
 

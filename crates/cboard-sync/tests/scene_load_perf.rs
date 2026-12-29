@@ -89,3 +89,47 @@ async fn load_and_first_edit_of_a_large_scene() {
     println!("first edit after a load: {:?}", median(first));
     println!("later edit: {:?}", median(later));
 }
+
+/// #460: what the slowest of many small edits costs.
+#[tokio::test]
+#[ignore = "a measurement, not a check"]
+async fn many_small_edits_of_a_large_scene() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("cboard.db")).unwrap();
+    migrate_all(&db).unwrap();
+    db.writer()
+        .execute_batch(&format!(
+            "INSERT INTO users(id, display_name) VALUES ('u1', 'U');
+             INSERT INTO projects(id, title, visibility, owner_id) VALUES ('{P}', 'P', 'private', 'u1');"
+        ))
+        .unwrap();
+    let store = SceneStore::new(Arc::new(db));
+    let nodes = build(&store).await;
+    let stroke = store
+        .read(P, |d| {
+            let rows = cboard_sync::scene::project(d).0;
+            rows.into_iter().find(|r| r.kind == "InkStroke").unwrap()
+        })
+        .await
+        .unwrap()
+        .node_id;
+    let mut times = Vec::new();
+    for i in 0..1100 {
+        let edit = ops(serde_json::json!([
+            {"op": "set_meta", "node": stroke, "key": "x", "value": i}
+        ]));
+        let started = Instant::now();
+        store.write_ops(P, &edit, Origin::Local).await.unwrap();
+        times.push(started.elapsed());
+    }
+    let slowest = (0..times.len()).max_by_key(|&i| times[i]).unwrap();
+    let max = times[slowest];
+    times.sort();
+    println!("nodes: {nodes}, edits: {}", times.len());
+    println!("median: {:?}", times[times.len() / 2]);
+    println!("p99: {:?}", times[times.len() * 99 / 100]);
+    println!("max: {max:?} at edit {slowest}");
+    let started = Instant::now();
+    let merged = store.merge_due(Duration::ZERO).unwrap();
+    println!("merged later: {merged}, in {:?}", started.elapsed());
+}
