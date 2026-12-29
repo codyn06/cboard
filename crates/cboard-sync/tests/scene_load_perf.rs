@@ -106,10 +106,6 @@ async fn many_small_edits_of_a_large_scene() {
     let db = Arc::new(db);
     let store = SceneStore::new(db.clone());
     let nodes = build(&store).await;
-    let logged: i64 = db
-        .writer()
-        .query_row("SELECT count(*) FROM project_crdt_oplog", [], |r| r.get(0))
-        .unwrap();
     let stroke = store
         .read(P, |d| {
             let rows = cboard_sync::scene::project(d).0;
@@ -119,23 +115,30 @@ async fn many_small_edits_of_a_large_scene() {
         .unwrap()
         .node_id;
     let mut times = Vec::new();
+    let mut thousandth = None;
     for i in 0..1100 {
+        let last: i64 = db
+            .writer()
+            .query_row("SELECT max(seq) FROM project_crdt_oplog", [], |r| r.get(0))
+            .unwrap();
         let edit = ops(serde_json::json!([
             {"op": "set_meta", "node": stroke, "key": "x", "value": i}
         ]));
         let started = Instant::now();
         store.write_ops(P, &edit, Origin::Local).await.unwrap();
         times.push(started.elapsed());
+        if last == 999 {
+            thousandth = Some((i, started.elapsed()));
+        }
     }
     let slowest = (0..times.len()).max_by_key(|&i| times[i]).unwrap();
     let max = times[slowest];
-    let thousandth = times[999 - logged as usize];
     times.sort();
     println!("nodes: {nodes}, edits: {}", times.len());
     println!("median: {:?}", times[times.len() / 2]);
     println!("p99: {:?}", times[times.len() * 99 / 100]);
     println!("max: {max:?} at edit {slowest}");
-    println!("max: edit that makes log row 1000: {thousandth:?}");
+    println!("max: (edit, time) that makes log row 1000: {thousandth:?}");
     // merge:begin
     let started = Instant::now();
     let merge = store.prepare_merge(P).unwrap();
