@@ -1,28 +1,22 @@
 //! Exporting the open canvas page, or the selected frame.
 
-use super::{
-    default_shape_paint, default_text_ink, quantize_font_px, should_cull_tiny_shape,
-    should_use_ellipse_path, CanvasViewportView, FRAME_TITLE_MIN_WIDTH_PX,
-};
+use super::CanvasViewportView;
 use crate::{
     export_file::{no_files, save_export, Exported, Progress, FAILED},
     scene::{text_edit_ops, DesignScene, Layer, PaintColor, Shape},
-    theme::{palette, AppThemeMode, Palette},
+    theme::Palette,
 };
-use cboard_canvas::{Aabb, Point};
-use cboard_core::scene::SceneNodeKind;
-use cboard_export::{content_bounds, Color, Format, Item, Options, Rect, Sheet, Text};
+use cboard_export::{
+    canvas::{self, Nothing, Paint},
+    Color, Format, Options, Sheet,
+};
 use cboard_notes::export::file_name;
 use gpui_kit::{
-    component::theme::Theme, div, px, AnyElement, Context, Hsla, InteractiveElement as _,
+    component::theme::Theme, div, px, AnyElement, Context, InteractiveElement as _,
     IntoElement as _, MouseButton, ParentElement as _, Rgba, StatefulInteractiveElement as _,
     Styled as _, TestSupportExt as _,
 };
-use serde_json::Value;
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::sync::Arc;
 
 type Make = Box<dyn FnOnce() -> Result<Exported, String> + Send>;
 
@@ -217,9 +211,6 @@ impl CanvasViewportView {
     }
 }
 
-/// Room around the content of an exported page.
-const PAGE_MARGIN: f64 = 24.0;
-
 pub(crate) fn color(c: impl Into<Rgba>) -> Color {
     let c: Rgba = c.into();
     let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -227,203 +218,48 @@ pub(crate) fn color(c: impl Into<Rgba>) -> Color {
 }
 
 /// What the screen shows of `scene`, or of one `frame` of it, in the light theme: the layers
-/// only, without selection, handles, guides or grid.
+/// only, without selection, handles, guides or grid. The painter is the one the server draws
+/// agents' pictures with.
 pub(crate) fn canvas_sheet(scene: &DesignScene, frame: Option<&str>) -> Result<Sheet, String> {
     if scene.truncated {
         return Err("the page is too large to load in full".to_owned());
     }
-    // Where the children of each node start. A node is after its parent in `layers`.
-    let mut origins: HashMap<&str, Point> =
-        HashMap::from([(scene.root.as_str(), Point::new(0.0, 0.0))]);
-    let mut inside: HashSet<&str> = frame.into_iter().collect();
-    let mut frame_box = None;
-    let mut items = Vec::new();
-    for layer in scene.layers() {
-        let id = layer.node.id.as_str();
-        if layer.hidden {
-            if frame == Some(id) {
-                return Err("the frame is hidden".to_owned());
-            }
-            continue;
-        }
-        let Some(&origin) = origins.get(layer.parent()) else {
-            continue;
-        };
-        if inside.contains(layer.parent()) {
-            inside.insert(id);
-        }
-        // A group draws nothing: its x and y place its children.
-        if layer.kind == Some(SceneNodeKind::Group) {
-            let at = |k: &str| {
-                layer
-                    .node
-                    .meta
-                    .get(k)
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite())
-                    .unwrap_or(0.0)
-            };
-            origins.insert(id, Point::new(origin.x + at("x"), origin.y + at("y")));
-            continue;
-        }
-        let Some(local) = layer.local else {
-            continue;
-        };
-        let world = cboard_canvas::design::to_world(local, origin);
-        origins.insert(id, world.min);
-        let chosen = frame == Some(id);
-        if chosen {
-            frame_box = Some(world);
-        }
-        if frame.is_none() || inside.contains(id) {
-            let in_frame = layer.parent() != scene.root;
-            // The title sits above its frame, so it is not part of the frame's own picture.
-            paint_layer(layer, world, in_frame, !chosen, &mut items);
-        }
-    }
-    let view = match frame {
-        Some(_) => {
-            let b = frame_box.ok_or("the frame is no longer there")?;
-            Rect::new(b.min.x, b.min.y, b.width(), b.height())
-        }
-        None => {
-            let b = content_bounds(&items).ok_or("the page is empty")?;
-            Rect::new(
-                b.x - PAGE_MARGIN,
-                b.y - PAGE_MARGIN,
-                b.w + 2.0 * PAGE_MARGIN,
-                b.h + 2.0 * PAGE_MARGIN,
-            )
-        }
+    let paint = |p: PaintColor| match p {
+        PaintColor::Default => Paint::Default,
+        PaintColor::None => Paint::None,
+        PaintColor::Fixed(c) => Paint::Fixed(color(c)),
     };
-    Ok(Sheet {
-        view,
-        background: frame
-            .is_none()
-            .then(|| color(palette(AppThemeMode::Light).bg_app)),
-        items,
+    let layers = scene.layers().iter().map(|layer| {
+        let style = &layer.style;
+        canvas::Layer {
+            id: &layer.node.id,
+            parent: layer.parent(),
+            kind: layer.kind,
+            shape: layer.shape,
+            hidden: layer.hidden,
+            local: layer.local,
+            style: canvas::Style {
+                opacity: style.opacity,
+                radius: style.radius,
+                fill: paint(style.fill),
+                stroke: paint(style.stroke),
+                stroke_width: style.stroke_width,
+                font_size: style.font_size,
+                frame_title: style.frame_title.clone(),
+            },
+            meta: &layer.node.meta,
+            text: &layer.node.text,
+            copy: layer.copy.as_ref().map(|c| c.state),
+        }
+    });
+    canvas::sheet(&scene.root, layers, frame).map_err(|why| {
+        match why {
+            Nothing::Hidden => "the frame is hidden",
+            Nothing::Gone => "the frame is no longer there",
+            Nothing::Empty => "the page is empty",
+        }
+        .to_owned()
     })
-}
-
-/// One layer as `paint_layer` draws it at zoom 1.
-fn paint_layer(layer: &Layer, world: Aabb, in_frame: bool, titled: bool, out: &mut Vec<Item>) {
-    let style = &layer.style;
-    let opacity = style.opacity;
-    let (raw_w, raw_h) = (world.width(), world.height());
-    if opacity <= 0.0 || should_cull_tiny_shape(raw_w as f32, raw_h as f32) {
-        return;
-    }
-    let light = palette(AppThemeMode::Light);
-    let (x, y) = (world.min.x, world.min.y);
-    let (w, h) = (raw_w.max(1.0), raw_h.max(1.0));
-    let rect = Rect::new(x, y, w, h);
-    let radius = f64::from(style.radius);
-    let (default_fill, default_stroke) = default_shape_paint(layer.shape, false);
-    let resolve = |paint: PaintColor, default: Option<Hsla>| {
-        match paint {
-            PaintColor::None => None,
-            PaintColor::Fixed(c) => Some(color(c)),
-            PaintColor::Default => default.map(color),
-        }
-        .map(|c| c.faded(opacity))
-        .filter(|c| c.0[3] > 0)
-    };
-    let fill = resolve(style.fill, Some(default_fill));
-    let stroke = (style.stroke_width > 0.0)
-        .then(|| resolve(style.stroke, default_stroke))
-        .flatten()
-        .map(|c| (f64::from(style.stroke_width.max(1.0)), c));
-
-    let mut shape = |fill: Option<Color>, radius: f64| {
-        if fill.is_some() || stroke.is_some() {
-            out.push(Item::Rect {
-                rect,
-                radius,
-                fill,
-                border: stroke,
-            });
-        }
-    };
-    match layer.shape {
-        Shape::Ellipse if should_use_ellipse_path(w as f32, h as f32) => {
-            out.push(Item::Ellipse { rect, fill, stroke });
-        }
-        Shape::Ellipse => shape(fill, w.min(h) * 0.5),
-        Shape::Text => shape(None, 0.0),
-        Shape::Frame | Shape::Rect | Shape::Other => shape(fill, radius),
-    }
-
-    if let Some(words) = super::components::broken(layer) {
-        out.push(Item::Rect {
-            rect,
-            radius: 4.0,
-            fill: Some(color(light.surface_2)),
-            border: Some((1.0, color(light.border_strong))),
-        });
-        out.push(Item::Text(Text {
-            x: x + 8.0,
-            y: y + 8.0,
-            text: words.to_owned(),
-            size: 12.0,
-            line_height: 15.0,
-            color: color(light.text_2),
-            bold: false,
-            wrap: None,
-            clip: Some(rect),
-        }));
-    }
-
-    if layer.kind == Some(SceneNodeKind::ImageNode) {
-        if let Some(asset) = layer.node.meta.get("asset").and_then(Value::as_str) {
-            out.push(Item::Image {
-                rect,
-                radius,
-                opacity,
-                asset: asset.to_owned(),
-            });
-        }
-    }
-
-    if titled
-        && layer.shape == Shape::Frame
-        && !style.frame_title.is_empty()
-        && w >= f64::from(FRAME_TITLE_MIN_WIDTH_PX)
-    {
-        let (size, line) = (12.0, 15.0);
-        let top = y - line - 2.0;
-        out.push(Item::Text(Text {
-            x,
-            y: top,
-            text: style.frame_title.clone(),
-            size,
-            line_height: line,
-            color: color(light.text_2),
-            bold: false,
-            wrap: None,
-            clip: Some(Rect::new(x, top - 2.0, w.max(24.0), line + 4.0)),
-        }));
-    }
-
-    if layer.shape == Shape::Text && !layer.node.text.is_empty() {
-        let ink = match style.fill {
-            PaintColor::Fixed(c) => color(c),
-            PaintColor::None | PaintColor::Default => {
-                color(default_text_ink(false, in_frame, light))
-            }
-        };
-        let size = f64::from(quantize_font_px(style.font_size));
-        out.push(Item::Text(Text {
-            x,
-            y,
-            text: layer.node.text.clone(),
-            size,
-            line_height: size * 1.25,
-            color: ink.faded(opacity),
-            bold: false,
-            wrap: None,
-            clip: Some(rect),
-        }));
-    }
 }
 
 #[cfg(test)]
@@ -680,5 +516,153 @@ mod tests {
             canvas_sheet(&cut, None).unwrap_err(),
             "the page is too large to load in full"
         );
+    }
+
+    /// The server draws agents' pictures from stored nodes. They must come out as the export.
+    #[test]
+    fn the_servers_layers_paint_as_the_exported_page_does() {
+        let text = |mut n: SceneNode| {
+            n.text = "Hello <&>\nsecond".into();
+            n
+        };
+        let mut nodes = vec![
+            node(
+                "f",
+                "Frame",
+                "root",
+                0,
+                with(at(10.5, 20.25, 700.0, 500.0), json!({"title": "A\nB"})),
+            ),
+            node("g", "Group", "f", 0, json!({"x": 5, "y": 6})),
+            text(node(
+                "t",
+                "TextNode",
+                "g",
+                0,
+                with(
+                    at(1.0, 2.0, 200.0, 50.0),
+                    json!({"font_size": 13.3, "opacity": 0.4}),
+                ),
+            )),
+            node(
+                "i",
+                "ImageNode",
+                "f",
+                1,
+                with(
+                    at(30.0, 40.0, 40.0, 30.0),
+                    json!({"asset": "abc", "radius": 4}),
+                ),
+            ),
+            node(
+                "e",
+                "VectorPath",
+                "f",
+                2,
+                with(
+                    at(3.0, 3.0, 3.0, 90.0),
+                    json!({"shape": "ellipse", "stroke": "red"}),
+                ),
+            ),
+            node(
+                "h",
+                "VectorPath",
+                "f",
+                3,
+                with(at(3.0, 3.0, 9.0, 9.0), json!({"hidden": true})),
+            ),
+            node(
+                "m",
+                "ComponentMaster",
+                "root",
+                1,
+                with(
+                    at(0.0, 500.0, 100.0, 60.0),
+                    json!({"title": "Main", "fill": "#eeeeee",
+                           "fill_style": {"name": "brand", "value": "#eeeeee"}}),
+                ),
+            ),
+            node(
+                "mr",
+                "VectorPath",
+                "m",
+                0,
+                with(at(2.0, 2.0, 40.0, 20.0), json!({"fill": "#00ff00"})),
+            ),
+            node(
+                "c",
+                "ComponentInstance",
+                "f",
+                4,
+                json!({"component": "m", "x": 300, "y": 300, "w": 200, "h": 120,
+                       "override:mr:fill": "#0000ff"}),
+            ),
+            node(
+                "gone",
+                "ComponentInstance",
+                "f",
+                5,
+                json!({"component": "nothing", "x": 500, "y": 10}),
+            ),
+        ];
+        let paints = [
+            "none",
+            "transparent",
+            "white",
+            "slate",
+            "grey",
+            "#abc",
+            "#abcd",
+            "#12345678",
+            "ff0000",
+            "#zz",
+            "rgb(1,2,3)",
+            "rgba(1,2,3,0.3)",
+            " RGB( 300 , -4, 7.6 ) ",
+            "",
+        ];
+        for (i, paint) in paints.iter().enumerate() {
+            nodes.push(node(
+                &format!("p{i}"),
+                "VectorPath",
+                "f",
+                10 + i as i64,
+                with(
+                    at(i as f64 * 20.0, 200.0, 18.0, 18.0),
+                    json!({"fill": paint, "stroke": paint, "stroke_width": 0.5, "radius": 9999}),
+                ),
+            ));
+        }
+        let styles: cboard_core::style::Styles =
+            serde_json::from_value(json!({"brand": "#ff00ff"})).unwrap();
+        let app = DesignScene::new(
+            &crate::scene::SceneResponse {
+                nodes: nodes.clone(),
+                styles: styles.clone(),
+                ..Default::default()
+            },
+            "root",
+        );
+        let stored = nodes
+            .into_iter()
+            .map(|n| canvas::Node {
+                id: n.id,
+                kind: n.kind,
+                parent: n.parent,
+                position: n.position,
+                title: n.title,
+                text: n.text,
+                meta: n.meta,
+            })
+            .collect();
+        let server = canvas::scene_layers("root", stored, &styles);
+        for frame in [None, Some("f"), Some("c")] {
+            let drawn = canvas::sheet("root", server.iter().map(canvas::Built::layer), frame);
+            assert_eq!(
+                drawn.unwrap(),
+                canvas_sheet(&app, frame).unwrap(),
+                "{frame:?}"
+            );
+        }
     }
 }

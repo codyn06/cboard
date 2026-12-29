@@ -4,7 +4,7 @@
 use super::{CanvasViewportEvent, CanvasViewportView, LeftRailEvent, LeftRailView};
 use crate::{scene::Layer, theme::Palette};
 use cboard_canvas::Point;
-use cboard_core::{component::CopyState, scene::SceneNodeKind, ui_kit};
+use cboard_core::{scene::SceneNodeKind, ui_kit};
 use gpui_kit::{
     assets::IconName as ExtraIcon,
     component::{
@@ -95,12 +95,7 @@ pub(super) fn mark(layer: &Layer, color: Hsla) -> Option<AnyElement> {
 
 /// The words on the box that stands in for a copy that cannot be shown.
 pub(super) fn broken(layer: &Layer) -> Option<&'static str> {
-    Some(match layer.copy.as_ref()?.state {
-        CopyState::Ready => return None,
-        CopyState::Missing => "Missing component",
-        CopyState::Loop => "Component holds itself",
-        CopyState::TooLarge => "Too many copies to show",
-    })
+    cboard_export::canvas::broken_words(layer.copy.as_ref()?.state)
 }
 
 impl LeftRailView {

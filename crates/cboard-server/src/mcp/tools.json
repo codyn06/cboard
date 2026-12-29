@@ -1387,7 +1387,7 @@
   },
   {
     "name": "inspect_ui_frame",
-    "description": "Inspect a design frame (or any scene node) and its descendants for UI code generation: kind, stored geometry (x, y, width, height), text, and meta with {\"$token\": \"name\"} values resolved for mode (default: default). At most 2000 nodes (truncated when cut). Layout is the stored geometry. A copy lists its component and overrides, followed by the layers it shows (read-only ids <copy>/<node>). Requires board read access.",
+    "description": "Inspect a design frame (or any scene node) and its descendants for UI code generation: kind, stored geometry (x, y, width, height), text, and meta with {\"$token\": \"name\"} values resolved for mode (default: default). At most 2000 nodes (truncated when cut). Layout is the stored geometry. A copy lists its component and overrides, followed by the layers it shows (read-only ids <copy>/<node>). With picture: true the reply also holds a PNG of the node as the app draws it (longest side at most 1568 px), or picture.reason says why not. Requires board read access.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1401,6 +1401,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 64
+        },
+        "picture": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": ["node_id"],

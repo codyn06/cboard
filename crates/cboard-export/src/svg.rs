@@ -276,6 +276,11 @@ pub fn parser() -> impl Fn(&str) -> Result<usvg::Tree, String> {
     let options = usvg::Options {
         fontdb: fonts::database(),
         font_resolver: fonts::resolver(),
+        // Only the data written here is a picture: nothing is read from a path.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..usvg::ImageHrefResolver::default()
+        },
         ..usvg::Options::default()
     };
     move |svg| {

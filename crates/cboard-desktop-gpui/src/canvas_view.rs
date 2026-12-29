@@ -34,6 +34,10 @@ use cboard_canvas::snap::{
 };
 use cboard_canvas::{Aabb, Camera, Point};
 use cboard_core::scene::SceneOp;
+pub(crate) use cboard_export::canvas::{
+    quantize_font_px, should_cull_tiny_shape, should_use_ellipse_path, FRAME_TITLE_MIN_WIDTH_PX,
+    TEXT_LOD_MIN_PX,
+};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     anchored,
@@ -62,10 +66,7 @@ use std::{
     sync::Arc,
 };
 
-const TEXT_LOD_MIN_PX: f32 = 5.5;
 const TEXT_BAR_MIN_DIM_PX: f32 = 2.0;
-const FRAME_TITLE_MIN_WIDTH_PX: f32 = 28.0;
-const ELLIPSE_PATH_MIN_PX: f32 = 24.0;
 const TEXT_CACHE_MAX_ENTRIES: usize = 4096;
 const MAX_DOT_GRID_COUNT: i64 = 1_200;
 const EYEDROPPER_CHIP_W: f32 = 96.0;
@@ -96,15 +97,6 @@ pub fn pinch_zoom_factor(delta: f32) -> Option<f64> {
     Some((1.0 + d).clamp(0.5, 2.0))
 }
 
-pub(crate) fn quantize_font_px(raw_px: f32) -> f32 {
-    let clamped = raw_px.clamp(TEXT_LOD_MIN_PX, 96.0);
-    if clamped < 16.0 {
-        (clamped * 2.0).round() * 0.5
-    } else {
-        clamped.round()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextLod {
     Skip,
@@ -125,14 +117,6 @@ pub(crate) fn classify_text_lod(raw_font_px: f32, box_w: f32, box_h: f32) -> Tex
             quantized_half_px: (q * 2.0).round() as u16,
         }
     }
-}
-
-pub(crate) fn should_cull_tiny_shape(raw_w: f32, raw_h: f32) -> bool {
-    raw_w < 1.0 && raw_h < 1.0
-}
-
-pub(crate) fn should_use_ellipse_path(sw: f32, sh: f32) -> bool {
-    sw >= ELLIPSE_PATH_MIN_PX && sh >= ELLIPSE_PATH_MIN_PX
 }
 
 pub(crate) fn dot_grid_world_step(zoom: f64) -> Option<f64> {

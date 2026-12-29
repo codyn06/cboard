@@ -5,6 +5,7 @@
 //! node is not checked: people and agents share scene content (docs/product-definition.md, section 3).
 
 mod components;
+pub mod picture;
 
 use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};

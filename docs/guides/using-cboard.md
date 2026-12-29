@@ -224,6 +224,12 @@ component takes it off the page and its copies keep working; undo brings it back
 **Go to main** on one of its copies. A copy whose component is gone shows as **Missing component**.
 Older versions of cboard do not draw copies.
 
+**A picture for agents.** An agent that reads a frame with `inspect_ui_frame` can ask for a picture of
+it as well (`picture: true`). It shows what the app draws and exports: pictures, copies of components,
+shared styles, design tokens in the mode asked for, and no hidden layers. The longest side is at most
+1568 pixels. When there is no picture, because the node is hidden, empty or too large, the reply says
+why.
+
 ## Narrow windows
 
 The window can be made as small as 640 by 480. Below 960 wide, the side panels (layers and

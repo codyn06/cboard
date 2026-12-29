@@ -1,6 +1,7 @@
 //! A page of shapes, text and ink, written as SVG, PNG or PDF. The caller decides what is on the
 //! page and how it looks; PNG and PDF are both made from the SVG, so the three agree.
 
+pub mod canvas;
 mod fonts;
 mod pdf;
 mod svg;
@@ -236,6 +237,41 @@ pub fn to_png(sheet: &Sheet, options: &Options) -> Result<Output, String> {
         bytes: pixmap.encode_png().map_err(|e| e.to_string())?,
         missing: missing(&tree),
     })
+}
+
+/// The sheet as a PNG at `scale` pixels per page px, scaled down further until it is at most
+/// `max_bytes`. Returns the file and its size in pixels.
+pub fn to_png_within(
+    sheet: &Sheet,
+    options: &Options,
+    mut scale: f64,
+    max_bytes: usize,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let parse = svg::parser();
+    let tree = parse(&svg::write(sheet, options, &parse)?)?;
+    let (w, h) = (sheet.view.w, sheet.view.h);
+    for _ in 0..8 {
+        // Rounding up must not add a pixel to a side that fits exactly.
+        let side = |v: f64| ((v * scale - 1e-6).ceil() as u32).max(1);
+        let (pw, ph) = (side(w), side(h));
+        if f64::from(pw) * f64::from(ph) > MAX_PNG_PIXELS {
+            break;
+        }
+        let mut pixmap =
+            resvg::tiny_skia::Pixmap::new(pw, ph).ok_or("not enough memory for the PNG")?;
+        let by = scale as f32;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(by, by),
+            &mut pixmap.as_mut(),
+        );
+        let bytes = pixmap.encode_png().map_err(|e| e.to_string())?;
+        if bytes.len() <= max_bytes {
+            return Ok((bytes, pw, ph));
+        }
+        scale *= (max_bytes as f64 / bytes.len() as f64).sqrt() * 0.9;
+    }
+    Err("the page is too detailed for a picture".to_owned())
 }
 
 /// A PDF with one page per sheet, in order.

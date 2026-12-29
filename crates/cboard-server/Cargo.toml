@@ -11,8 +11,10 @@ pdf = ["dep:hayro"]
 
 [dependencies]
 cboard-core.workspace = true
+cboard-export.workspace = true
 cboard-storage = { path = "../cboard-storage" }
 cboard-sync = { path = "../cboard-sync" }
+loro.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
@@ -36,4 +38,3 @@ tempfile.workspace = true
 tokio-tungstenite.workspace = true
 sha2.workspace = true
 futures-util.workspace = true
-loro.workspace = true
