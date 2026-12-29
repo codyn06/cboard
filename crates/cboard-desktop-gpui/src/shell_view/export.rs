@@ -39,7 +39,10 @@ impl CboardApp {
                 (self.notebooks.clone(), NotesExport::Notebook(format))
             }
             Some(CommandKind::ExportCanvas(format)) => {
-                if self.surface == Surface::Canvas && !self.viewport.read(cx).is_loading() {
+                if self.surface == Surface::Canvas
+                    && !self.viewport.read(cx).is_loading()
+                    && !self.awaits_scene()
+                {
                     self.pending_export = None;
                     self.export_canvas(format, cx);
                 }

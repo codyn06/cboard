@@ -67,8 +67,21 @@ impl CboardApp {
         }
     }
 
-    fn open_canvas_place(&mut self, page: String, layer: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn open_canvas_place(
+        &mut self,
+        page: String,
+        layer: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
         let here = self.active_page_id.as_deref() == Some(page.as_str());
+        let listed = self.pages.iter().any(|p| p.id == page);
+        let known = layer
+            .as_ref()
+            .is_none_or(|l| self.scene.as_ref().is_some_and(|s| s.get(l).is_some()));
+        if self.awaits_scene() && ((here && !known) || (!here && !listed)) {
+            self.pending_place = Some((page, layer));
+            return;
+        }
         match (&self.scene, layer) {
             (Some(scene), Some(layer)) if here => {
                 if scene.get(&layer).is_some() {
@@ -78,7 +91,7 @@ impl CboardApp {
                     self.toast(ToastKind::Info, LAYER_GONE, cx);
                 }
             }
-            (_, layer) if here || self.pages.iter().any(|p| p.id == page) => {
+            (_, layer) if here || listed => {
                 self.pending_main = layer;
                 self.switch_page_from_rail(page, cx);
             }

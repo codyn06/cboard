@@ -586,6 +586,8 @@ pub struct CboardApp {
     pending_ws_refetch: bool,
     /// A main component to select once the page it is on has loaded.
     pending_main: Option<String>,
+    /// A page and layer asked for that the scene, not read yet, may bring.
+    pending_place: Option<(String, Option<String>)>,
     /// The note to open once its view exists (the next render).
     pending_note: Option<Destination>,
     next_client_seq: u64,
@@ -593,6 +595,11 @@ pub struct CboardApp {
     conn: ConnState,
     ws_generation: u64,
     scene_generation: u64,
+    /// Generation of the scene read in flight. A change that arrives during it waits for it.
+    scene_read: Option<u64>,
+    /// Scene reads started.
+    #[cfg(test)]
+    scene_reads: usize,
 
     sidebar: SidebarState,
     sidebar_drag: Option<SidebarDrag>,
@@ -1026,6 +1033,7 @@ impl CboardApp {
             next_write_id: 0,
             pending_ws_refetch: false,
             pending_main: None,
+            pending_place: None,
             pending_note: None,
             next_client_seq: 0,
             canvas_clipboard: None,
@@ -1036,6 +1044,9 @@ impl CboardApp {
             },
             ws_generation: 0,
             scene_generation: 0,
+            scene_read: None,
+            #[cfg(test)]
+            scene_reads: 0,
             sidebar,
             sidebar_drag: None,
             presenting: None,
@@ -1118,6 +1129,7 @@ impl CboardApp {
                     let target_surface = initial_surface;
                     app.open_project(pid, Some(window), cx);
                     app.surface = target_surface;
+                    app.maybe_flush_ws_refetch(cx);
                 }
             }
         }
@@ -1704,9 +1716,13 @@ impl CboardApp {
                 requested_root,
                 result,
             } => {
+                if self.scene_read == Some(gen) {
+                    self.scene_read = None;
+                }
                 if gen != self.scene_generation
                     || self.active_project_id.as_deref() != Some(project_id.as_str())
                 {
+                    self.maybe_flush_ws_refetch(cx);
                     return;
                 }
                 let had_scene = self.scene.is_some();
@@ -1732,10 +1748,17 @@ impl CboardApp {
                     }
                     Err(err) => {
                         self.pending_main = None;
+                        self.pending_place = None;
                         self.viewport.update(cx, |vp, cx| {
                             vp.set_loading(false, cx);
                             vp.set_error(Some(err), cx);
                         });
+                    }
+                }
+                self.maybe_flush_ws_refetch(cx);
+                if !self.awaits_scene() {
+                    if let Some((page, layer)) = self.pending_place.take() {
+                        self.open_canvas_place(page, layer, cx);
                     }
                 }
             }
@@ -1775,12 +1798,8 @@ impl CboardApp {
                         if let Some(notebooks) = &self.notebooks {
                             notebooks.update(cx, |n, cx| n.refresh(cx));
                         }
-                        if self.is_write_pending() || self.viewport.read(cx).is_dragging() {
-                            self.pending_ws_refetch = true;
-                        } else if let Some(pid) = self.active_project_id.clone() {
-                            let root = self.active_page_id.clone();
-                            self.fetch_scene_for(&pid, root, false, cx);
-                        }
+                        self.pending_ws_refetch = true;
+                        self.maybe_flush_ws_refetch(cx);
                     }
                 }
             }
@@ -2239,6 +2258,11 @@ impl CboardApp {
                 self.in_flight_write_target = None;
                 let same_context = self.active_project_id.as_deref() == Some(project_id.as_str())
                     && self.active_page_id.as_deref() == Some(page_id.as_str());
+                // A read started before this write was answered may not have it: read again.
+                if same_context && self.scene.is_some() && self.scene_read.take().is_some() {
+                    self.scene_generation = self.scene_generation.wrapping_add(1);
+                    self.pending_ws_refetch = true;
+                }
                 match result {
                     Ok(reply) => {
                         let created = created_nodes_from_reply(&reply);
@@ -2292,6 +2316,7 @@ impl CboardApp {
         self.pending_create = None;
         self.pending_export = None;
         self.pending_main = None;
+        self.pending_place = None;
         self.pending_note = None;
         self.graph = None;
         self.saved_graph_state = None;
@@ -2313,6 +2338,7 @@ impl CboardApp {
             self.in_flight_write_target = None;
         }
         self.pending_ws_refetch = false;
+        self.scene_read = None;
         self.color_picker_target = None;
         self.active_page_id = None;
         self.pages.clear();
@@ -3012,6 +3038,11 @@ impl CboardApp {
         }
         self.scene_generation = self.scene_generation.wrapping_add(1);
         let gen = self.scene_generation;
+        self.scene_read = Some(gen);
+        #[cfg(test)]
+        {
+            self.scene_reads += 1;
+        }
         let pid = project_id.to_owned();
         let wanted = self.active_page_id.clone();
         let tx = self.event_tx.clone();
@@ -3039,8 +3070,19 @@ impl CboardApp {
         });
     }
 
+    /// Whether a newer scene than the one held is coming.
+    fn awaits_scene(&self) -> bool {
+        self.scene_read.is_some() || self.pending_ws_refetch
+    }
+
+    /// Reads the scene a change asked for, once the canvas is shown and nothing holds it up.
+    ///
+    /// INV: a visible canvas ends up showing the newest stored scene. Whatever postpones the read
+    /// (hidden canvas, write, drag, read in flight) calls this again when it ends.
     fn maybe_flush_ws_refetch(&mut self, cx: &mut Context<Self>) {
         if self.pending_ws_refetch
+            && self.surface == Surface::Canvas
+            && self.scene_read.is_none()
             && !self.is_write_pending()
             && !self.viewport.read(cx).is_dragging()
         {
@@ -3101,6 +3143,7 @@ impl CboardApp {
         }
         self.close_color_picker(None, cx);
         self.pending_ws_refetch = false;
+        self.scene_read = None;
         self.active_page_id = next_page.clone();
         self.scene = None;
         self.confirmed_scene = None;
@@ -3191,6 +3234,7 @@ impl CboardApp {
             self.workspace_editing = false;
             self.workspace_error = None;
         }
+        self.maybe_flush_ws_refetch(cx);
         cx.notify();
     }
 
@@ -6387,6 +6431,18 @@ impl CboardApp {
             self.zoom_to_layer_from_rail(element_id, cx);
             return;
         }
+        let here = board_id.is_empty() || self.active_page_id.as_deref() == Some(board_id);
+        if self.awaits_scene() {
+            if here {
+                self.pending_main = Some(element_id.to_owned());
+                return;
+            }
+            if !self.pages.iter().any(|p| p.id == board_id) {
+                let layer = Some(element_id.to_owned());
+                self.pending_place = Some((board_id.to_owned(), layer));
+                return;
+            }
+        }
         if !board_id.is_empty()
             && self.active_page_id.as_deref() != Some(board_id)
             && self.pages.iter().any(|p| p.id == board_id)
@@ -8312,5 +8368,264 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!((t.api.failed_writes(), t.api.writes_in_flight()), (1, 0));
+    }
+
+    /// A live server with one page, and an app reading it with no socket of its own.
+    struct CanvasHarness {
+        app: Entity<CboardApp>,
+        api: Arc<ApiClient>,
+        /// The other writer. Its connections live on `rt`, so the app cannot share them.
+        writer: ApiClient,
+        rt: tokio::runtime::Runtime,
+        project: String,
+        page: String,
+        _server: crate::runtime::EmbeddedServer,
+        _data: tempfile::TempDir,
+    }
+
+    impl CanvasHarness {
+        fn new(cx: &mut TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            let data = tempfile::tempdir().unwrap();
+            let server = crate::runtime::EmbeddedServer::start(data.path(), Some(0)).unwrap();
+            let api = Arc::new(ApiClient::new(server.base_url.clone()).unwrap());
+            let writer = ApiClient::new(server.base_url.clone()).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (project, page) = rt.block_on(async {
+                let project = writer.create_project("Canvas", "private").await.unwrap().id;
+                let ops = crate::scene::create_page_ops("One");
+                let reply = writer.write_scene_ops(&project, ops).await.unwrap();
+                let page = crate::scene::created_page_id(&reply).unwrap();
+                (project, page)
+            });
+            let (_, app) = test_app(cx);
+            app.update(cx, |a, cx| {
+                a.api = Some(Arc::clone(&api));
+                a.active_project_id = Some(project.clone());
+                a.fetch_scene_for(&project, None, true, cx);
+            });
+            let this = Self {
+                app,
+                api,
+                writer,
+                rt,
+                project,
+                page,
+                _server: server,
+                _data: data,
+            };
+            settle(cx, &this.app);
+            this.app.update(cx, |a, _| {
+                assert_eq!(a.active_page_id.as_ref(), Some(&this.page));
+                a.scene_reads = 0;
+            });
+            this
+        }
+
+        /// Another writer adds a frame to `page`.
+        fn add_frame(&self, page: &str) -> String {
+            let ops = serde_json::json!([{"op": "create", "kind": "Frame", "client_id": "f",
+                "parent": page, "meta": {"x": 0, "y": 0, "w": 50, "h": 50}}]);
+            let write = self.writer.write_scene_ops(&self.project, ops);
+            let reply = self.rt.block_on(write).unwrap();
+            reply.created[0].node_id.clone()
+        }
+
+        fn show(&self, cx: &mut TestAppContext, surface: Surface) {
+            self.app
+                .update(cx, |a, cx| a.switch_surface(surface, None, cx));
+        }
+
+        fn changed(&self, cx: &mut TestAppContext) {
+            self.app.update(cx, |a, cx| {
+                a.handle_event(AppEvent::Ws(a.ws_generation, WsEvent::SceneChanged), cx)
+            });
+        }
+
+        fn reads(&self, cx: &mut TestAppContext) -> usize {
+            self.app.update(cx, |a, _| a.scene_reads)
+        }
+
+        fn assert_shows(&self, cx: &mut TestAppContext, id: &str) {
+            self.app.update(cx, |a, _| {
+                assert!(a.scene.as_ref().is_some_and(|s| s.get(id).is_some()));
+            });
+        }
+    }
+
+    /// Runs until no read or write is under way and no shown canvas waits for one.
+    fn settle(cx: &mut TestAppContext, app: &Entity<CboardApp>) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let idle = app.update(cx, |a, _| {
+                a.scene_read.is_none()
+                    && !(a.pending_ws_refetch && a.surface == Surface::Canvas)
+                    && !a.is_write_pending()
+            });
+            if idle {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "never idle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_hidden_canvas_is_read_only_when_it_is_shown(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.show(cx, Surface::Settings);
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = h.add_frame(&h.page);
+            h.changed(cx);
+            cx.run_until_parked();
+        }
+        assert_eq!(h.reads(cx), 0);
+        h.show(cx, Surface::Canvas);
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 1);
+        h.assert_shows(cx, &last);
+    }
+
+    #[gpui_kit::test]
+    fn changes_during_a_read_join_into_one_more_read(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = h.add_frame(&h.page);
+            h.changed(cx);
+        }
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        h.assert_shows(cx, &last);
+    }
+
+    #[gpui_kit::test]
+    fn a_change_during_a_write_is_read_after_it(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let mine = serde_json::json!([{"op": "create", "kind": "Frame", "client_id": "m",
+            "parent": h.page, "meta": {"x": 9, "y": 9, "w": 5, "h": 5}}]);
+        h.changed(cx);
+        h.app.update(cx, |a, cx| {
+            let mine = serde_json::from_value(mine).unwrap();
+            a.submit_scene_ops(mine, false, false, false, cx);
+        });
+        let theirs = h.add_frame(&h.page);
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &theirs);
+        h.app.update(cx, |a, _| {
+            assert!(!a.is_write_pending() && !a.pending_ws_refetch);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_page_switch_during_a_read_loads_the_new_page(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let write = h
+            .writer
+            .write_scene_ops(&h.project, crate::scene::create_page_ops("Two"));
+        let two = crate::scene::created_page_id(&h.rt.block_on(write).unwrap()).unwrap();
+        let there = h.add_frame(&two);
+        h.changed(cx);
+        h.app
+            .update(cx, |a, cx| a.switch_page_from_rail(two.clone(), cx));
+        assert_eq!(h.reads(cx), 2, "the new page is asked for at once");
+        settle(cx, &h.app);
+        h.assert_shows(cx, &there);
+        let later = h.add_frame(&two);
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &later);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_read_does_not_block_later_ones(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let dead = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        h.app.update(cx, |a, _| a.api = Some(dead));
+        h.changed(cx);
+        h.app.update(cx, |a, _| a.api = Some(Arc::clone(&h.api)));
+        let made = h.add_frame(&h.page);
+        // Arrives while the failing read is in flight.
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &made);
+        let later = h.add_frame(&h.page);
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &later);
+    }
+
+    #[gpui_kit::test]
+    fn a_write_answered_during_a_read_replaces_that_read(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.changed(cx);
+        h.app.update(cx, |a, cx| {
+            a.in_flight_write = Some(99);
+            let done = AppEvent::SceneOpsCompleted {
+                write_id: 99,
+                project_id: h.project.clone(),
+                page_id: h.page.clone(),
+                ops: Vec::new(),
+                kind: WriteKind::Normal {
+                    pending: None,
+                    nudge_group: None,
+                    enter_inline_text: false,
+                    select_created: false,
+                },
+                optimistically_applied: false,
+                result: Err("lost".into()),
+            };
+            a.handle_event(done, cx);
+        });
+        assert_eq!(h.reads(cx), 2);
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+    }
+
+    /// The canvas is hidden while another writer works, then a place on it is opened.
+    fn open_from_elsewhere(cx: &mut TestAppContext, new_page: bool) {
+        let h = CanvasHarness::new(cx);
+        h.show(cx, Surface::Settings);
+        let page = if new_page {
+            let write = h
+                .writer
+                .write_scene_ops(&h.project, crate::scene::create_page_ops("Two"));
+            crate::scene::created_page_id(&h.rt.block_on(write).unwrap()).unwrap()
+        } else {
+            h.page.clone()
+        };
+        let layer = h.add_frame(&page);
+        h.changed(cx);
+        h.app.update(cx, |a, cx| {
+            let layer = Some(layer.clone());
+            a.open_destination(
+                Destination::Canvas {
+                    page: page.clone(),
+                    layer,
+                },
+                cx,
+            );
+        });
+        settle(cx, &h.app);
+        h.app.update(cx, |a, _| {
+            assert_eq!(a.active_page_id.as_ref(), Some(&page));
+            assert_eq!(a.selected_layers, vec![layer.clone()]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_layer_made_while_the_canvas_was_hidden_opens(cx: &mut TestAppContext) {
+        open_from_elsewhere(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn a_page_made_while_the_canvas_was_hidden_opens(cx: &mut TestAppContext) {
+        open_from_elsewhere(cx, true);
     }
 }
