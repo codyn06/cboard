@@ -694,6 +694,20 @@ fn reads<'a>() -> Vec<(&'static str, Read<'a>, Read<'a>)> {
         since("changed_since last 786", HEAD - 786, 100, None),
         since("changed_since from 0, limit 1", 0, 1, None),
         since("changed_since deep page", 0, 100, Some("2000:200000")),
+        (
+            "changed_since deep page, own cursor",
+            Box::new(|r| changed_since(r, 0, 100, Some("2000:200000"), None)),
+            {
+                let cursor = std::cell::OnceCell::new();
+                Box::new(move |r: &Reader<'_>| {
+                    let cursor = cursor.get_or_init(|| {
+                        let before = r.changed_since(0, 1, Some("2000:199999"), None).unwrap();
+                        keyed_cursor(HEAD, 200_000, &before["changes"][0])
+                    });
+                    r.changed_since(0, 100, Some(cursor), None)
+                })
+            },
+        ),
         query("since-check", since_query),
         query("text rare", || text_query("quetzal")),
         query("text common", || text_query("cache")),
@@ -712,7 +726,8 @@ fn median(mut v: Vec<f64>) -> f64 {
     v[v.len() / 2]
 }
 
-/// `READS_PERF=old` times the oracle only; by default old and new run interleaved, 5 pairs.
+/// `READS_PERF=old` or `new` times one side only; by default they run interleaved, 5 pairs.
+/// `READS_ONLY` picks reads by name. The old deep page does not finish in minutes.
 #[test]
 #[ignore = "timing report, run with --release --ignored --nocapture"]
 fn timing() {
@@ -722,7 +737,7 @@ fn timing() {
     println!("seeded in {:.0}s", start.elapsed().as_secs_f64());
     let conn = db.writer();
     let reader = Reader::new(&conn, PID, true).unwrap();
-    let old_only = std::env::var("READS_PERF").is_ok_and(|v| v == "old");
+    let side = std::env::var("READS_PERF").unwrap_or_default();
     let only = std::env::var("READS_ONLY").unwrap_or_default();
     let reps = std::env::var("READS_REPS").map_or(5, |v| v.parse().unwrap());
     for (name, old, new) in reads()
@@ -731,20 +746,24 @@ fn timing() {
     {
         let (mut a, mut b) = (Vec::new(), Vec::new());
         for _ in 0..reps {
-            a.push(ms(&reader, &old));
-            if !old_only {
+            if side != "new" {
+                a.push(ms(&reader, &old));
+            }
+            if side != "old" {
                 b.push(ms(&reader, &new));
             }
         }
-        if old_only {
-            println!("RESULT {name}: old={:.2}ms", median(a));
-        } else {
-            assert_eq!(old(&reader).unwrap(), new(&reader).unwrap(), "{name}");
-            println!(
-                "RESULT {name}: old={:.2}ms new={:.2}ms",
-                median(a),
-                median(b)
-            );
+        match side.as_str() {
+            "old" => println!("RESULT {name}: old={:.2}ms", median(a)),
+            "new" => println!("RESULT {name}: new={:.2}ms", median(b)),
+            _ => {
+                assert_eq!(old(&reader).unwrap(), new(&reader).unwrap(), "{name}");
+                println!(
+                    "RESULT {name}: old={:.2}ms new={:.2}ms",
+                    median(a),
+                    median(b)
+                );
+            }
         }
     }
 }
