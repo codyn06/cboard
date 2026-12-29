@@ -247,6 +247,9 @@ pub async fn call(
         Err(f) => return fail_result(&f),
     };
     let p = principal;
+    if name == "inspect_ui_frame" && flag(&a, "picture") {
+        return super::tools_scene::picture::call(st, p, id, a, RESULT_LIMIT).await;
+    }
     let out = match name {
         "whoami" => whoami(st, id).await,
         "get_project" => get_project(st, p, id, a).await,

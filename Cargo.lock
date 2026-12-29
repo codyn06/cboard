@@ -1266,10 +1266,13 @@ name = "cboard-export"
 version = "0.6.0"
 dependencies = [
  "base64 0.22.1",
+ "cboard-canvas",
+ "cboard-core",
  "imagesize 0.15.0",
  "krilla",
  "lopdf",
  "resvg",
+ "serde_json",
  "ttf-parser",
  "usvg",
 ]
@@ -1343,6 +1346,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "cboard-core",
+ "cboard-export",
  "cboard-notes",
  "cboard-relay",
  "cboard-storage",

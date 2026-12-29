@@ -224,6 +224,23 @@ component takes it off the page and its copies keep working; undo brings it back
 **Go to main** on one of its copies. A copy whose component is gone shows as **Missing component**.
 Older versions of cboard do not draw copies.
 
+**A picture for agents.** An agent that reads a frame with `inspect_ui_frame` can ask for a picture of
+it as well (`picture: true`). It shows what the app draws and exports: pictures, copies of components,
+shared styles, design tokens in the mode asked for, and no hidden layers. The longest side is at most
+1568 pixels. When there is no picture, because the node is hidden, empty or too large, the reply says
+why.
+
+**Icons.** The **UI kit** list under **Components** also holds about 140 icons from
+[Lucide](https://lucide.dev) (ISC licence). Search by name or by what it shows, then click one to put
+it in view or drag it onto the canvas. With an icon selected, the inspector changes which icon it is,
+its colour and its line width (2 is Lucide's own, on a box of 24). An icon keeps its shape square in
+the middle of its box, and its lines grow with it. **Copy as CSS** gives the box, colour and line
+width, and names the icon; CSS itself cannot draw it. An older version of cboard shows an outlined box
+in place of each icon and keeps the icon when it saves.
+
+Agents write an icon with `write_scene_ops` as a `VectorPath` whose meta has `shape: "icon"` and
+`icon: "<Lucide name>"`. A name cboard does not have is refused.
+
 ## Narrow windows
 
 The window can be made as small as 640 by 480. Below 960 wide, the side panels (layers and

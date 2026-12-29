@@ -5,6 +5,8 @@
 //! node is not checked: people and agents share scene content (docs/product-definition.md, section 3).
 
 mod components;
+mod icons;
+pub mod picture;
 
 use super::tools_graph::{blocking, text, Args, Out};
 use super::{ToolFail, WRAPPER_NOTICE};
@@ -159,6 +161,7 @@ pub async fn write_scene_ops(st: &Arc<AppState>, p: Principal, id: String, a: Ar
             format!("ops do not match the scene operation schema: {e}"),
         )
     })?;
+    icons::check(&ops)?;
     let out = st.scene.write_ops(&id, &ops, Origin::Agent).await?;
     if !out.update.is_empty() {
         st.scene_committed(&id);

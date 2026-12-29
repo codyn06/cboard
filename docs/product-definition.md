@@ -68,6 +68,11 @@ itself never calls an AI model.
   fill, stroke and visibility of single layers, and can be reset or detached. A component cannot contain
   itself. Deleting a main leaves its copies working. People and agents can also place components from a
   built-in UI kit.
+- **Icons.** The canvas has a set of Lucide icons (ISC licence). An icon is a layer with its own colour
+  and line width, drawn the same on the canvas, in exports and in agents' pictures. An older version
+  shows an outlined box and keeps the icon.
+- **Pictures for agents.** An agent reading a frame can ask for a picture of it, drawn as the app draws
+  and exports it.
 - **Prototypes.** A layer can link to a frame on its page. Presenting shows one frame at a time and
   follows these links. It changes nothing, so it works in read-only projects.
 - **Export.** Typed documents export to Word and Markdown, canvas pages and frames to SVG, PNG and PDF,

@@ -5,6 +5,10 @@
 //! surfaces can reuse it directly.
 
 use crate::theme::{palette, AppThemeMode};
+use cboard_export::{
+    canvas::{self, Paint},
+    Color,
+};
 use gpui_kit::{
     assets::IconName as AssetIcon,
     bounds, canvas,
@@ -118,41 +122,12 @@ pub fn rgba_to_hex(c: Rgba) -> String {
     }
 }
 
+pub(crate) fn rgba_of(c: Color) -> Rgba {
+    rgba(u32::from_be_bytes(c.0))
+}
+
 pub fn parse_hex_color(raw: &str) -> Option<Rgba> {
-    let trimmed = raw.trim();
-    let hex_str = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if !hex_str.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let bytes = hex_str.as_bytes();
-    let expand = |b: u8| -> Option<u8> {
-        let n = (b as char).to_digit(16)? as u8;
-        Some(n * 17)
-    };
-    let (r, g, b, a) = match bytes.len() {
-        3 => (expand(bytes[0])?, expand(bytes[1])?, expand(bytes[2])?, 255),
-        4 => (
-            expand(bytes[0])?,
-            expand(bytes[1])?,
-            expand(bytes[2])?,
-            expand(bytes[3])?,
-        ),
-        6 => (
-            u8::from_str_radix(&hex_str[0..2], 16).ok()?,
-            u8::from_str_radix(&hex_str[2..4], 16).ok()?,
-            u8::from_str_radix(&hex_str[4..6], 16).ok()?,
-            255,
-        ),
-        8 => (
-            u8::from_str_radix(&hex_str[0..2], 16).ok()?,
-            u8::from_str_radix(&hex_str[2..4], 16).ok()?,
-            u8::from_str_radix(&hex_str[4..6], 16).ok()?,
-            u8::from_str_radix(&hex_str[6..8], 16).ok()?,
-        ),
-        _ => return None,
-    };
-    let packed = ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32);
-    Some(rgba(packed))
+    canvas::parse_hex_color(raw).map(rgba_of)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -169,78 +144,11 @@ pub fn parse_css_color(raw: &str) -> Option<Rgba> {
 }
 
 pub fn parse_css_color_or_none(raw: &str) -> Option<ParsedCssColor> {
-    let s = raw.trim().to_ascii_lowercase();
-    if s.is_empty() {
-        return None;
-    }
-    if s == "none" {
-        return Some(ParsedCssColor::None);
-    }
-    if s == "transparent" {
-        return Some(ParsedCssColor::Rgba(rgba(0x0000_0000)));
-    }
-    match s.as_str() {
-        "white" => return Some(ParsedCssColor::Rgba(rgba(0xffff_ffff))),
-        "black" => return Some(ParsedCssColor::Rgba(rgba(0x0000_00ff))),
-        "red" => return Some(ParsedCssColor::Rgba(rgba(0xef44_44ff))),
-        "blue" => return Some(ParsedCssColor::Rgba(rgba(0x3b82_f6ff))),
-        "green" => return Some(ParsedCssColor::Rgba(rgba(0x22c5_5eff))),
-        "yellow" => return Some(ParsedCssColor::Rgba(rgba(0xeab3_08ff))),
-        "orange" => return Some(ParsedCssColor::Rgba(rgba(0xf973_16ff))),
-        "purple" => return Some(ParsedCssColor::Rgba(rgba(0xa855_f7ff))),
-        "gray" | "grey" => return Some(ParsedCssColor::Rgba(rgba(0x9ca3_afff))),
-        "slate" => return Some(ParsedCssColor::Rgba(rgba(0x6474_8bff))),
-        _ => {}
-    }
-
-    if s.starts_with('#') {
-        return parse_hex_color(&s).map(ParsedCssColor::Rgba);
-    }
-
-    if let Some(inner) = s
-        .strip_prefix("rgba(")
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 4 {
-            let r = parse_channel(parts[0])?;
-            let g = parse_channel(parts[1])?;
-            let b = parse_channel(parts[2])?;
-            let a_f: f32 = parts[3].parse().ok()?;
-            if !a_f.is_finite() {
-                return None;
-            }
-            let a = (a_f.clamp(0.0, 1.0) * 255.0).round() as u8;
-            return Some(ParsedCssColor::Rgba(rgba(
-                ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | (a as u32),
-            )));
-        }
-    }
-
-    if let Some(inner) = s
-        .strip_prefix("rgb(")
-        .and_then(|rest| rest.strip_suffix(')'))
-    {
-        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
-        if parts.len() == 3 {
-            let r = parse_channel(parts[0])?;
-            let g = parse_channel(parts[1])?;
-            let b = parse_channel(parts[2])?;
-            return Some(ParsedCssColor::Rgba(rgba(
-                ((r as u32) << 24) | ((g as u32) << 16) | ((b as u32) << 8) | 255,
-            )));
-        }
-    }
-
-    None
-}
-
-fn parse_channel(raw: &str) -> Option<u8> {
-    let f: f32 = raw.parse().ok()?;
-    if !f.is_finite() {
-        return None;
-    }
-    Some(f.clamp(0.0, 255.0).round() as u8)
+    Some(match canvas::parse_css_paint(raw)? {
+        Paint::None => ParsedCssColor::None,
+        Paint::Fixed(c) => ParsedCssColor::Rgba(rgba_of(c)),
+        Paint::Default => return None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

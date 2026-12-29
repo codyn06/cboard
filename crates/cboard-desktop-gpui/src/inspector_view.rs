@@ -2,6 +2,7 @@
 
 mod component;
 mod frame;
+mod icon;
 mod layout;
 mod links;
 mod styles;
@@ -156,6 +157,8 @@ pub struct InspectorView {
     active_color_target: Option<ColorTarget>,
     presets_open: bool,
     links_open: bool,
+    icons_open: bool,
+    icon_search: Option<Entity<InputState>>,
     style_panel: styles::StylePanel,
 
     x_input: Entity<InputState>,
@@ -250,6 +253,8 @@ impl InspectorView {
             active_color_target: None,
             presets_open: false,
             links_open: false,
+            icons_open: false,
+            icon_search: None,
             style_panel,
             x_input,
             y_input,
@@ -399,6 +404,7 @@ impl InspectorView {
         let next_primary = self.primary_selected_id().map(str::to_owned);
         if next_primary != self.last_synced_node {
             self.links_open = false;
+            self.icons_open = false;
             self.dirty_fields.clear();
             self.force_sync_field = None;
             self.style_panel.close();
@@ -412,6 +418,7 @@ impl InspectorView {
             .into_iter()
             .map(|(_, input)| input)
             .chain(self.style_panel.inputs())
+            .chain(self.icon_search.as_ref())
             .any(|input| input.focus_handle(cx).is_focused(window))
     }
 
@@ -460,7 +467,13 @@ impl InspectorView {
         self.syncing_inputs = false;
     }
 
-    fn render_single_layer(&self, p: Palette, layer: &Layer, cx: &mut Context<Self>) -> AnyElement {
+    fn render_single_layer(
+        &self,
+        p: Palette,
+        layer: &Layer,
+        icon_section: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let node_id = layer.node.id.clone();
         let editable = self.editable;
         let fill_raw = layer
@@ -486,6 +499,8 @@ impl InspectorView {
         let stacked = self.scene.as_ref().is_some_and(|s| s.in_stack(&node_id));
         // A group paints nothing of its own.
         let is_group = layer.kind == Some(SceneNodeKind::Group);
+        // An icon is lines only.
+        let is_icon = layer.shape == Shape::Icon;
 
         div()
             .id("inspector-fields")
@@ -602,6 +617,7 @@ impl InspectorView {
                     .child(self.grid_section(p, layer, cx))
             })
             .children(self.link_section(p, layer, cx))
+            .children(icon_section)
             .when(!is_group, |this| {
                 this.child(prop_section(
                     p,
@@ -609,13 +625,15 @@ impl InspectorView {
                     div()
                         .flex()
                         .gap(px(8.0))
-                        .child(labeled_input(
-                            p,
-                            "inspector-radius",
-                            "R",
-                            &self.radius_input,
-                            editable,
-                        ))
+                        .when(!is_icon, |row| {
+                            row.child(labeled_input(
+                                p,
+                                "inspector-radius",
+                                "R",
+                                &self.radius_input,
+                                editable,
+                            ))
+                        })
                         .child(labeled_input(
                             p,
                             "inspector-opacity",
@@ -632,17 +650,20 @@ impl InspectorView {
                         .flex()
                         .flex_col()
                         .gap(px(7.0))
-                        .child(self.color_row(
-                            p,
-                            &node_id,
-                            ColorTarget::Fill,
-                            "Fill",
-                            &fill_disp,
-                            fill_raw,
-                            fill_swatch,
-                            cx,
-                        ))
-                        .child(self.style_row(p, layer, StyleSlot::Fill, cx))
+                        .when(!is_icon, |column| {
+                            column
+                                .child(self.color_row(
+                                    p,
+                                    &node_id,
+                                    ColorTarget::Fill,
+                                    "Fill",
+                                    &fill_disp,
+                                    fill_raw,
+                                    fill_swatch,
+                                    cx,
+                                ))
+                                .child(self.style_row(p, layer, StyleSlot::Fill, cx))
+                        })
                         .child(self.color_row(
                             p,
                             &node_id,
@@ -989,7 +1010,10 @@ impl Render for InspectorView {
                         self.render_inner_layer(p, &layer, cx)
                     }
                     Some(layer) if layer.copy.is_some() => self.render_copy(p, &layer, cx),
-                    Some(layer) => self.render_single_layer(p, &layer, cx),
+                    Some(layer) => {
+                        let icon = self.icon_section(p, &layer, window, cx);
+                        self.render_single_layer(p, &layer, icon, cx)
+                    }
                 }
             })
             .into_any_element()
@@ -1002,6 +1026,7 @@ fn shape_display_name(shape: Shape) -> &'static str {
         Shape::Rect => "Rectangle",
         Shape::Ellipse => "Ellipse",
         Shape::Text => "Text",
+        Shape::Icon => "Icon",
         Shape::Other => "Layer",
     }
 }

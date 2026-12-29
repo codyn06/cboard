@@ -1,5 +1,5 @@
-//! The built-in UI kit (#411): plain, neutral components made only from rectangles, ellipses and
-//! text. Placing one creates its main component on first use.
+//! The built-in UI kit (#411): plain, neutral components made only from rectangles, ellipses,
+//! text and icons. Placing one creates its main component on first use.
 
 use crate::scene::{SceneNodeKind, SceneOp};
 use serde_json::{json, Map, Value};
@@ -20,6 +20,8 @@ pub enum Shape {
     Rect,
     Ellipse,
     Text(&'static str),
+    /// A Lucide icon by name, its lines in the part's `stroke`.
+    Icon(&'static str),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,6 +94,18 @@ const fn dot(name: &'static str, at: (f64, f64, f64, f64), fill: &'static str) -
     part(name, Shape::Ellipse, at, fill)
 }
 
+/// An icon in `ink`. An older cboard shows its box, outlined.
+const fn icon(
+    name: &'static str,
+    drawing: &'static str,
+    at: (f64, f64, f64),
+    ink: &'static str,
+) -> Part {
+    let mut p = part(name, Shape::Icon(drawing), (at.0, at.1, at.2, at.2), NONE);
+    p.stroke = ink;
+    p
+}
+
 /// A line of text; its box is one line of `size` high.
 const fn text(
     name: &'static str,
@@ -162,8 +176,7 @@ pub const KIT: [KitItem; 14] = [
         36.0,
         &[
             outlined("Box", (0.0, 0.0, 240.0, 36.0), PAPER, 18.0),
-            outlined("Lens", (14.0, 11.0, 11.0, 11.0), NONE, 6.0),
-            rect("Handle", (23.0, 21.0, 5.0, 3.0), LINE, 1.0),
+            icon("Lens", "search", (12.0, 10.0, 16.0), MUTED),
             text("Value", "Search", 38.0, 8.0, 186.0, 14.0, MUTED),
         ],
     ),
@@ -174,7 +187,7 @@ pub const KIT: [KitItem; 14] = [
         20.0,
         &[
             rect("Box", (0.0, 1.0, 18.0, 18.0), SOLID, 4.0),
-            text("Mark", "\u{2713}", 3.0, 1.0, 14.0, 12.0, PAPER),
+            icon("Mark", "check", (2.0, 3.0, 14.0), PAPER),
             text("Label", "Checkbox", 28.0, 0.0, 112.0, 14.0, INK),
         ],
     ),
@@ -217,10 +230,10 @@ pub const KIT: [KitItem; 14] = [
         56.0,
         &[
             rect("Background", (0.0, 0.0, 320.0, 56.0), PAPER, 0.0),
-            dot("Icon", (12.0, 12.0, 32.0, 32.0), SOFT),
+            icon("Icon", "circle-user", (12.0, 12.0, 32.0), MUTED),
             text("Title", "List item", 56.0, 9.0, 220.0, 14.0, INK),
             text("Detail", "Secondary line", 56.0, 30.0, 220.0, 12.0, MUTED),
-            text("Chevron", "\u{203a}", 298.0, 17.0, 14.0, 16.0, MUTED),
+            icon("Chevron", "chevron-right", (294.0, 20.0, 16.0), MUTED),
             rect("Divider", (0.0, 55.0, 320.0, 1.0), LINE, 0.0),
         ],
     ),
@@ -348,10 +361,18 @@ impl Part {
             Shape::Rect => set("shape", json!("rect")),
             Shape::Ellipse => set("shape", json!("ellipse")),
             Shape::Text(_) => set("font_size", json!(self.font_size)),
+            Shape::Icon(drawing) => {
+                set("shape", json!("icon"));
+                set("icon", json!(drawing));
+            }
         }
         if self.stroke != NONE {
             set("stroke", json!(self.stroke));
-            set("stroke_width", json!(1.0));
+            let width = match self.shape {
+                Shape::Icon(_) => 2.0,
+                _ => 1.0,
+            };
+            set("stroke_width", json!(width));
         }
         if self.radius > 0.0 {
             set("radius", json!(self.radius));
