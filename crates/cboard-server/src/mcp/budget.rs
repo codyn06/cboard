@@ -143,6 +143,7 @@ pub fn fit_budget(result: Value, incident_edges: bool, demoted: &HashSet<String>
     let on_page: HashSet<String> = nodes[..lo].iter().map(id).collect();
     let lost = all_edges[kept_edges.len()..]
         .iter()
+        .filter(|_| incident_edges)
         .flat_map(|&i| [&edges[i]["from"], &edges[i]["to"]]);
     let mut incomplete: Vec<&str> = Vec::new();
     for x in items(&result, "incompleteEdges").iter().chain(lost) {
@@ -302,8 +303,10 @@ mod tests {
             .map(|i| json!({"id": format!("e{i}"), "from": "n0", "to": "n1", "pad": "y".repeat(100)}))
             .collect();
         let r = json!({"nodes": [node(0, 10)], "edges": edges, "revision": 1});
-        let out = fit_budget(r, true, &HashSet::new());
+        let out = fit_budget(r.clone(), true, &HashSet::new());
         assert_eq!(out["incompleteEdges"], json!(["n0"]));
+        let plain = fit_budget(r.clone(), false, &HashSet::new());
+        assert!(plain.get("incompleteEdges").is_none());
         // A reader's own mark survives a trim, for the nodes still on the page.
         let nodes: Vec<Value> = (0..40).map(|i| node(i, 1000)).collect();
         let r = json!({"nodes": nodes, "edges": [], "incompleteEdges": ["n0", "n39"]});

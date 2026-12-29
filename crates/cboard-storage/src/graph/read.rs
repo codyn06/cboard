@@ -718,8 +718,29 @@ impl<'a> Reader<'a> {
                 size += b;
                 nodes.push(n.clone());
             }
-            let ids: Vec<String> = nodes.iter().map(|n| id_of(n).to_owned()).collect();
-            let all = s.edges(&ids, None, "both", None, true, true)?;
+            // Trailing nodes are dropped until their edges fit, so the cursor cannot skip an edge.
+            let mut nsz: Vec<usize> = nodes.iter().map(bytes).collect();
+            let mut ids: Vec<String>;
+            let mut all;
+            loop {
+                ids = nodes.iter().map(|n| id_of(n).to_owned()).collect();
+                all = s.edges(&ids, None, "both", None, true, true)?;
+                if all.len() <= 600 || nodes.len() <= 1 {
+                    break;
+                }
+                nodes.truncate(nodes.len() / 2);
+                nsz.truncate(nodes.len());
+            }
+            let shell = json!({"nodes": [], "edges": [], "revision": s.revision, "truncated": false});
+            let mut esz: Vec<usize> = all.iter().map(bytes).collect();
+            while nodes.len() > 1 && total_size(&shell, &[&nsz, &esz]) > READ_BUDGET {
+                nodes.pop();
+                nsz.pop();
+                ids.pop();
+                let kept: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                all.retain(|e| on_page(&kept, e, true));
+                esz = all.iter().map(bytes).collect();
+            }
             let mut result = json!({"nodes": nodes, "edges": [], "revision": s.revision, "truncated": rows.len() > nodes.len() || all.len() > 600});
             for edge in all.iter().take(600) {
                 if bytes(&result) + bytes(edge) > READ_BUDGET {
@@ -933,8 +954,9 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
     let mut nsz: Vec<usize> = nodes.iter().map(bytes).collect();
     let mut all = Vec::new();
     if !q.skeleton {
-        // Nodes are cut before edges are read, so the edge cap applies only to nodes on the page.
-        while nodes.len() > 1 && total_size(&rest(true, None), &[&nsz]) > budget {
+        // Incident reads cut nodes before edges, so the edge cap applies only to nodes on the page.
+        while q.incident_edges && nodes.len() > 1 && total_size(&rest(true, None), &[&nsz]) > budget
+        {
             truncated_now = true;
             nodes.pop();
             nsz.pop();
@@ -949,7 +971,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
                 q.incident_edges,
                 docs,
             )?;
-            if all.len() <= 600 || nodes.len() <= 1 {
+            if !q.incident_edges || all.len() <= 600 || nodes.len() <= 1 {
                 break;
             }
             truncated_now = true;
@@ -959,7 +981,9 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
     }
     if all.len() > 600 {
         truncated_now = true;
-        incomplete = nodes.first().map(|n| id_of(n).to_owned());
+        if q.incident_edges {
+            incomplete = nodes.first().map(|n| id_of(n).to_owned());
+        }
     }
     let mut edges: Vec<Value> = all.into_iter().take(600).collect();
     let mut esz: Vec<usize> = edges.iter().map(bytes).collect();
@@ -967,7 +991,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
         && (!edges.is_empty() || !nodes.is_empty())
     {
         truncated_now = true;
-        if nodes.len() > 1 {
+        if q.incident_edges && nodes.len() > 1 {
             nodes.pop();
             nsz.pop();
             let kept: std::collections::HashSet<&str> = nodes.iter().map(id_of).collect();
@@ -982,7 +1006,9 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
         } else if !edges.is_empty() {
             edges.pop();
             esz.pop();
-            incomplete = nodes.first().map(|n| id_of(n).to_owned());
+            if q.incident_edges {
+                incomplete = nodes.first().map(|n| id_of(n).to_owned());
+            }
         } else {
             nodes.pop();
             nsz.pop();

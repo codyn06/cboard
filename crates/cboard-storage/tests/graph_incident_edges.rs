@@ -152,3 +152,42 @@ fn graph_paths_reads_past_the_first_edge_batch_of_a_hub() {
     );
     assert_eq!(found["truncated"], false);
 }
+
+fn dense() -> (Fixture, Vec<SeedRow>, HashSet<String>) {
+    let nodes = rows(40);
+    let edges: Vec<SeedEdge> = (0..900)
+        .map(|i| edge(i, &nodes[i % 40], &nodes[(i % 40 + 1 + i / 40) % 40]))
+        .collect();
+    let fx = seeded(&nodes, &edges);
+    (fx, nodes, edges.into_iter().map(|e| e.0).collect())
+}
+
+#[test]
+fn graph_read_without_incident_edges_drops_edges_before_nodes() {
+    let (fx, _, _) = dense();
+    let page = query(&fx, &GraphQuery::default());
+    assert_eq!(page["nodes"].as_array().unwrap().len(), 40);
+    assert!(!page["edges"].as_array().unwrap().is_empty());
+    assert_eq!(page["truncated"], true);
+    assert!(page.get("incompleteEdges").is_none());
+}
+
+#[test]
+fn graph_view_pages_return_every_relation() {
+    let (fx, nodes, want) = dense();
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    let (mut seen, mut got, mut cursor) = (Vec::new(), HashSet::new(), None::<String>);
+    loop {
+        let page = reader.view_page(&["claim"], cursor.as_deref()).unwrap();
+        seen.extend(ids(&page, "nodes"));
+        got.extend(ids(&page, "edges"));
+        if page["truncated"] != true {
+            break;
+        }
+        cursor = Some(page["nextCursor"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(seen.len(), nodes.len(), "every node once");
+    assert_eq!(got.len(), want.len());
+    assert_eq!(got, want);
+}
