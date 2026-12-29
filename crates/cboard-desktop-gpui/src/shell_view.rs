@@ -142,6 +142,7 @@ mod open;
 mod search;
 pub use open::Destination;
 mod present;
+mod restore;
 pub use present::Presented;
 mod styles;
 
@@ -339,6 +340,8 @@ pub struct LaunchConfig {
     pub cli_tool: Option<cli_tool::Places>,
     /// How the daily database copy of the embedded server is doing.
     pub copies: Option<CopyStatus>,
+    /// Said when the window opens after a copy of the database was restored.
+    pub restored: Option<String>,
 }
 
 impl Default for LaunchConfig {
@@ -359,6 +362,7 @@ impl Default for LaunchConfig {
             self_update: None,
             cli_tool: None,
             copies: None,
+            restored: None,
         }
     }
 }
@@ -600,6 +604,7 @@ pub struct CboardApp {
     saved_graph_state: Option<SavedGraphState>,
 
     modal: Option<AppModal>,
+    restore_dialog: Option<restore::RestoreDialog>,
     modal_input: Entity<InputState>,
     modal_busy: bool,
     modal_error: Option<String>,
@@ -1038,6 +1043,7 @@ impl CboardApp {
             palette_search: Default::default(),
             saved_graph_state: None,
             modal: None,
+            restore_dialog: None,
             modal_input,
             modal_busy: false,
             modal_error: None,
@@ -1092,6 +1098,9 @@ impl CboardApp {
         // It may have finished while there was no window.
         app.remember_cli_tool(cx);
         app.watch_copies(cx);
+        if let Some(message) = config.restored {
+            app.toast(ToastKind::Success, message, cx);
+        }
 
         if connect_live {
             if app.api.is_none() {
@@ -5857,6 +5866,8 @@ impl Render for CboardApp {
                     this.close_share(cx);
                 } else if this.modal.is_some() {
                     this.close_modal(Some(window), cx);
+                } else if this.restore_dialog.is_some() {
+                    this.close_restore_dialog(window, cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
                 } else if this.viewport.read(cx).is_eyedropper_armed() {
@@ -6275,6 +6286,9 @@ impl Render for CboardApp {
                     self.palette_results(),
                     cx,
                 ))
+            })
+            .when_some(self.restore_dialog.as_ref(), |this, dialog| {
+                this.child(restore::render(p, dialog, cx))
             })
             .when_some(self.modal.as_ref(), |this, modal| {
                 this.child(render_modal(

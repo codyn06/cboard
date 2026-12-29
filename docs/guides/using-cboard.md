@@ -383,9 +383,38 @@ Uninstalling the app leaves the command there. Delete it yourself if you do not 
 The app writes errors and crashes to `logs/cboard.log` in its data folder; the file stays on your
 computer. **Settings > General > Open log folder** opens the folder.
 
+### Database copies
+
 cboard copies the database into `backups` in the data folder, once a day while the app or `cboard serve`
-runs and before an update changes its layout, and keeps the last 7 daily and the last 2 update copies, at
-most 5 GB together. A copy on the same disk does not protect you against a failed disk.
+runs, before an update changes its layout and before a restore. It keeps the last 7 daily, 2 update and
+2 restore copies, at most 5 GB together. A copy on the same disk does not protect you against a failed
+disk.
+
+**Restoring a copy** replaces the whole database, so every project, with that copy. In the app, open
+**Settings > General**, press **Restore a copy…** beside **Database copies**, choose one and confirm.
+cboard closes (asking about unsaved changes, as always), starts again and restores it. From a terminal:
+
+```
+cboard db copies
+cboard db restore <NAME>
+```
+
+`cboard db restore` asks first; `--yes` skips the question. Both commands take `--data-dir PATH`. There is
+no HTTP or MCP way to restore, so agents cannot do it.
+
+- **Nothing else may have the database open.** Quit the app (for the command), stop `cboard serve` and
+  close agents that use `cboard mcp`. Otherwise the restore is refused.
+- **The database is copied first**, so restoring that copy undoes a restore. A restore also needs free
+  disk space for one more copy.
+- **A restore happens completely or not at all.** A damaged copy, a file that is not a cboard database,
+  a copy from a newer version of cboard, a full disk or a crash leaves your database as it was.
+- **When your database is damaged**, it cannot become a copy to go back to. cboard says so and asks again.
+  If you agree, it keeps the damaged files, as they are, in a `damaged-…` folder in `backups`, and restores
+  the copy. It never deletes that folder; delete it yourself when you no longer need it. If the app cannot
+  start because of the damage, it offers the newest copy.
+- **Shared projects** then catch up with what the relay has, so changes others received come back.
+  A project shared after the copy was made is no longer shared, and one you stopped sharing since then
+  is linked to its old room again.
 
 ## Moving from v0.3.0
 

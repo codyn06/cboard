@@ -161,7 +161,7 @@ impl PendingRestart {
 
 /// The arguments to open the app with again: a relative data folder is resolved from here, because
 /// the new process may start in another folder.
-fn restart_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+pub(crate) fn restart_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
     let mut folder = false;
     args.map(|arg| {
         let resolved = folder.then(|| std::path::absolute(&arg).ok()).flatten();
