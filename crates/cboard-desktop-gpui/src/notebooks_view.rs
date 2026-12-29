@@ -10,6 +10,7 @@ mod images;
 mod narrow;
 mod pdf;
 mod pictures;
+mod simplify;
 mod touch;
 pub use export::NotesExport;
 
@@ -368,11 +369,11 @@ struct InkLayer {
     built: RefCell<BuiltInk>,
 }
 
-/// A built path cannot be moved or scaled, so these hold for one origin and zoom only.
+/// A built path cannot be moved or scaled, so these hold for one origin, zoom and display scale.
 #[derive(Default)]
 struct BuiltInk {
-    /// The origin and zoom, as bits.
-    at: [u32; 3],
+    /// The [reuse_key].
+    at: [u32; 4],
     /// One per stroke, filled when it is first painted. The inner `None` is a failed build.
     paths: Vec<Option<Option<Path>>>,
 }
@@ -3040,6 +3041,8 @@ mod probe {
     pub struct Tally {
         pub painted: u64,
         pub built: u64,
+        /// Points given to the path builder.
+        pub points: u64,
         /// Nanoseconds in `paint_ink`, the three below included.
         pub ink: u64,
         pub build: u64,
@@ -3094,17 +3097,30 @@ mod probe {
 /// Strokes that change from frame to frame (being drawn or dragged): nothing is kept.
 fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintStroke], zoom: f32) {
     for s in strokes {
-        paint_ink(bounds, window, s, ink_box(&s.pts), zoom, &mut None);
+        paint_ink(bounds, window, s, ink_box(&s.pts), zoom, 0.0, &mut None);
     }
 }
 
-/// The strokes of a page, reusing the paths built at the same origin and zoom.
-fn paint_layer(bounds: Bounds<Pixels>, window: &mut Window, layer: &InkLayer, zoom: f32) {
-    let at = [
-        f32::from(bounds.origin.x).to_bits(),
-        f32::from(bounds.origin.y).to_bits(),
+/// How far, in device px, the path of a thumbnail stroke may run from its points. The page itself
+/// is painted exactly: at its size there is next to nothing to drop.
+const THUMB_EPS: f32 = 0.25;
+
+/// What a built path depends on besides its stroke.
+fn reuse_key(origin: Point<Pixels>, zoom: f32, scale: f32) -> [u32; 4] {
+    [
+        f32::from(origin.x).to_bits(),
+        f32::from(origin.y).to_bits(),
         zoom.to_bits(),
-    ];
+        scale.to_bits(),
+    ]
+}
+
+/// The strokes of a page, reusing the paths built at the same origin and zoom.
+/// `eps` is in device px: see [simplify].
+fn paint_layer(bounds: Bounds<Pixels>, window: &mut Window, layer: &InkLayer, zoom: f32, eps: f32) {
+    // In page units, as the points are.
+    let off = eps / (zoom * window.scale_factor());
+    let at = reuse_key(bounds.origin, zoom, window.scale_factor());
     let mut built = layer.built.borrow_mut();
     if built.at != at || built.paths.len() != layer.strokes.len() {
         built.at = at;
@@ -3112,7 +3128,7 @@ fn paint_layer(bounds: Bounds<Pixels>, window: &mut Window, layer: &InkLayer, zo
         built.paths.resize_with(layer.strokes.len(), || None);
     }
     for ((s, &area), slot) in layer.strokes.iter().zip(&layer.boxes).zip(&mut built.paths) {
-        paint_ink(bounds, window, s, area, zoom, slot);
+        paint_ink(bounds, window, s, area, zoom, off, slot);
     }
 }
 
@@ -3124,6 +3140,7 @@ fn paint_ink(
     s: &PaintStroke,
     area: Option<InkBox>,
     zoom: f32,
+    off: f32,
     slot: &mut Option<Option<Path>>,
 ) {
     #[cfg(test)]
@@ -3182,9 +3199,12 @@ fn paint_ink(
         probe::add(zoom, |t| t.built += 1);
         #[cfg(test)]
         let _build = probe::span(zoom, |t| &mut t.build);
+        let pts = simplify::simplify(&s.pts, off);
+        #[cfg(test)]
+        probe::add(zoom, |t| t.points += pts.len() as u64);
         let mut b = PathBuilder::stroke(px(w));
         b.move_to(at(fx, fy));
-        for &(x, y) in &s.pts[1..] {
+        for &(x, y) in &pts[1..] {
             b.line_to(at(x, y));
         }
         #[cfg(any(test, feature = "test-seams"))]
@@ -3214,6 +3234,7 @@ fn paint_paper(
     paint: &PagePaint,
     zoom: f32,
     look: Paper,
+    eps: f32,
 ) {
     let scale = window.scale_factor();
     let (ox, oy): (f32, f32) = (bounds.origin.x.into(), bounds.origin.y.into());
@@ -3264,7 +3285,7 @@ fn paint_paper(
         }
         PageTemplate::Blank | PageTemplate::Doc => {}
     }
-    paint_layer(bounds, window, &paint.highlights, zoom);
+    paint_layer(bounds, window, &paint.highlights, zoom, eps);
 }
 
 /// The selection frame (page px) and the lasso being drawn, over the ink.
@@ -3665,8 +3686,8 @@ impl NotebooksView {
                                 canvas(
                                     |_, _, _| {},
                                     move |bounds, _, window, _| {
-                                        paint_paper(bounds, window, &paint, tz, look);
-                                        paint_layer(bounds, window, &paint.pens, tz);
+                                        paint_paper(bounds, window, &paint, tz, look, THUMB_EPS);
+                                        paint_layer(bounds, window, &paint.pens, tz, THUMB_EPS);
                                     },
                                 )
                                 .size_full(),
@@ -6345,7 +6366,7 @@ impl NotebooksView {
                 move |bounds, _, _| {
                     bounds_cell.borrow_mut().insert(page_id, bounds);
                 },
-                move |bounds, _, window, _| paint_paper(bounds, window, &under, zoom, look),
+                move |bounds, _, window, _| paint_paper(bounds, window, &under, zoom, look, 0.0),
             )
             .absolute()
             .size_full(),
@@ -6474,7 +6495,7 @@ impl NotebooksView {
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    paint_layer(bounds, window, &paint.pens, zoom);
+                    paint_layer(bounds, window, &paint.pens, zoom, 0.0);
                     if let Some(l) = &live {
                         paint_strokes(bounds, window, std::slice::from_ref(l), zoom);
                     }
@@ -8115,11 +8136,19 @@ mod tests {
                                 stroke_width: 2.0,
                                 color: "#111111".into(),
                                 highlighter: false,
-                                samples: (0..60)
-                                    .map(|p| {
-                                        Sample::new(f64::from(p) * 1.37, f64::from(p) * 0.71, 0.5)
-                                    })
-                                    .collect(),
+                                samples: if std::env::var_os("CBOARD_BENCH_CURVED").is_some() {
+                                    wave(i)
+                                        .iter()
+                                        .map(|&(x, y)| Sample::new(x, y, 0.5))
+                                        .collect()
+                                } else {
+                                    (0..60)
+                                        .map(|p| {
+                                            let p = f64::from(p);
+                                            Sample::new(p * 1.37, p * 0.71, 0.5)
+                                        })
+                                        .collect()
+                                },
                             })
                             .collect();
                         page
@@ -8190,7 +8219,17 @@ mod tests {
                     v.strip_open = open;
                     cx.notify();
                 });
+                probe::PROBE.set(probe::Probe {
+                    thumb_zoom: (THUMB_W / view.read(cx).state.pages[0].w as f32).to_bits(),
+                    ..Default::default()
+                });
+                view.update(cx, |v, cx| {
+                    v.thumb_cache.clear();
+                    cx.notify();
+                });
                 window.render_frame(cx);
+                let t = probe::PROBE.get().thumb;
+                let thumb_points = t.points as f64 / t.built.max(1) as f64;
                 // Frame times come from a run that reads no clock inside the frame.
                 let plain = timed_frames(window, cx, &view, step, false);
                 let split = timed_frames(window, cx, &view, step, true);
@@ -8203,7 +8242,7 @@ mod tests {
                 println!(
                     "RESULT {name} ms={ms:.2} p95={p95:.2} main_painted={:.1} main_built={:.1} \
                      thumb_painted={:.1} thumb_built={:.1} viewport={}x{} page_area={}x{} \
-                     scale={} zoom={:.3}",
+                     scale={} zoom={:.3} main_points={:.1} thumb_points={:.1}",
                     per(|p| p.main.painted),
                     per(|p| p.main.built),
                     per(|p| p.thumb.painted),
@@ -8214,6 +8253,8 @@ mod tests {
                     f32::from(area.height),
                     window.scale_factor(),
                     view.read(cx).zoom,
+                    per(|p| p.main.points) / per(|p| p.main.built).max(1.0),
+                    thumb_points,
                 );
                 let med = |f: &dyn Fn(f64, &probe::Probe) -> f64| {
                     spread(split.iter().map(|x| f(x.0, &x.1)).collect()).0
@@ -8238,6 +8279,58 @@ mod tests {
             })
             .unwrap();
         }
+    }
+
+    /// A stroke of 60 points along a gentle wave, as handwriting is: nowhere straight.
+    fn wave(n: usize) -> Vec<(f64, f64)> {
+        (0..60)
+            .map(|p| {
+                let p = f64::from(p);
+                let y = 20.0 + 15.0 * (p * 0.2 + n as f64).sin() + 0.3 * (p * 2.1).sin();
+                (p * 1.37, y)
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_thumbnail_builds_a_stroke_from_far_fewer_points(cx: &mut TestAppContext) {
+        let (window, view) = inked(cx, 1);
+        cx.update_window(window.into(), |_, window, cx| {
+            let zoom = THUMB_W / view.read(cx).state.pages[0].w as f32;
+            view.update(cx, |v, cx| {
+                v.state.pages[0].strokes = vec![line("wave", &wave(0), 2.0, false)];
+                cx.notify();
+            });
+            probe::PROBE.set(probe::Probe {
+                thumb_zoom: zoom.to_bits(),
+                ..Default::default()
+            });
+            take_painted_ink_for_test();
+            window.render_frame(cx);
+            let thumb = probe::PROBE.get().thumb;
+            assert_eq!(thumb.built, 1);
+            assert!(thumb.points < 30, "{} of 60 points", thumb.points);
+            let ink = take_painted_ink_for_test();
+            assert!(
+                ink.iter().all(|i| i.points.len() == 60),
+                "the record describes the stroke, not the path"
+            );
+            take_built_paths_for_test();
+            window.render_frame(cx);
+            assert_eq!(take_built_paths_for_test(), 0);
+            probe::PROBE.set(probe::Probe::default());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_zoom_scale_or_place_builds_again() {
+        let at = point(px(10.0), px(20.0));
+        let key = reuse_key(at, 1.0, 2.0);
+        assert_eq!(key, reuse_key(at, 1.0, 2.0));
+        assert_ne!(key, reuse_key(at, 1.0, 1.0), "scale");
+        assert_ne!(key, reuse_key(at, 0.5, 2.0), "zoom");
+        assert_ne!(key, reuse_key(point(px(10.0), px(8.0)), 1.0, 2.0), "place");
     }
 
     /// The WCAG contrast ratio of two opaque colours.
