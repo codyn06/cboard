@@ -58,6 +58,26 @@ pub(crate) fn graph_visibility(
     candidate_ctes: &str,
     recursive: bool,
 ) -> String {
+    visibility_over(
+        "graph_edges g JOIN graph_edge_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision",
+        include_documents,
+        edge_filter,
+        node_filter,
+        candidate_ctes,
+        recursive,
+    )
+}
+
+/// [`graph_visibility`] with the FROM clause of `e` chosen by the caller. It must name the edge row
+/// `g`, at its head revision.
+fn visibility_over(
+    edge_from: &str,
+    include_documents: bool,
+    edge_filter: &str,
+    node_filter: &str,
+    candidate_ctes: &str,
+    recursive: bool,
+) -> String {
     let docs = if include_documents {
         ""
     } else {
@@ -75,7 +95,7 @@ pub(crate) fn graph_visibility(
  AND (:ctx OR {hw}) AND (:ctx OR {mk}) AND (:ctx OR t.layer<>'documents' OR {cited})
 ), e AS MATERIALIZED (
  SELECT g.*, (SELECT json_group_array(json(x.locator)) FROM (SELECT p.locator FROM graph_edge_provenance p WHERE p.project_id=g.project_id AND p.id=g.id AND p.revision=g.revision ORDER BY p.ordinal) x) AS provenance
- FROM graph_edges g JOIN graph_edge_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+ FROM {edge_from}
  WHERE g.project_id=:pid AND ({edge_filter})
  AND g.from_id IN (SELECT id FROM n) AND g.to_id IN (SELECT id FROM n)
  AND (:inc OR g.lifecycle='active')
@@ -102,6 +122,31 @@ pub(crate) fn edge_candidates(
     format!(
         "({nodes}) OR g.id IN (SELECT candidate.from_id FROM graph_edges candidate {head} WHERE candidate.project_id=:pid AND ({f})
           UNION SELECT candidate.to_id FROM graph_edges candidate {head} WHERE candidate.project_id=:pid AND ({f}))"
+    )
+}
+
+/// [`graph_visibility`] for the edges whose ids are in the JSON array `:ids`.
+///
+/// INV: returns the rows of `graph_visibility` with the id filter, for every `:ctx`, `:inc` and
+/// `include_documents`; its cost follows the number of ids, not the edges of the project.
+pub(crate) fn edges_by_id(include_documents: bool) -> String {
+    // SQLite reads `id IN (list)` as a reason to walk every edge of the project. CROSS JOIN pins
+    // the list as the outer loop, so each id is one primary key lookup.
+    let end = |column: &str| {
+        format!(
+            "SELECT candidate.{column} FROM json_each(:ids) x CROSS JOIN graph_edges candidate ON candidate.project_id=:pid AND candidate.id=x.value"
+        )
+    };
+    visibility_over(
+        // DISTINCT: a repeated id must not repeat its edge.
+        "(SELECT DISTINCT value FROM json_each(:ids)) x
+         CROSS JOIN graph_edge_heads h ON h.project_id=:pid AND h.id=x.value
+         CROSS JOIN graph_edges g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision",
+        include_documents,
+        "1",
+        &format!("g.id IN ({} UNION {})", end("from_id"), end("to_id")),
+        "",
+        false,
     )
 }
 
@@ -194,5 +239,206 @@ pub fn set_node_public(
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        graph::test_seed::{seed, seed_edges, seed_id, seed_rows, SeedEdge, SeedRow},
+        migrate::migrate,
+        Db,
+    };
+    use rusqlite::named_params;
+
+    const PID: &str = "00000000-0000-7000-8000-0000000000aa";
+
+    /// `n` nodes in a ring of `n` edges.
+    fn ring(n: usize) -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        let edges: Vec<SeedEdge> = (0..n)
+            .map(|i| {
+                let ends = (seed_id(1, i), seed_id(1, (i + 1) % n));
+                (seed_id(2, i), ends.0, ends.1, "supports".into())
+            })
+            .collect();
+        db.write(|conn| {
+            conn.execute(
+                "INSERT INTO projects(id,title,visibility,owner_id) VALUES(?1,'P','private',?1)",
+                [PID],
+            )?;
+            seed(conn, PID, PID, n, 1)?;
+            seed_edges(conn, PID, PID, &edges)
+        })
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn edges_by_id_never_walks_the_edges_of_the_project() {
+        let db = ring(20);
+        let conn = db.writer();
+        for docs in [true, false] {
+            let sql = format!("EXPLAIN QUERY PLAN {}SELECT * FROM e", edges_by_id(docs));
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map(
+                    named_params! {":pid": PID, ":ctx": true, ":inc": false, ":ids": "[]"},
+                    |r| r.get(3),
+                )
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for step in &plan {
+                let edge_table = ["candidate", "g USING", "graph_edges"]
+                    .iter()
+                    .any(|t| step.contains(t));
+                assert!(
+                    !(edge_table
+                        && step.contains("graph_edges_")
+                        && step.ends_with("(project_id=?)")),
+                    "every edge of the project is read: {step}\n{plan:#?}"
+                );
+            }
+        }
+    }
+
+    const OTHER: &str = "00000000-0000-7000-8000-0000000000bb";
+
+    /// Every kind of row the id read has to filter, in two projects that share edge ids.
+    fn mixed() -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        db.write(|conn| {
+            for pid in [PID, OTHER] {
+                conn.execute(
+                    "INSERT INTO projects(id,title,visibility,owner_id) VALUES(?1,'P','private',?1)",
+                    [pid],
+                )?;
+                let nodes: Vec<SeedRow> = (0..400)
+                    .map(|i| SeedRow {
+                        id: seed_id(1, i),
+                        ty: if i == 7 { "document_page" } else { "symbol" }.into(),
+                        title: format!("{pid} {i}"),
+                        aliases: vec![],
+                        lifecycle: "active".into(),
+                        body: String::new(),
+                        properties: None,
+                        namespace: None,
+                    })
+                    .collect();
+                seed_rows(conn, pid, pid, &nodes)?;
+                let edges: Vec<SeedEdge> = (0..400)
+                    .map(|i| {
+                        let to = seed_id(1, (i + 1) % 400);
+                        (seed_id(2, i), seed_id(1, i), to, "supports".into())
+                    })
+                    .collect();
+                seed_edges(conn, pid, pid, &edges)?;
+                // Unmarked nodes stay hidden from a reader without project context.
+                for i in (0..400).filter(|i| i % 11 != 0) {
+                    conn.execute(
+                        "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,set_at,graph_revision) VALUES(?1,?2,'human',?1,'2026-01-01T00:00:00.000Z',1)",
+                        [pid, &seed_id(1, i)],
+                    )?;
+                }
+            }
+            // Edge 1 has three revisions, edge 2 is superseded, node 20 is superseded.
+            for (edge, revision, lifecycle) in
+                [(1, 2, "active"), (1, 3, "active"), (2, 2, "superseded")]
+            {
+                conn.execute(
+                    "INSERT INTO graph_edges(project_id,id,revision,type,from_id,to_id,properties,derivation,lifecycle,reason,created_by,contribution_id,graph_revision)
+                     SELECT project_id,id,?3,type,from_id,to_id,'{\"v\":2}',derivation,?4,'r',created_by,contribution_id,graph_revision FROM graph_edges WHERE project_id=?1 AND id=?2 AND revision=1",
+                    rusqlite::params![PID, seed_id(2, edge), revision, lifecycle],
+                )?;
+                conn.execute(
+                    "UPDATE graph_edge_heads SET revision=?3 WHERE project_id=?1 AND id=?2",
+                    rusqlite::params![PID, seed_id(2, edge), revision],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO graph_nodes(project_id,id,revision,type,title,body,aliases,namespace,client_key,properties,derivation,lifecycle,reason,created_by,contribution_id,graph_revision)
+                 SELECT project_id,id,2,type,title,body,aliases,namespace,client_key,properties,derivation,'superseded','r',created_by,contribution_id,graph_revision FROM graph_nodes WHERE project_id=?1 AND id=?2",
+                [PID, &seed_id(1, 20)],
+            )?;
+            conn.execute(
+                "UPDATE graph_node_heads SET revision=2 WHERE project_id=?1 AND id=?2",
+                [PID, &seed_id(1, 20)],
+            )?;
+            for ordinal in [0, 1] {
+                conn.execute(
+                    "INSERT INTO graph_edge_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,1,?3,?4)",
+                    rusqlite::params![
+                        PID,
+                        seed_id(2, 30),
+                        ordinal,
+                        if ordinal == 0 { r#"{"kind":"url"}"# } else { r#"{"kind":"repo"}"# }
+                    ],
+                )?;
+            }
+            Ok::<_, rusqlite::Error>(())
+        })
+        .unwrap();
+        db
+    }
+
+    fn rows(conn: &Connection, sql: &str, ids: &str, ctx: bool, inc: bool) -> Vec<Vec<String>> {
+        let mut stmt = conn
+            .prepare(&format!("{sql}SELECT * FROM e ORDER BY id"))
+            .unwrap();
+        let names: Vec<String> = stmt.column_names().map(|c| c.to_string()).collect();
+        let found = stmt
+            .query_map(
+                named_params! {":pid": PID, ":ctx": ctx, ":inc": inc, ":ids": ids},
+                |r| {
+                    (0..names.len())
+                        .map(|i| {
+                            r.get::<_, rusqlite::types::Value>(i)
+                                .map(|v| format!("{}={v:?}", names[i]))
+                        })
+                        .collect()
+                },
+            )
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        found
+    }
+
+    #[test]
+    fn edges_by_id_returns_what_the_id_filter_returns() {
+        let db = mixed();
+        let conn = db.writer();
+        // The query `edges_by_id` replaced.
+        let oracle = |docs| {
+            let filter = |a: &str| format!("{a}.id IN (SELECT value FROM json_each(:ids))");
+            let nodes = edge_candidates(filter, "0", false);
+            graph_visibility(docs, &filter("g"), &nodes, "", false)
+        };
+        let e = |i| seed_id(2, i);
+        // 1 and 2: revisions; 6 and 7: document endpoint; 19 and 20: superseded node; 30: repo.
+        let special: Vec<String> = [1, 2, 6, 7, 10, 19, 20, 30].map(e).to_vec();
+        let lists: [Vec<String>; 6] = [
+            vec![],
+            vec![e(1)],
+            (0..300).map(e).collect(),
+            vec![e(3), e(3), e(1), e(1)],
+            vec![e(9999), "nope".into(), e(4)],
+            special,
+        ];
+        let mut sizes = std::collections::BTreeSet::new();
+        for ids in &lists {
+            let ids = serde_json::to_string(ids).unwrap();
+            for (ctx, inc, docs) in (0..8).map(|b| (b & 1 > 0, b & 2 > 0, b & 4 > 0)) {
+                let want = rows(&conn, &oracle(docs), &ids, ctx, inc);
+                let got = rows(&conn, &edges_by_id(docs), &ids, ctx, inc);
+                assert_eq!(got, want, "ctx={ctx} inc={inc} docs={docs} ids={ids}");
+                sizes.insert(got.len());
+            }
+        }
+        assert!(sizes.len() > 6, "the filters never bit: {sizes:?}");
     }
 }

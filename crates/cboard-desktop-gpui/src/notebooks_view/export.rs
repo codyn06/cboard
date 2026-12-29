@@ -463,7 +463,7 @@ pub(crate) fn notebook_sheet(
     }
     let paint = build_paint(page, hidden);
     let mut items = page_background(project, page);
-    items.extend(paint.highlights.iter().map(ink));
+    items.extend(paint.highlights.strokes.iter().map(ink));
     for (i, block) in page.blocks.iter().enumerate() {
         let size = block_text_px(block);
         // The box's border and padding, as `text_box` lays it out.
@@ -483,7 +483,7 @@ pub(crate) fn notebook_sheet(
             clip: None,
         }));
     }
-    items.extend(paint.pens.iter().map(ink));
+    items.extend(paint.pens.strokes.iter().map(ink));
     Ok(Sheet {
         view: Rect::new(0.0, 0.0, page.w, page.h),
         background: Some(color(paper(AppThemeMode::Light).sheet)),

@@ -3,7 +3,7 @@
 //! visibility CTEs of `visibility.rs`. Results are the JSON objects the Node API returns.
 
 use super::search::{self, FtsQuery, Strict};
-use super::visibility::{edge_base, edge_candidates, graph_visibility};
+use super::visibility::{edge_base, edge_candidates, edges_by_id, graph_visibility};
 use super::*;
 use cboard_core::graph::registry::CLOSED_STATUSES;
 use serde_json::{json, Map};
@@ -142,6 +142,17 @@ impl Session<'_> {
             edge_json,
         )
     }
+}
+
+/// One batch of edge head ids after `:scan`, in id order.
+fn edge_page_sql() -> String {
+    // A bare `g.id>` bound, not `:scan IS NULL OR`, so the index seeks past the batches already read.
+    format!(
+        "SELECT g.id FROM graph_edge_heads h JOIN graph_edges g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision
+         WHERE g.project_id=:pid AND (:ns IS NULL OR json_extract(g.properties,'$.contextNamespace')=:ns)
+         AND g.id>coalesce(:scan,'') AND (:since IS NULL OR g.graph_revision>:since)
+         AND (:inc OR g.lifecycle='active') ORDER BY g.id LIMIT {EDGE_PAGE_SIZE}"
+    )
 }
 
 /// Rows of `list` are measured once; the size is the size of the other fields plus each list's
@@ -622,24 +633,29 @@ impl<'a> Reader<'a> {
             while more && rows.len() <= limit as usize && round < rounds {
                 round += 1;
                 let page = s.rows(
-                    &format!(
-                        "SELECT g.id FROM graph_edge_heads h JOIN graph_edges g ON g.project_id=h.project_id AND g.id=h.id AND g.revision=h.revision
-                         WHERE g.project_id=:pid AND (:ns IS NULL OR json_extract(g.properties,'$.contextNamespace')=:ns)
-                         AND (:scan IS NULL OR g.id>:scan) AND (:since IS NULL OR g.graph_revision>:since)
-                         AND (:inc OR g.lifecycle='active') ORDER BY g.id LIMIT {EDGE_PAGE_SIZE}"
-                    ),
-                    vec![(":ns", opt_text(namespace)), (":scan", opt_text(scanned.as_deref())), (":since", opt_int(since))],
+                    &edge_page_sql(),
+                    vec![
+                        (":ns", opt_text(namespace)),
+                        (":scan", opt_text(scanned.as_deref())),
+                        (":since", opt_int(since)),
+                    ],
                     |r| Ok(r.get::<_, String>(0)?),
                 )?;
                 more = page.len() == EDGE_PAGE_SIZE;
-                let Some(last) = page.last().cloned() else { break };
+                let Some(last) = page.last().cloned() else {
+                    break;
+                };
                 scanned = Some(last);
-                let filter = |a: &str| format!("{a}.id IN (SELECT value FROM json_each(:ids))");
-                let sql = graph_visibility(has_docs(layers), &filter("g"), &edge_candidates(filter, "0", false), "", false)
-                    + "SELECT * FROM e ORDER BY id";
+                let sql = edges_by_id(has_docs(layers)) + "SELECT * FROM e ORDER BY id";
                 let found = s.rows(&sql, vec![(":ids", list(Some(&page)))], edge_json)?;
                 // Project before sizing, so the budget measures what is sent.
-                rows.extend(found.into_iter().map(|e| if skeleton { project(e, &SKELETON_EDGE_KEYS) } else { e }));
+                rows.extend(found.into_iter().map(|e| {
+                    if skeleton {
+                        project(e, &SKELETON_EDGE_KEYS)
+                    } else {
+                        e
+                    }
+                }));
             }
             let mut edges: Vec<Value> = Vec::new();
             let mut size = 200;
@@ -652,11 +668,19 @@ impl<'a> Reader<'a> {
                 edges.push(row.clone());
             }
             if edges.is_empty() && !rows.is_empty() {
-                return Err(GraphError::api(413, "edge_too_large", "Edge exceeds read budget."));
+                return Err(GraphError::api(
+                    413,
+                    "edge_too_large",
+                    "Edge exceeds read budget.",
+                ));
             }
             let unscanned = more && rows.len() <= limit as usize;
             let truncated = rows.len() > edges.len() || unscanned;
-            let next = if edges.len() < rows.len() { edges.last().map(|e| id_of(e).to_owned()) } else { scanned };
+            let next = if edges.len() < rows.len() {
+                edges.last().map(|e| id_of(e).to_owned())
+            } else {
+                scanned
+            };
             let mut out = json!({"edges": edges, "revision": s.revision, "truncated": truncated});
             if let (true, Some(n)) = (truncated, next.filter(|n| !n.is_empty())) {
                 out["nextCursor"] = n.into();
@@ -976,4 +1000,32 @@ fn has_from_to(kept: &std::collections::HashSet<&str>, e: &Value) -> (bool, bool
         kept.contains(e["from"].as_str().unwrap_or("")),
         kept.contains(e["to"].as_str().unwrap_or("")),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{migrate::migrate, Db};
+
+    #[test]
+    fn an_edge_batch_starts_at_its_cursor() {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        let conn = db.writer();
+        let sql = format!("EXPLAIN QUERY PLAN {}", edge_page_sql());
+        let mut stmt = conn.prepare(&sql).unwrap();
+        // The plan does not depend on the bound values.
+        for i in 1..=stmt.parameter_count() {
+            stmt.raw_bind_parameter(i, "x").unwrap();
+        }
+        let mut rows = stmt.raw_query();
+        let mut plan = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            plan.push(row.get::<_, String>(3).unwrap());
+        }
+        assert!(
+            plan.iter().any(|s| s.contains("(project_id=? AND id>?)")),
+            "{plan:#?}"
+        );
+    }
 }

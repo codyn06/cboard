@@ -417,7 +417,7 @@ pub struct DesignScene {
     children: HashMap<String, Vec<usize>>,
     /// Where the children of each placed layer are measured from.
     origins: HashMap<String, Point>,
-    /// The nodes that are not on this page: mains elsewhere and what they sit in.
+    /// Off this page, only mains, what is inside them and what they sit in.
     library: Library,
     pub index: SceneIndex,
     styles: Styles,
@@ -454,6 +454,47 @@ impl Library {
     fn get(&self, id: &str) -> Option<&SceneNode> {
         self.by_id.get(id).map(|&i| &self.nodes[i])
     }
+}
+
+/// The mains among `nodes`, what is inside them and what they sit in. Nothing else off the page
+/// is ever read, so keeping it would only cost memory and time in every edit.
+fn mains_and_around(nodes: &[&SceneNode]) -> Vec<SceneNode> {
+    let mut by_id: HashMap<&str, &SceneNode> = HashMap::new();
+    let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    for n in nodes {
+        by_id.insert(&n.id, n);
+        if let Some(p) = n.parent.as_deref() {
+            children.entry(p).or_default().push(&n.id);
+        }
+    }
+    let mains = || {
+        nodes
+            .iter()
+            .filter(|n| n.kind == SceneNodeKind::ComponentMaster.as_str())
+    };
+    // Each walk skips what it has seen, so a parent cycle ends.
+    let mut inside: HashSet<&str> = HashSet::new();
+    let mut stack: Vec<&str> = mains().map(|n| n.id.as_str()).collect();
+    while let Some(id) = stack.pop() {
+        if inside.insert(id) {
+            stack.extend(children.get(id).into_iter().flatten().copied());
+        }
+    }
+    let mut above: HashSet<&str> = HashSet::new();
+    for main in mains() {
+        let mut at = main.parent.as_deref();
+        while let Some(n) = at.and_then(|id| by_id.get(id)) {
+            if !above.insert(&n.id) {
+                break;
+            }
+            at = n.parent.as_deref();
+        }
+    }
+    nodes
+        .iter()
+        .filter(|n| inside.contains(n.id.as_str()) || above.contains(n.id.as_str()))
+        .map(|n| (*n).clone())
+        .collect()
 }
 
 /// Builds the virtual layers of the copies on the page rooted at `root`.
@@ -533,13 +574,11 @@ impl DesignScene {
         let copies = expansion.copies;
         // A copy draws and is placed by what its main gives it, not only by what it stores.
         let shown = |n: &'_ SceneNode| copies.get(&n.id).map(|c| &c.shown);
-        let library = Library::new(
-            source_nodes
-                .iter()
-                .filter(|n| n.id != root && !on_page.contains(&n.id))
-                .cloned()
-                .collect(),
-        );
+        let off_page: Vec<&SceneNode> = source_nodes
+            .iter()
+            .filter(|n| n.id != root && !on_page.contains(&n.id))
+            .collect();
+        let library = Library::new(mains_and_around(&off_page));
         let all = || {
             source_nodes
                 .iter()
@@ -1662,6 +1701,63 @@ mod tests {
         assert_eq!(parse_css_color("#€€"), None);
         assert_eq!(parse_css_color("#😀😀"), None);
         assert_eq!(parse_css_color("not-a-color"), None);
+    }
+
+    #[test]
+    fn off_the_page_only_mains_and_what_is_around_them_are_kept() {
+        let node = |id: &str, kind: &str, parent: Option<&str>| SceneNode {
+            id: id.into(),
+            kind: kind.into(),
+            parent: parent.map(str::to_owned),
+            position: 0,
+            title: String::new(),
+            text: String::new(),
+            meta: json!({"x": 0.0, "y": 0.0, "w": 10.0, "h": 10.0}),
+        };
+        let nodes = [
+            node("page", "SpatialCanvas", None),
+            node("shown", "Frame", Some("page")),
+            node("other", "SpatialCanvas", None),
+            node("holder", "Frame", Some("other")),
+            node("main", "ComponentMaster", Some("holder")),
+            node("part", "Frame", Some("main")),
+            node("beside", "Frame", Some("holder")),
+            node("plain", "Frame", Some("other")),
+            node("book", "NotebookDoc", None),
+            node("sheet", "SpatialCanvas", Some("book")),
+            node("block", "RichBlock", Some("sheet")),
+            // A parent cycle with a main in it must end.
+            node("a", "ComponentMaster", Some("b")),
+            node("b", "Frame", Some("a")),
+        ];
+        let scene = DesignScene::from_nodes("page", false, &nodes);
+        let kept = |s: &DesignScene| {
+            let mut ids: Vec<String> = s.library.nodes.iter().map(|n| n.id.clone()).collect();
+            ids.sort();
+            ids
+        };
+        let want = ["a", "b", "holder", "main", "other", "part"];
+        assert_eq!(kept(&scene), want);
+        assert_eq!(scene.page_of("main").as_deref(), Some("other"));
+
+        // Edits under kept library nodes work as before.
+        let ops: Vec<SceneOp> = serde_json::from_value(json!([
+            {"op": "create", "kind": "Frame", "client_id": "new", "parent": "main", "meta": {}},
+            {"op": "move", "node": "shown", "parent": "holder"}
+        ]))
+        .unwrap();
+        let edited = scene.apply_ops(&ops, &[]);
+        assert_eq!(
+            SceneSnapshot::children(&edited, Some("main")),
+            ["part", "local-tmp-0@0"]
+        );
+        assert!(edited.get("shown").is_none());
+        let back: Vec<SceneOp> =
+            serde_json::from_value(json!([{"op": "delete", "node": "main"}])).unwrap();
+        let gone = edited.apply_ops(&back, &[]);
+        assert!(["main", "part", "local-tmp-0@0"]
+            .iter()
+            .all(|id| SceneSnapshot::node(&gone, id).is_none()));
     }
 
     #[test]

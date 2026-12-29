@@ -19,9 +19,18 @@ use gpui_kit::{
     CursorStyle, DispatchPhase, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, PinchEvent,
     Pixels, Point, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _,
-    TextAlign, TextRun, Window,
+    Task, TextAlign, TextRun, Window,
 };
-use std::{cell::Cell, cmp::Reverse, collections::HashSet, rc::Rc};
+use std::{
+    cell::Cell,
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
 
 pub(super) struct Pick(pub Option<String>);
 pub const BASE_NODE_SIZE_MULTIPLIER: f64 = 2.0;
@@ -37,7 +46,64 @@ struct Drag {
     moved: bool,
 }
 
+/// What the camera was last asked to show, to be done again on the final positions.
+enum Aim {
+    Fit,
+    Node(String),
+}
+
+/// A layout being computed in the background.
+struct Job {
+    generation: u64,
+    /// Set on drop, so a computation already running gives up.
+    stop: Arc<AtomicBool>,
+    /// The only nodes the result may place; `None` for all of them.
+    moves: Option<HashSet<String>>,
+    /// Dropping it cancels the computation.
+    _task: Option<Task<()>>,
+    /// A whole-graph layout, not only the new nodes.
+    full: bool,
+    /// Nothing laid out has been shown yet, so only seeds could be drawn.
+    first: bool,
+    /// Nodes still on their seeds.
+    unsettled: HashSet<String>,
+    /// Nodes the user placed since the start; the result must not move them.
+    dragged: HashSet<String>,
+    /// With the camera it left, to tell whether something else moved it since.
+    aim: Option<(Aim, Camera)>,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+enum Work {
+    Full,
+    New(HashSet<usize>),
+    Warm,
+}
+
+impl Work {
+    fn run(self, mut layout: ForceLayout, stop: &AtomicBool) -> ForceLayout {
+        let stop = || stop.load(Ordering::Relaxed);
+        let ticks = if layout.len() > 250 { 130 } else { 180 };
+        match self {
+            Work::Full => layout.converge_full_until(&stop),
+            Work::New(movable) => layout.settle_new_until(&movable, ticks, &stop),
+            Work::Warm => {
+                layout.warm_start_until(ticks, &stop);
+                layout.resolve_collisions(None, 4, 1.0);
+            }
+        }
+        layout
+    }
+}
+
 pub(super) struct Plot {
+    job: Option<Job>,
+    generation: u64,
     pub layout: ForceLayout,
     pub(super) nodes: Vec<GraphSkeletonNode>,
     pub(super) camera: Camera,
@@ -59,6 +125,8 @@ impl EventEmitter<Pick> for Plot {}
 impl Plot {
     pub fn new(mode: AppThemeMode) -> Self {
         Self {
+            job: None,
+            generation: 0,
             layout: ForceLayout::default(),
             nodes: vec![],
             camera: Camera::new(World::new(0., 0.), 1.),
@@ -77,6 +145,15 @@ impl Plot {
             mode,
         }
     }
+    /// A layout for the shown nodes is being computed in the background.
+    ///
+    /// INV: `layout.ids`, edges and selection are current as soon as a sync returns; only positions
+    /// arrive later, matched by node id, and never move a node the user dragged meanwhile.
+    #[cfg(test)]
+    pub fn is_settling(&self) -> bool {
+        self.job.is_some()
+    }
+
     #[cfg(test)]
     pub fn sync(
         &mut self,
@@ -84,7 +161,9 @@ impl Plot {
         edges: &[GraphSkeletonEdge],
         selection: Option<&str>,
     ) {
-        self.sync_with_layout(nodes, edges, selection, false);
+        if let Some((work, layout)) = self.apply_sync(nodes, edges, selection, false) {
+            self.arrive(work.run(layout, &AtomicBool::new(false)));
+        }
     }
 
     pub fn sync_with_layout(
@@ -93,7 +172,62 @@ impl Plot {
         edges: &[GraphSkeletonEdge],
         selection: Option<&str>,
         full_layout: bool,
+        cx: &mut Context<Self>,
     ) {
+        let Some((work, layout)) = self.apply_sync(nodes, edges, selection, full_layout) else {
+            return;
+        };
+        // Nothing to arrange: not worth a frame without the node.
+        if layout.len() <= 1 {
+            let aim = self.arrive(work.run(layout, &AtomicBool::new(false)));
+            self.aim_again(aim);
+            return;
+        }
+        self.spawn_job(work, layout, cx);
+    }
+
+    /// Computes the open job in the background.
+    fn spawn_job(&mut self, work: Work, layout: ForceLayout, cx: &mut Context<Self>) {
+        let Some(job) = self.job.as_ref() else {
+            return;
+        };
+        let stop = job.stop.clone();
+        let generation = self.generation;
+        let task = cx.spawn(async move |this, cx| {
+            let done = cx
+                .background_executor()
+                .spawn(async move { work.run(layout, &stop) })
+                .await;
+            let _ = this.update(cx, |plot, cx| {
+                if plot.job.as_ref().map(|job| job.generation) == Some(generation) {
+                    let aim = plot.arrive(done);
+                    plot.aim_again(aim);
+                    cx.notify();
+                }
+            });
+        });
+        if let Some(job) = self.job.as_mut() {
+            job._task = Some(task);
+        }
+    }
+
+    /// Updates everything but the positions at once, and says what is left to compute.
+    fn apply_sync(
+        &mut self,
+        nodes: Vec<GraphSkeletonNode>,
+        edges: &[GraphSkeletonEdge],
+        selection: Option<&str>,
+        full_layout: bool,
+    ) -> Option<(Work, ForceLayout)> {
+        if !full_layout && self.job.is_some() && self.same_graph(&nodes, edges) {
+            // Restarting would compute the same thing, and a steady refresh would never finish.
+            self.layout.set_node_scale(self.effective_node_scale());
+            self.layout.groups = nodes.iter().map(|node| node.kind_group()).collect();
+            self.dashed_edges = dashed_edges(&nodes, edges);
+            self.nodes = nodes;
+            self.select(selection.and_then(|id| self.layout.index_of(id)));
+            return None;
+        }
         let drag_id = self
             .drag
             .and_then(|drag| drag.node)
@@ -105,34 +239,39 @@ impl Plot {
         if !was_empty {
             self.auto_fit = false;
         }
-        self.layout.sync(&nodes, edges);
+        let old = self.job.take();
+        let unsettled = old.as_ref().map(|job| job.unsettled.clone());
+        let fresh = self
+            .layout
+            .resync(&nodes, edges, &unsettled.unwrap_or_default());
         self.layout.set_node_scale(self.effective_node_scale());
-        if (full_layout || was_empty) && !nodes.is_empty() {
-            self.layout.converge_full();
+        let full = !nodes.is_empty()
+            && (full_layout || was_empty || old.as_ref().is_some_and(|job| job.full));
+        let first = was_empty || old.as_ref().is_some_and(|job| job.first);
+        let work = if full {
             if was_empty {
                 self.auto_fit = true;
             }
-        } else if self.layout.is_active() {
-            self.layout
-                .warm_start(if nodes.len() > 250 { 130 } else { 180 });
-            self.layout.resolve_collisions(None, 4, 1.0);
-        } else if self.node_size_scale > 1.0 && !nodes.is_empty() && prev_ids != self.layout.ids {
+            Some(Work::Full)
+        } else if !self.layout.is_active() {
+            None
+        } else if fresh.len() * 2 <= nodes.len() {
+            Some(Work::New(fresh.clone()))
+        } else {
+            Some(Work::Warm)
+        };
+        if work.is_none()
+            && self.node_size_scale > 1.0
+            && !nodes.is_empty()
+            && prev_ids != self.layout.ids
+        {
             // Re-showing nodes at >1x scale can reintroduce overlaps when all nodes were cached.
             let pinned = drag_id.as_deref().and_then(|id| self.layout.index_of(id));
             self.layout.resolve_collisions(pinned, 4, 1.0);
         }
         self.focus = None;
         self.hovered = hovered_id.and_then(|id| self.layout.index_of(&id));
-        let ids: HashSet<_> = nodes.iter().map(|node| node.id.as_str()).collect();
-        self.dashed_edges = edges
-            .iter()
-            .filter(|edge| {
-                edge.from != edge.to
-                    && ids.contains(edge.from.as_str())
-                    && ids.contains(edge.to.as_str())
-            })
-            .map(|edge| matches!(edge.edge_type.as_str(), "contradicts" | "supersedes"))
-            .collect();
+        self.dashed_edges = dashed_edges(&nodes, edges);
         if let Some(id) = drag_id {
             self.drag = self
                 .layout
@@ -145,6 +284,135 @@ impl Plot {
         }
         self.nodes = nodes;
         self.select(selection.and_then(|id| self.layout.index_of(id)));
+
+        let work = work?;
+        let layout = self.layout.clone();
+        // The per-frame step would only work on positions about to be replaced.
+        self.layout.alpha = 0.0;
+        self.generation += 1;
+        let moves = match &work {
+            Work::New(fresh) => Some(self.ids_of(self.layout.settle_set(fresh))),
+            _ => None,
+        };
+        let mut old = old;
+        let mut dragged = self.dragging();
+        // Nodes placed by hand stay placed, unless a whole new layout was asked for.
+        if let Some(old) = old.as_ref().filter(|_| !full_layout) {
+            dragged.extend(
+                old.dragged
+                    .iter()
+                    .filter(|id| self.layout.index_of(id).is_some())
+                    .cloned(),
+            );
+        }
+        let aim = match old.as_mut() {
+            Some(old) => old.aim.take(),
+            None => was_empty.then_some((Aim::Fit, self.camera)),
+        };
+        self.job = Some(Job {
+            generation: self.generation,
+            stop: Default::default(),
+            moves,
+            _task: None,
+            full,
+            first,
+            unsettled: self.ids_of(fresh),
+            dragged,
+            aim,
+        });
+        Some((work, layout))
+    }
+
+    fn ids_of(&self, indices: HashSet<usize>) -> HashSet<String> {
+        indices
+            .into_iter()
+            .map(|i| self.layout.ids[i].clone())
+            .collect()
+    }
+
+    /// The node in the user's hand, if any.
+    fn dragging(&self) -> HashSet<String> {
+        self.ids_of(self.drag.and_then(|drag| drag.node).into_iter().collect())
+    }
+
+    /// Whether the layout already holds exactly these nodes, in order, and these edges.
+    fn same_graph(&self, nodes: &[GraphSkeletonNode], edges: &[GraphSkeletonEdge]) -> bool {
+        let ids = &self.layout.ids;
+        if nodes.len() != ids.len() || nodes.iter().zip(ids).any(|(node, id)| node.id != *id) {
+            return false;
+        }
+        let at: HashMap<&str, usize> = ids.iter().map(String::as_str).zip(0..).collect();
+        edges
+            .iter()
+            .filter_map(|e| Some((*at.get(e.from.as_str())?, *at.get(e.to.as_str())?)))
+            .filter(|(a, b)| a != b)
+            .eq(self.layout.edges.iter().copied())
+    }
+
+    /// Takes the finished positions, and returns what the camera still has to show.
+    fn arrive(&mut self, done: ForceLayout) -> Option<(Aim, Camera)> {
+        let mut job = self.job.take()?;
+        let at: HashMap<&str, World> = done
+            .ids
+            .iter()
+            .map(String::as_str)
+            .zip(done.pos.iter().copied())
+            .collect();
+        for i in 0..self.layout.len() {
+            let id = self.layout.ids[i].as_str();
+            let meant = job.moves.as_ref().is_none_or(|ids| ids.contains(id));
+            if let Some(&p) = at.get(id).filter(|_| meant && !job.dragged.contains(id)) {
+                self.layout.set_position(i, p);
+            }
+        }
+        // The node size changed while this was being computed.
+        if done.node_scale() != self.layout.node_scale() {
+            let pinned = self.drag.and_then(|drag| drag.node);
+            self.layout.resolve_collisions(pinned, 4, 1.0);
+        }
+        job.aim.take()
+    }
+
+    fn aim_again(&mut self, aim: Option<(Aim, Camera)>) {
+        let Some((aim, camera)) = aim else {
+            return;
+        };
+        if camera != self.camera {
+            self.unpend();
+            return;
+        }
+        match aim {
+            Aim::Fit => {
+                self.focus = None;
+                self.auto_fit = true;
+            }
+            Aim::Node(id) => self.focus = self.layout.index_of(&id),
+        }
+        self.frame();
+    }
+
+    fn aim(&mut self, aim: Aim) {
+        if let Some(job) = self.job.as_mut() {
+            job.aim = Some((aim, self.camera));
+        }
+    }
+
+    /// Forgets a framing `frame` has not carried out yet.
+    fn unpend(&mut self) {
+        self.focus = None;
+        self.auto_fit = false;
+    }
+
+    /// The camera or a node was taken in hand.
+    fn drop_aim(&mut self) {
+        self.unpend();
+        if let Some(job) = self.job.as_mut() {
+            job.aim = None;
+        }
+    }
+
+    fn unshown(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.first)
     }
     pub fn clear_selection(&mut self) {
         self.select(None);
@@ -157,17 +425,20 @@ impl Plot {
         let i = self.layout.index_of(id);
         self.select(i);
         self.focus = i;
+        self.aim(Aim::Node(id.to_owned()));
         self.frame();
     }
     pub fn center_on(&mut self, id: &str) {
         if let Some(i) = self.layout.index_of(id) {
             self.focus = Some(i);
+            self.aim(Aim::Node(id.to_owned()));
             self.frame();
         }
     }
     pub fn fit(&mut self) {
         self.focus = None;
         self.auto_fit = true;
+        self.aim(Aim::Fit);
         self.frame();
     }
     pub fn zoom_in(&mut self) {
@@ -188,9 +459,19 @@ impl Plot {
     pub fn viewport_width(&self) -> f32 {
         f32::from(self.bounds.get().size.width)
     }
+    /// Shows a camera chosen elsewhere, such as a restored one.
+    pub fn set_camera(&mut self, camera: Camera) {
+        self.drop_aim();
+        self.camera = camera;
+    }
     pub fn rerun_layout(&mut self) {
         self.layout.set_node_scale(self.effective_node_scale());
         self.layout.reheat(1.);
+        // An addition still being computed would overwrite the rerun. The first layout is kept:
+        // there is nothing to show without it, and the rerun carries on from its result.
+        if !self.unshown() {
+            self.job = None;
+        }
     }
     pub fn set_node_size_scale(&mut self, scale: f64) {
         self.node_size_scale = scale.clamp(0.5, 2.0);
@@ -207,7 +488,8 @@ impl Plot {
         let b = self.bounds.get();
         let w = f64::from(f32::from(b.size.width));
         let h = f64::from(f32::from(b.size.height));
-        if w <= 0. || h <= 0. {
+        // The camera waits for real positions on first open.
+        if w <= 0. || h <= 0. || self.unshown() {
             return;
         }
         if let Some(i) = self.focus.take() {
@@ -218,6 +500,11 @@ impl Plot {
         } else if self.auto_fit {
             self.camera = fit_camera(self.layout.bounds(self.effective_node_scale()), w, h, 56.);
             self.auto_fit = self.layout.is_empty();
+        } else {
+            return;
+        }
+        if let Some((_, camera)) = self.job.as_mut().and_then(|job| job.aim.as_mut()) {
+            *camera = self.camera;
         }
     }
     fn local(&self, p: Point<Pixels>) -> World {
@@ -225,6 +512,9 @@ impl Plot {
         World::new(f32::from(v.x).into(), f32::from(v.y).into())
     }
     fn hit(&self, point: World) -> Option<usize> {
+        if self.unshown() {
+            return None;
+        }
         self.layout.hit_test(
             self.camera.screen_to_world(point),
             self.camera.zoom(),
@@ -268,7 +558,12 @@ impl Plot {
             return false;
         }
         drag.moved = true;
+        self.drop_aim();
         if let Some(i) = drag.node {
+            if let Some(job) = self.job.as_mut() {
+                job.dragged.insert(self.layout.ids[i].clone());
+                job.unsettled.remove(&self.layout.ids[i]);
+            }
             self.layout
                 .set_position(i, self.camera.screen_to_world(point));
             self.layout.reheat(0.18);
@@ -336,10 +631,14 @@ impl Plot {
     fn zoom_at(&mut self, anchor: World, factor: f64) {
         self.focus = None;
         self.auto_fit = false;
+        self.drop_aim();
         self.camera.zoom_at(anchor, factor);
         self.hovered = self.hit(anchor);
     }
     fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        if self.unshown() {
+            return;
+        }
         let dark = self.mode.is_dark();
         let zoom = self.camera.zoom();
         let background = graph_background(dark);
@@ -672,6 +971,20 @@ impl Plot {
     }
 }
 
+/// Which of the drawn edges are dashed, in the layout's edge order.
+fn dashed_edges(nodes: &[GraphSkeletonNode], edges: &[GraphSkeletonEdge]) -> Vec<bool> {
+    let ids: HashSet<_> = nodes.iter().map(|node| node.id.as_str()).collect();
+    edges
+        .iter()
+        .filter(|edge| {
+            edge.from != edge.to
+                && ids.contains(edge.from.as_str())
+                && ids.contains(edge.to.as_str())
+        })
+        .map(|edge| matches!(edge.edge_type.as_str(), "contradicts" | "supersedes"))
+        .collect()
+}
+
 fn quad_bezier(p0: Point<Pixels>, p1: Point<Pixels>, p2: Point<Pixels>, t: f32) -> Point<Pixels> {
     let u = 1.0 - t;
     p0 * (u * u) + p1 * (2.0 * u * t) + p2 * (t * t)
@@ -740,7 +1053,8 @@ fn truncate_label_to(title: &str, max_chars: usize) -> String {
 impl Render for Plot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let pinned = self.drag.and_then(|drag| drag.node);
-        if self.layout.step(pinned) {
+        // Seeds that are not shown need no steps, and the reheat must still be there on arrival.
+        if !self.unshown() && self.layout.step(pinned) {
             window.request_animation_frame();
         }
         self.frame();
@@ -1141,5 +1455,251 @@ mod tests {
         // Re-sync without "b" clears hover cleanly.
         plot.sync(vec![a], &[], None);
         assert_eq!(plot.hovered, None);
+    }
+
+    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+
+    fn graph(n: usize) -> (Vec<GraphSkeletonNode>, Vec<GraphSkeletonEdge>) {
+        let node = |i: usize| json!({"id": format!("n{i}"), "type": "decision"});
+        let edge = |i: usize| {
+            json!({"id": format!("e{i}"), "type": "supports",
+                "from": format!("n{i}"), "to": format!("n{}", i / 2)})
+        };
+        (
+            serde_json::from_value((0..n).map(node).collect()).unwrap(),
+            serde_json::from_value((1..n).map(edge).collect()).unwrap(),
+        )
+    }
+
+    fn plot(cx: &mut TestAppContext) -> Entity<Plot> {
+        let plot = cx.new(|_| Plot::new(AppThemeMode::Light));
+        plot.update(cx, |p, _| {
+            p.bounds
+                .set(bounds(point(px(0.), px(0.)), size(px(800.), px(600.))))
+        });
+        plot
+    }
+
+    fn sync(plot: &Entity<Plot>, cx: &mut TestAppContext, n: usize, selection: Option<&str>) {
+        let (nodes, edges) = graph(n);
+        plot.update(cx, |p, cx| {
+            p.sync_with_layout(nodes, &edges, selection, false, cx)
+        });
+    }
+
+    fn direct(n: usize) -> ForceLayout {
+        let (nodes, edges) = graph(n);
+        let mut layout = ForceLayout::default();
+        layout.sync(&nodes, &edges);
+        layout.set_node_scale(BASE_NODE_SIZE_MULTIPLIER);
+        layout.converge_full();
+        layout
+    }
+
+    #[gpui_kit::test]
+    fn the_later_of_two_syncs_wins(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 30, None);
+        sync(&plot, cx, 40, Some("n3"));
+        cx.run_until_parked();
+        plot.update(cx, |p, _| {
+            assert!(!p.is_settling());
+            // The same positions as converging directly, from fresh seeds.
+            assert_eq!(p.layout.pos, direct(40).pos);
+            assert_eq!(p.selected, Some(3), "selection survives");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_node_removed_while_settling_stays_removed(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 40, None);
+        sync(&plot, cx, 20, None);
+        cx.run_until_parked();
+        plot.update(cx, |p, _| assert_eq!(p.layout.pos, direct(20).pos));
+    }
+
+    #[gpui_kit::test]
+    fn zero_and_one_node_start_no_job(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        for n in [0, 1, 0] {
+            sync(&plot, cx, n, None);
+            plot.update(cx, |p, _| assert!(!p.is_settling(), "{n} nodes"));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_node_dragged_while_settling_keeps_its_place(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 30, None);
+        cx.run_until_parked();
+        // An addition keeps the old nodes on screen, so one of them can be dragged.
+        sync(&plot, cx, 33, None);
+        let placed = plot.update(cx, |p, _| {
+            assert!(p.is_settling());
+            let at = p.camera.world_to_screen(p.layout.pos[0]);
+            p.start(at, MouseButton::Left);
+            let i = p.drag.unwrap().node.expect("a node is under the pointer");
+            p.motion(World::new(at.x + 90., at.y + 70.));
+            p.release(World::new(at.x + 90., at.y + 70.), MouseButton::Left, true);
+            (i, p.layout.pos[i])
+        });
+        cx.run_until_parked();
+        plot.update(cx, |p, _| {
+            assert!(!p.is_settling());
+            assert_eq!(p.layout.pos[placed.0], placed.1);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_pan_while_settling_keeps_the_camera(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 30, None);
+        let camera = plot.update(cx, |p, _| {
+            p.start(World::new(10., 10.), MouseButton::Left);
+            p.motion(World::new(60., 40.));
+            p.release(World::new(60., 40.), MouseButton::Left, true);
+            p.camera
+        });
+        cx.run_until_parked();
+        plot.update(cx, |p, _| assert_eq!(p.camera, camera));
+    }
+
+    #[gpui_kit::test]
+    fn a_fit_or_jump_while_settling_frames_the_final_positions(cx: &mut TestAppContext) {
+        for jump in [false, true] {
+            let plot = plot(cx);
+            sync(&plot, cx, 30, None);
+            plot.update(cx, |p, _| if jump { p.jump("n7") } else { p.fit() });
+            cx.run_until_parked();
+            plot.update(cx, |p, _| {
+                if jump {
+                    let at = p.camera.world_to_screen(p.layout.pos[7]);
+                    assert!((at.x - 400.).abs() < 1e-6 && (at.y - 300.).abs() < 1e-6);
+                } else {
+                    let all = p.layout.bounds(p.effective_node_scale());
+                    assert_eq!(p.camera, fit_camera(all, 800., 600., 56.));
+                }
+            });
+        }
+    }
+
+    /// Drags node `i` by (90, 70) screen pixels and returns where it was left.
+    fn drag(p: &mut Plot, i: usize) -> World {
+        let at = p.camera.world_to_screen(p.layout.pos[i]);
+        p.start(at, MouseButton::Left);
+        p.drag.as_mut().unwrap().node = Some(i);
+        let to = World::new(at.x + 90., at.y + 70.);
+        p.motion(to);
+        p.release(to, MouseButton::Left, true);
+        p.layout.pos[i]
+    }
+
+    #[gpui_kit::test]
+    fn a_finished_drag_survives_a_replaced_job(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 10, None);
+        cx.run_until_parked();
+        sync(&plot, cx, 30, None);
+        let at = plot.update(cx, |p, _| drag(p, 0));
+        sync(&plot, cx, 31, None);
+        cx.run_until_parked();
+        plot.update(cx, |p, _| assert_eq!(p.layout.pos[0], at));
+    }
+
+    #[gpui_kit::test]
+    fn a_cancelled_aim_leaves_nothing_pending(cx: &mut TestAppContext) {
+        for how in ["zoom", "restore", "set directly"] {
+            let plot = plot(cx);
+            sync(&plot, cx, 30, None);
+            let camera = plot.update(cx, |p, _| {
+                p.jump("n7");
+                let other = Camera::new(World::new(500., 500.), 0.5);
+                match how {
+                    "zoom" => p.zoom_in(),
+                    "restore" => p.set_camera(other),
+                    _ => p.camera = other,
+                }
+                p.camera
+            });
+            cx.run_until_parked();
+            plot.update(cx, |p, _| {
+                p.frame();
+                assert_eq!(p.camera, camera, "{how}");
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_pending_fit_frames_a_single_node(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 30, None);
+        plot.update(cx, |p, _| p.fit());
+        sync(&plot, cx, 1, None);
+        plot.update(cx, |p, _| {
+            let all = p.layout.bounds(p.effective_node_scale());
+            assert_eq!(p.camera, fit_camera(all, 800., 600., 56.));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn neighbours_that_followed_a_drag_do_not_snap_back(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 30, None);
+        cx.run_until_parked();
+        sync(&plot, cx, 31, None);
+        let followed = plot.update(cx, |p, _| {
+            drag(p, 0);
+            for _ in 0..20 {
+                p.layout.step(None);
+            }
+            p.layout.pos.clone()
+        });
+        cx.run_until_parked();
+        plot.update(cx, |p, _| {
+            let near = p.layout.neighborhood(30);
+            for i in (0..30).filter(|i| !near.contains(i)) {
+                assert_eq!(p.layout.pos[i], followed[i], "node {i}");
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_rerun_during_a_job_is_not_lost(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 30, None);
+        plot.update(cx, |p, _| p.rerun_layout());
+        cx.run_until_parked();
+        plot.update(cx, |p, _| {
+            assert_eq!(p.layout.pos, direct(30).pos);
+            assert_eq!(p.layout.alpha, 1.0, "the first layout arrives, then reruns");
+        });
+        plot.update(cx, |p, _| p.layout.alpha = 0.0);
+        sync(&plot, cx, 31, None);
+        let before = plot.update(cx, |p, _| {
+            p.rerun_layout();
+            p.layout.pos.clone()
+        });
+        cx.run_until_parked();
+        plot.update(cx, |p, _| {
+            assert!(!p.is_settling());
+            assert_eq!(p.layout.pos, before, "nothing overwrites the rerun");
+            assert_eq!(p.layout.alpha, 1.0);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn an_identical_sync_keeps_the_running_job(cx: &mut TestAppContext) {
+        let plot = plot(cx);
+        sync(&plot, cx, 30, None);
+        let generation = plot.update(cx, |p, _| p.generation);
+        sync(&plot, cx, 30, Some("n3"));
+        plot.update(cx, |p, _| {
+            assert_eq!(p.generation, generation);
+            assert!(p.is_settling());
+            assert_eq!(p.selected, Some(3));
+        });
+        cx.run_until_parked();
+        plot.update(cx, |p, _| assert_eq!(p.layout.pos, direct(30).pos));
     }
 }

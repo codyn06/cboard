@@ -170,33 +170,8 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
                 .collect::<Result<_, _>>()?;
             let truncated = nodes.len() > MAX_READ_ROWS;
             nodes.truncate(MAX_READ_ROWS);
-            let mut canvases = conn.prepare(&format!(
-                "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
-                   AND kind = 'SpatialCanvas' AND parent_id IS NULL
-                   AND json_extract(meta, '$.legacy_id') IS NULL
-                 ORDER BY position LIMIT {MAX_CANVASES}"
-            ))?;
-            let canvases: Vec<String> = canvases
-                .query_map([&id], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            // #286: root canvases of the design workspace, first by position.
-            let mut designs = conn.prepare(&format!(
-                "SELECT node_id, title FROM scene_nodes WHERE project_id = ?1 AND valid = 1
-                   AND kind = 'SpatialCanvas' AND parent_id IS NULL
-                   AND json_extract(meta, '$.legacy_id') IS NULL
-                   AND json_extract(meta, '$.surface') = 'design'
-                 ORDER BY position LIMIT {MAX_CANVASES}"
-            ))?;
-            let pages: Vec<(String, String)> = designs
-                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            let designs: Vec<&str> = pages.iter().map(|(id, _)| id.as_str()).collect();
-            let design_pages: Vec<Value> = pages
-                .iter()
-                .map(|(id, title)| json!({"id": id, "title": title}))
-                .collect();
-            let mut body = json!({"nodes": nodes, "truncated": truncated, "canvases": canvases,
-                "designs": designs, "design_pages": design_pages});
+            let mut body = json!({"nodes": nodes, "truncated": truncated});
+            add_page_lists(conn, &id, &mut body)?;
             components::add(conn, &id, &mut body)?;
             Ok(body)
         })
@@ -282,6 +257,54 @@ pub async fn notebooks(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let principal = Principal::Human { id: call.actor() };
     let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
     let body = blocking(&call.st, move |st| st.read(|conn| notebook_list(conn, &id))).await?;
+    Ok(Reply::ok(body))
+}
+
+/// Adds `canvases`, `designs` and `design_pages`; one place, so both reads list the same pages.
+fn add_page_lists(conn: &Connection, project: &str, body: &mut Value) -> ApiResult<()> {
+    let mut canvases = conn.prepare(&format!(
+        "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
+           AND kind = 'SpatialCanvas' AND parent_id IS NULL
+           AND json_extract(meta, '$.legacy_id') IS NULL
+         ORDER BY position LIMIT {MAX_CANVASES}"
+    ))?;
+    let canvases: Vec<String> = canvases
+        .query_map([project], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    // #286: root canvases of the design workspace, first by position.
+    let mut designs = conn.prepare(&format!(
+        "SELECT node_id, title FROM scene_nodes WHERE project_id = ?1 AND valid = 1
+           AND kind = 'SpatialCanvas' AND parent_id IS NULL
+           AND json_extract(meta, '$.legacy_id') IS NULL
+           AND json_extract(meta, '$.surface') = 'design'
+         ORDER BY position LIMIT {MAX_CANVASES}"
+    ))?;
+    let pages: Vec<(String, String)> = designs
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    body["canvases"] = json!(canvases);
+    body["designs"] = json!(pages.iter().map(|(id, _)| id).collect::<Vec<_>>());
+    body["design_pages"] = pages
+        .iter()
+        .map(|(id, title)| json!({"id": id, "title": title}))
+        .collect();
+    Ok(())
+}
+
+/// `GET /v1/projects/:id/scene/pages`: the page lists of [`get`] without any node, so the app
+/// can pick the page to open before it reads one (#451). Access as [`get`].
+pub async fn pages(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    let principal = Principal::Human { id: call.actor() };
+    let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
+    let body = blocking(&call.st, move |st| {
+        st.read(|conn| {
+            let mut body = json!({});
+            add_page_lists(conn, &id, &mut body)?;
+            Ok(body)
+        })
+    })
+    .await?;
     Ok(Reply::ok(body))
 }
 
