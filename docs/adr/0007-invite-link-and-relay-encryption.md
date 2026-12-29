@@ -1,12 +1,12 @@
 ---
-status: proposed
+status: accepted
 ---
 # One new invite link, and encrypted relay rooms
 
 On 2026-12-29 the owner decided that the invite link changes once for both #435 (encryption) and
-#485 (notes only, [ADR 0006](0006-mobile-scope.md)), and that encryption is designed now and built
-after the Mobile readiness milestone. **The technical design below still needs the owner's
-approval.** Until encryption is built, the relay stores projects unencrypted
+#485 (notes only, [ADR 0006](0006-mobile-scope.md)), and accepted the design below with the four
+decisions at the end. Nothing here is built yet. Encryption is built after the Mobile readiness
+milestone, and until then the relay stores projects unencrypted
 ([product definition](../product-definition.md), section 9).
 
 ## Today
@@ -149,13 +149,10 @@ one unnoticed. A client warns when the relay's numbers go backwards.
 | A password instead of a key in the link | A password is weak and one more step |
 | A key for each person | A separate, larger project |
 
-## Open questions for the owner
+## Decided by the owner, 2026-12-29
 
-1. **Should the title be in the link?** Whoever sees the link sees it. Recommended: yes, the link
-   already gives access to the whole project.
-2. **Should the relay keep one replaced snapshot generation?** It costs up to twice the storage.
-   Recommended: yes.
-3. **Should newly shared projects be encrypted by default?** Recommended: yes, once every current
-   version supports it.
-4. **Should the app warn about old unencrypted rooms?** Recommended: yes, with an offer to share
-   again and no automatic change.
+1. The link carries the project's title, although whoever sees the link sees it.
+2. The relay keeps one replaced snapshot generation, which costs up to about twice the storage.
+3. Newly shared projects are encrypted by default once every current version supports it.
+4. The app warns about old unencrypted rooms and offers to share again. It changes nothing
+   automatically.
