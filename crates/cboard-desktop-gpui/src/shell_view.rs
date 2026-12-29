@@ -487,7 +487,12 @@ struct QueuedSceneWrite {
     ops: Vec<SceneOp>,
     kind: WriteKind,
     optimistically_applied: bool,
+    built: Option<BuiltScene>,
 }
+
+/// An optimistic scene with the one it was built from. When the latter is still the confirmed
+/// scene at the reply, the former is the new one: such a write creates nothing.
+type BuiltScene = (Arc<DesignScene>, Arc<DesignScene>);
 
 /// How long a closing window waits for its last writes before it asks.
 const CLOSE_WAIT: Duration = Duration::from_secs(5);
@@ -582,6 +587,7 @@ pub struct CboardApp {
     in_flight_creates: bool,
     /// Whether it also puts existing layers in a new one, which changes what their x and y mean.
     in_flight_regroups: bool,
+    in_flight_built: Option<BuiltScene>,
     next_write_id: u64,
     pending_ws_refetch: bool,
     /// The newest revision a change message named that `seen` may not cover (#453).
@@ -1034,6 +1040,7 @@ impl CboardApp {
             in_flight_write_target: None,
             in_flight_creates: false,
             in_flight_regroups: false,
+            in_flight_built: None,
             next_write_id: 0,
             pending_ws_refetch: false,
             pending_changed: None,
@@ -2266,6 +2273,7 @@ impl CboardApp {
                 }
                 self.in_flight_write = None;
                 self.in_flight_write_target = None;
+                let ready = self.in_flight_built.take();
                 let same_context = self.active_project_id.as_deref() == Some(project_id.as_str())
                     && self.active_page_id.as_deref() == Some(page_id.as_str());
                 // Nobody else wrote since what is shown, and the server did no more with these
@@ -2293,8 +2301,11 @@ impl CboardApp {
                         let created = created_nodes_from_reply(&reply);
                         if same_context {
                             if let Some(conf) = self.confirmed_scene.clone() {
-                                self.confirmed_scene =
-                                    Some(Arc::new(conf.apply_ops(&ops, &created)));
+                                let ready = ready.filter(|(base, _)| Arc::ptr_eq(base, &conf));
+                                self.confirmed_scene = Some(match ready {
+                                    Some((_, built)) => built,
+                                    None => Arc::new(conf.apply_ops(&ops, &created)),
+                                });
                             }
                         }
                         self.handle_write_success(
@@ -4197,8 +4208,14 @@ impl CboardApp {
 
         let has_create = ops.iter().any(|o| matches!(o, SceneOp::Create { .. }));
         let optimistically_applied = !has_create;
+        let mut built = None;
         if optimistically_applied {
             let next_scene = Arc::new(scene.apply_ops(&ops, &[]));
+            let base = [&self.scene, &self.confirmed_scene]
+                .into_iter()
+                .flatten()
+                .find(|held| std::ptr::eq(held.as_ref(), scene));
+            built = base.map(|base| (Arc::clone(base), Arc::clone(&next_scene)));
             self.apply_scene_arc(next_scene, false, cx);
         }
 
@@ -4208,6 +4225,7 @@ impl CboardApp {
             ops,
             kind,
             optimistically_applied,
+            built,
         });
         self.pump_write_queue(cx);
     }
@@ -4262,6 +4280,7 @@ impl CboardApp {
             self.in_flight_write_target = Some((item.project_id.clone(), item.page_id.clone()));
             self.in_flight_creates = !item.optimistically_applied;
             self.in_flight_regroups = regroups(&item.ops);
+            self.in_flight_built = item.built.take();
             let tx = self.event_tx.clone();
             let api_call = Arc::clone(&api);
             api.spawn_write(async move {
@@ -7022,6 +7041,7 @@ mod tests {
             app.update(cx, |a, cx| {
                 a.conn = ConnState::Offline;
                 a.write_queue.push_back(QueuedSceneWrite {
+                    built: None,
                     project_id: "p1".into(),
                     page_id: "page-1".into(),
                     ops: vec![],
@@ -7055,6 +7075,7 @@ mod tests {
             app.update(cx, |a, cx| {
                 a.active_page_id = Some("page-1".into());
                 a.write_queue.push_back(QueuedSceneWrite {
+                    built: None,
                     project_id: "p1".into(),
                     page_id: "page-1".into(),
                     ops: vec![SceneOp::SetMeta {
@@ -8737,6 +8758,31 @@ mod tests {
         h.changed_at(cx, h.revision());
         settle(cx, &h.app);
         h.assert_shows(cx, &there);
+    }
+
+    #[gpui_kit::test]
+    fn an_optimistic_write_builds_its_scene_once(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        let gone = h.frame(cx);
+        let builds = || crate::scene::BUILDS.with(std::cell::Cell::get);
+        for writes in [1, 3] {
+            crate::scene::BUILDS.with(|n| n.set(0));
+            for x in 0..writes {
+                h.submit(cx, set_x(&frame, 10 * writes + x));
+            }
+            settle(cx, &h.app);
+            assert_eq!(builds(), writes as usize, "{writes} writes");
+            h.assert_matches_server(cx);
+        }
+        // Another writer deletes a layer, so the first write fails and the second builds again.
+        let delete = serde_json::json!([{"op": "delete", "node": gone}]);
+        h.rt.block_on(h.writer.write_scene_ops(&h.project, delete))
+            .unwrap();
+        h.submit(cx, set_x(&gone, 1));
+        h.submit(cx, set_x(&frame, 99));
+        settle(cx, &h.app);
+        h.assert_matches_server(cx);
     }
 
     #[gpui_kit::test]
