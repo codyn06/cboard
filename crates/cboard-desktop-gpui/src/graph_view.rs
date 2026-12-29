@@ -471,7 +471,7 @@ impl GraphView {
             self.sync(cx);
             let saved_cam = state.camera;
             self.plot.update(cx, |p, cx| {
-                p.camera = saved_cam;
+                p.set_camera(saved_cam);
                 p.auto_fit = false;
                 cx.notify();
             });
@@ -631,7 +631,7 @@ impl GraphView {
                     namespace: String::new(),
                 });
             }
-            p.sync_with_layout(nodes, &edges, self.selected.as_deref(), full_layout);
+            p.sync_with_layout(nodes, &edges, self.selected.as_deref(), full_layout, cx);
             cx.notify()
         });
     }
