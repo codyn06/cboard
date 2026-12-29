@@ -1,5 +1,6 @@
 //! Scene persistence: reload, atomic failure, compaction, concurrency, and the legacy import
-//! (Phase A inside migration 3, Phase B catch-up). In-memory SQLite only.
+//! (Phase A inside migration 3, Phase B catch-up). In-memory SQLite, except where a test needs a separate
+//! read connection.
 
 use cboard_core::error::DbCode;
 use cboard_core::scene::SceneOp;
@@ -1428,4 +1429,75 @@ async fn writes_lose_nothing_while_scenes_leave_memory() {
         WRITERS * EACH
     );
     assert_projection_is_exact(&db, &store).await;
+}
+
+fn file_db() -> (tempfile::TempDir, Arc<Db>) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Db::open(dir.path().join("cboard.db")).unwrap();
+    migrate_all(&db).unwrap();
+    seed_project(&db);
+    (dir, Arc::new(db))
+}
+
+#[test]
+fn a_load_does_not_wait_for_the_writer() {
+    let (_dir, db) = file_db();
+    let store = Arc::new(SceneStore::new(db.clone()));
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    };
+    let notebook = ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#);
+    runtime()
+        .block_on(store.write_ops(P, &notebook, Origin::Local))
+        .unwrap();
+    drop(store.take_idle(Duration::ZERO, None));
+    assert_eq!(store.loaded_projects(), 0);
+
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _writer = db.writer();
+        held.send(()).unwrap();
+        let _ = released.recv();
+    });
+    is_held.recv().unwrap();
+    let (done, is_done) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let rows = runtime().block_on(store.read(P, |d| project(d).0.len()));
+        done.send(rows).unwrap();
+    });
+    let loaded = is_done.recv_timeout(Duration::from_secs(10));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    reader.join().unwrap();
+    assert_eq!(loaded.expect("the load waited for the writer"), Ok(1));
+}
+
+#[tokio::test]
+async fn a_load_from_a_read_connection_has_the_snapshot_and_the_oplog() {
+    // With the first limit the writes stay in the oplog, with the second they are compacted.
+    for (compact_after, oplog) in [(100, 3), (2, 1)] {
+        let (_dir, db) = file_db();
+        let store = SceneStore::new(db.clone()).with_compact_after(compact_after);
+        for _ in 0..4 {
+            store
+                .write_ops(
+                    P,
+                    &ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#),
+                    Origin::Local,
+                )
+                .await
+                .unwrap();
+        }
+        assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), oplog);
+        let vv = store.read(P, |d| d.oplog_vv()).await.unwrap();
+        let rows = scene_rows(&store).await;
+        assert_eq!(rows.len(), 4);
+        drop(store.take_idle(Duration::ZERO, None));
+        assert_eq!(store.loaded_projects(), 0);
+        assert_eq!(store.read(P, |d| d.oplog_vv()).await.unwrap(), vv);
+        assert_eq!(scene_rows(&store).await, rows);
+    }
 }
