@@ -676,3 +676,34 @@ fn a_list_read_begun_before_a_reconnect_is_dropped(cx: &mut TestAppContext) {
     });
     s.settle(cx);
 }
+
+#[gpui_kit::test]
+fn a_change_heard_of_during_a_failed_read_is_still_read(cx: &mut TestAppContext) {
+    let s = Served::open(cx);
+    let page = s.view.read_with(cx, |v, _| v.state.pages[0].id.clone());
+    let at = s.seen(cx);
+    // What the server committed: an own write, another client's, a second own write.
+    let ops = json!([
+        {"op": "create", "kind": "InkLayer", "parent": page, "client_id": "l"},
+        {"op": "create", "kind": "InkStroke", "parent": "$l", "client_id": "s", "meta":
+            {"v": 1, "x": 1.0, "y": 1.0, "w": 0.0, "h": 0.0, "points": [0.0, 0.0, 0.5],
+             "stroke_width": 2.0, "color": "#111111", "tool": "pen"}},
+    ]);
+    let write = s.other.write_scene_ops(&s.project, ops.clone());
+    let first = s.rt.block_on(write).unwrap();
+    s.other_writes(cx);
+    let last = s.other_writes(cx);
+    s.edit(cx, |v, cx| {
+        v.writes_in_flight = 2;
+        v.changed(Some(last), cx);
+        // The second own write is answered first, and the read it starts fails.
+        let revs = Some((last - 1, last));
+        v.write_answered(&After::Nothing, None, &json!([]), revs, Ok(Vec::new()), cx);
+        assert!(v.list_task.take().is_some(), "no read to fail");
+        let made = crate::scene::created_nodes_from_reply(&first);
+        let revs = Some((at, at + 1));
+        v.write_answered(&After::Nothing, None, &ops, revs, Ok(made), cx);
+    });
+    s.settle(cx);
+    assert_eq!(s.ids(cx), s.saved(), "the other client's stroke is missing");
+}

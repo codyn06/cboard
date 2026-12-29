@@ -22,8 +22,6 @@ pub(super) struct Seen {
     /// `known` when the latest list read and page read began: what a read under way will cover.
     list_at: Option<u64>,
     pages_at: Option<u64>,
-    /// A `changed` that arrived while a write was under way, which may be what it announces.
-    waiting: Option<u64>,
 }
 
 impl Seen {
@@ -38,7 +36,6 @@ impl Seen {
 
     pub(super) fn list_read_starts(&mut self) {
         self.list_at = self.known;
-        self.waiting = None;
     }
 
     pub(super) fn list_applied(&mut self, revision: Option<u64>) {
@@ -111,9 +108,8 @@ impl NotebooksView {
             return;
         };
         self.seen.known = self.seen.known.max(revision);
-        if self.writes_in_flight > 0 {
-            self.seen.waiting = self.seen.waiting.max(revision);
-        } else if !self.covered(r) {
+        // While a write is under way this may be what announces it: looked at again once answered.
+        if self.writes_in_flight == 0 && !self.covered(r) {
             self.refresh(cx);
         }
     }
@@ -131,12 +127,11 @@ impl NotebooksView {
         pages && self.seen.list >= Some(r)
     }
 
-    /// Takes up a `changed` that waited for the writes to be answered.
+    /// Reads if anything heard of is still not held: a `changed` that came while a write was
+    /// under way, even one whose own read has since failed.
     pub(super) fn after_writes(&mut self, cx: &mut Context<Self>) {
-        if self.writes_in_flight == 0 {
-            if let Some(r) = self.seen.waiting.take() {
-                self.changed(Some(r), cx);
-            }
+        if self.seen.known.is_some() {
+            self.changed(self.seen.known, cx);
         }
     }
 
