@@ -65,6 +65,14 @@ restoring, which also travels in the graph room.
   byte. The room id, kind and version are authenticated with it, and for a snapshot also the number
   it covers. A message cannot be moved to another room or kind.
 
+**Key check.** A wrong key, even one damaged character, opens nothing and must not look like many bad
+messages.
+
+- When a room is created, the sharer stores a small sealed key-check record in it. The relay never
+  merges or removes it and sends it first.
+- Before a client handles, uploads, merges or re-links anything, it opens this record. If it cannot,
+  it says "This link is damaged" and changes nothing, on the device or on the relay.
+
 ### Position and catch-up
 
 The relay cannot compare versions. It numbers the stored messages of each room.
@@ -88,16 +96,17 @@ The relay cannot compare versions. It numbers the stored messages of each room.
 
 - The client keeps a hash of the sealed message at its position and sends it with the position. The
   relay compares it with what it stored. For a merged range it keeps the hash of message S with the
-  snapshot.
+  snapshot and sends it with the snapshot. The client stores it with position S.
 - If the hash does not match, or the relay does not know the number, the client drops its position
   and receipts, reads from 0 and uploads whatever the relay's data lacks.
 - If the position lies inside a merged range, the relay sends the snapshot and everything after it.
 - A receipt above the position also keeps the hash of the upload. If catch-up does not return that
   message at that number, and no snapshot holds it, the client uploads it again.
 
-**Bad messages.** The relay cannot test an update before it stores it.
+**Bad messages.** The relay cannot test an update before it stores it. These rules cover single
+updates, not snapshots.
 
-- A message that cannot be opened or imported is skipped, counts as handled and is shown to the user
+- An update that cannot be opened or imported is skipped, counts as handled and is shown to the user
   once. A later snapshot may drop it. A newer format version is not a bad message: the client stops
   there and asks to be updated.
 - A message may stay pending after the client has everything up to the newest number. The client
@@ -111,9 +120,11 @@ The relay cannot compare versions. It numbers the stored messages of each room.
 
 - A client that has handled every message up to number S, with nothing pending except the
   exceptions it lists, may upload a full-history snapshot that covers S.
-- The relay accepts it only if S exists and no newer snapshot does, in one transaction.
-- The relay keeps the replaced messages until the next snapshot. This gives time to recover from a
-  bad snapshot, but a second one removes them. It costs up to about twice the storage.
+- The relay accepts it only if S exists and there is no snapshot at S or newer, in one transaction.
+  The one exception is the replacement of a bad snapshot, below.
+- The relay keeps one previous generation: the snapshot before the current one, if any, and the
+  messages that the current one replaced. A snapshot for a higher S removes it. This gives time to
+  recover from a bad snapshot, but not for ever. It costs up to about twice the storage.
 - A snapshot carries a small sealed header with the version vector it holds. The relay passes the
   header on without being able to read it, also to clients that are already past S.
 - A client that sees a new snapshot opens only the header and compares it with its own document. If
@@ -121,6 +132,16 @@ The relay cannot compare versions. It numbers the stored messages of each room.
   it has a receipt for it. This may repeat changes that follow S, which is harmless. It repairs data
   left out by mistake while some device still has it.
 - A snapshot larger than a frame goes over HTTP, like a file.
+
+**Bad snapshots.** A snapshot or header that cannot be opened or imported is never skipped.
+
+- The client does not move its position past it and does not merge on top of it. It asks the relay
+  for the previous generation.
+- A client that has imported that generation and everything after it may upload a replacement for
+  the same S. The relay accepts a replacement of the current snapshot only while the previous
+  generation is still kept, and keeps that generation until a later snapshot.
+- If the previous generation cannot be read either, the client stops and tells the user.
+- A newer format version is not a bad snapshot: the client stops and asks to be updated.
 
 ### Files and live messages
 
@@ -137,8 +158,13 @@ The relay cannot compare versions. It numbers the stored messages of each room.
 
 The relay knows which rooms are encrypted. For them it does not merge, no longer tests updates
 before storing them, does not check a file's name against its bytes, and forwards file notices
-without looking for the file. It limits the stored updates of a room, because today's 500 MB quota
-counts only files.
+without looking for the file. It keeps the key-check record and the previous generation, and sends
+them as described above.
+
+It also limits the stored updates of a room, because today's 500 MB quota counts only files. The
+limit counts only messages after the current snapshot, without the exceptions. It never refuses a
+snapshot, which has only its own size limit. When the limit is reached, clients keep the refused
+uploads as not sent, merge and try again.
 
 ### What the relay still sees
 
@@ -157,12 +183,18 @@ one unnoticed.
 
 ### To settle when it is built
 
-- **Snapshots over HTTP.** Their size limit, and whether they count towards the room quota (500 MB
-  today). Recommended: they count, with their own size limit, because the file limit of 50 MB may be
-  too small.
+- **Snapshots.** Their size limit. The file limit of 50 MB may be too small.
 - **Stored updates.** The size of the limit per room.
 - **Local storage.** The relay position, the key and the notes-only choice need a database
   migration with its own sign-off. The notes-only choice is needed already for #485.
+
+### Before it is built
+
+The position, merge and restore rules are first tested as a model with simulated clients and a
+simulated relay. The test adds random connection loss, restarts, restores from a backup, bad and
+late messages, a damaged key, and merges at the same time. It shows that all clients end with the
+same content and that no change is lost while one device still has it. Reviewing the text found nine
+gaps in two rounds, so text alone is not proof. What the test finds changes this ADR.
 
 ### Old relays, old apps and shared projects
 
@@ -175,11 +207,12 @@ one unnoticed.
   with a `key`, is not needed.
 - **Re-link.** Today joining refuses a project id that exists on the device, unless that project is
   already linked to the same relay and graph room. So members could not use a new link. When a
-  `cboard://join-encrypted?` link names such a project, the app asks first, shows the new relay and
-  says that the local content will be sent there. Then it keeps the local document, links it to the
-  new rooms, starts from position 0 and uploads what they lack. Edits that never reached the old
-  rooms arrive this way. Deleting the project and joining again would lose them, so the app never
-  suggests it. Without confirmation nothing changes. A notes-only device sends only the scene.
+  `cboard://join-encrypted?` link names such a project, the app first opens the key-check records of
+  the new rooms. Then it asks, shows the new relay and says that the local content will be sent
+  there. After a yes it keeps the local document, links it to the new rooms, starts from position 0
+  and uploads what they lack. Edits that never reached the old rooms arrive this way. Deleting the
+  project and joining again would lose them, so the app never suggests it. Without confirmation
+  nothing changes. A notes-only device sends only the scene.
 - A project that is already shared stays as it is until the owner chooses to share it again,
   encrypted: new rooms, a new key, an upload and the old rooms deleted. Everyone needs the new link.
   This is never automatic. What an old relay already stored in backups stays readable.
