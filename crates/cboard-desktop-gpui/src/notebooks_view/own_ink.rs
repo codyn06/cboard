@@ -19,7 +19,7 @@ pub(super) struct Seen {
     list: Option<u64>,
     /// The newest revision heard of: a read begun now covers it.
     known: Option<u64>,
-    /// `known` when the latest list read and page read began.
+    /// `known` when the latest list read and page read began: what a read under way will cover.
     list_at: Option<u64>,
     pages_at: Option<u64>,
     /// A `changed` that arrived while a write was under way, which may be what it announces.
@@ -41,8 +41,9 @@ impl Seen {
         self.waiting = None;
     }
 
-    pub(super) fn list_applied(&mut self) {
-        self.list = self.list_at;
+    pub(super) fn list_applied(&mut self, revision: Option<u64>) {
+        self.list = revision;
+        self.known = self.known.max(revision);
     }
 }
 
@@ -81,6 +82,25 @@ pub(super) async fn read_pages(
         design_pages: r.design_pages,
     };
     Ok((scene, r.revision))
+}
+
+/// The notebook list, with a revision it is not older than. The list's own reply has none, so
+/// the page lists, which read no content either, are asked first.
+pub(super) async fn read_list(
+    api: &ApiClient,
+    project: &str,
+) -> Result<(SceneResponse, Option<u64>), String> {
+    #[derive(serde::Deserialize)]
+    struct Numbered {
+        #[serde(default)]
+        revision: Option<u64>,
+    }
+    let path = format!(
+        "/v1/projects/{}/scene/pages",
+        percent_encode_component(project)
+    );
+    let at: Numbered = api.send_get(&path).await?;
+    Ok((api.fetch_notebook_list(project).await?, at.revision))
 }
 
 impl NotebooksView {
@@ -123,7 +143,11 @@ impl NotebooksView {
     /// The connection came back: the server may have started again, so read.
     pub fn reconnected(&mut self, cx: &mut Context<Self>) {
         self.seen = Seen::default();
-        // A page read begun before may hold the older numbers.
+        // A read begun before may answer with the older numbers.
+        if self.list_task.take().is_some() {
+            self.list_gen += 1;
+            self.refresh_again = false;
+        }
         if self.pages_task.take().is_some() {
             self.pages_gen += 1;
         }
@@ -164,9 +188,9 @@ impl NotebooksView {
             self.pending
                 .merge(&mut self.state.pages, scene, self.pages_gen);
         }
-        // Ink changes nothing the list shows.
-        if self.seen.list.is_none_or(|at| at >= previous) {
-            self.seen.list = Some(revision);
+        // Ink changes nothing the list shows, so a list that was current still is.
+        if self.seen.list.is_some_and(|at| at >= previous) {
+            self.seen.list = self.seen.list.max(Some(revision));
         }
         self.seen.pages_applied(&nb, Some(revision));
         self.error = None;

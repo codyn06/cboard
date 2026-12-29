@@ -637,3 +637,42 @@ fn own_stroke_cost(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui_kit::test]
+fn a_notebook_made_elsewhere_between_the_reads_reaches_the_list(cx: &mut TestAppContext) {
+    let s = Served::open(cx);
+    // Made after the list read and before a page read, and not announced yet.
+    let reply = s.rt.block_on(
+        s.other
+            .write_scene_ops(&s.project, create_notebook_ops("B")),
+    );
+    let b = reply.unwrap().created[0].node_id.clone();
+    s.edit(cx, |v, cx| v.fetch_pages(cx));
+    s.settle(cx);
+    s.draw(cx, 40.0);
+    s.settle(cx);
+    // Its `changed` came merged with the own stroke's.
+    let now = s.seen(cx);
+    s.edit(cx, |v, cx| v.changed(Some(now), cx));
+    s.settle(cx);
+    assert!(
+        s.view
+            .read_with(cx, |v, _| v.state.list.iter().any(|n| n.id == b)),
+        "the other notebook is missing"
+    );
+}
+
+#[gpui_kit::test]
+fn a_list_read_begun_before_a_reconnect_is_dropped(cx: &mut TestAppContext) {
+    let s = Served::open(cx);
+    let before = s.reads(cx);
+    s.edit(cx, |v, cx| {
+        v.refresh(cx);
+        v.reconnected(cx);
+        assert!(
+            v.list_gen > before.0 + 1 && !v.refresh_again,
+            "still waits for the older read"
+        );
+    });
+    s.settle(cx);
+}

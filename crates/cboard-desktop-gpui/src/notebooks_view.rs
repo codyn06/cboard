@@ -1057,7 +1057,7 @@ impl NotebooksView {
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let Some(job) =
-            api.spawn_future(async move { api_call.fetch_notebook_list(&project).await })
+            api.spawn_future(async move { own_ink::read_list(&api_call, &project).await })
         else {
             return;
         };
@@ -1069,9 +1069,9 @@ impl NotebooksView {
                 view.list_task = None;
                 if gen == view.list_gen {
                     match result {
-                        Ok(resp) => {
+                        Ok((resp, revision)) => {
                             view.state.apply_list(&resp);
-                            view.seen.list_applied();
+                            view.seen.list_applied(revision);
                             view.error = None;
                             view.drop_missing_reveal();
                             view.emit_selection(cx);
@@ -9961,7 +9961,12 @@ pub(super) mod tests {
             "GET /v1/projects/{project}/scene?root={} HTTP/1.1",
             crate::api::percent_encode_component(&open)
         );
-        assert_eq!(reads, [list.clone(), pages.clone(), list, pages]);
+        // Before each list, the number it is not older than.
+        let number = format!("GET /v1/projects/{project}/scene/pages HTTP/1.1");
+        assert_eq!(
+            reads,
+            [&number, &list, &pages, &number, &list, &pages].map(String::clone)
+        );
         server.shutdown();
     }
     /// A link to a notebook that was deleted, or made after the list was read.
