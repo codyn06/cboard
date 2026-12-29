@@ -405,10 +405,13 @@ no HTTP or MCP way to restore, so agents cannot do it.
 - **Nothing else may have the database open.** Quit the app (for the command), stop `cboard serve` and
   close agents that use `cboard mcp`. Otherwise the restore is refused.
 - **The database is copied first**, so restoring that copy undoes a restore. A restore also needs free
-  disk space for a few times the size of the database.
+  disk space for one more copy.
 - **A restore happens completely or not at all.** A damaged copy, a file that is not a cboard database,
-  a copy from a newer version of cboard, a full disk or a crash leaves your database as it was. So does
-  a current database that is too damaged to be copied first.
+  a copy from a newer version of cboard, a full disk or a crash leaves your database as it was.
+- **When your database is damaged**, it cannot become a copy to go back to. cboard says so and asks again.
+  If you agree, it keeps the damaged files, as they are, in a `damaged-…` folder in `backups`, and restores
+  the copy. It never deletes that folder; delete it yourself when you no longer need it. If the app cannot
+  start because of the damage, it offers the newest copy.
 - **Shared projects** then catch up with what the relay has, so changes others received come back.
   A project shared after the copy was made is no longer shared, and one you stopped sharing since then
   is linked to its old room again.

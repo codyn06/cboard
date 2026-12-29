@@ -6,7 +6,8 @@ use crate::{
     install::{self, Restart, Target},
     lifecycle,
     prefs::ThemePreference,
-    runtime, startup_error,
+    runtime::{self, copies::CopyInfo, Damaged, DbError},
+    startup_error,
     theme::{apply_theme, palette, AppThemeMode, Palette},
     update,
 };
@@ -16,14 +17,21 @@ use cboard_core::{
 };
 use cboard_release::update::Downloaded;
 use gpui_kit::{
-    div, px, size, App, AppContext as _, Bounds, Context, Global, IntoElement, ParentElement as _,
-    Render, Styled as _, Window, WindowBounds, WindowOptions,
+    component::{
+        button::{Button, ButtonVariants as _},
+        Sizable as _,
+    },
+    div, px, size, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, WindowBounds,
+    WindowOptions,
 };
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+use tokio::sync::oneshot;
 
 const REQUEST_FILE: &str = "restore.request";
 /// A request older than this was not followed by a restart. Restoring days later would surprise.
@@ -61,15 +69,28 @@ pub enum Outcome {
     Restored(String),
     /// Why the database is as it was.
     Failed(String),
+    /// Nothing was changed: the current database cannot be copied first.
+    Damaged,
 }
 
 /// Restores the copy called `name`. The server must not have started yet.
-pub fn carry_out(data_dir: &Path, name: &str) -> Outcome {
-    match runtime::restore_copy(data_dir, name) {
-        Ok(at) => Outcome::Restored(format!("Restored the copy from {}.", date_text(at))),
+pub fn carry_out(data_dir: &Path, name: &str, damaged: Damaged) -> Outcome {
+    match runtime::restore_copy(data_dir, name, damaged) {
+        Ok(done) => {
+            let mut text = format!("Restored the copy from {}.", date_text(done.at));
+            if let Some(aside) = &done.set_aside {
+                let folder = aside.file_name().unwrap_or_default().to_string_lossy();
+                text += &format!(" The damaged files are in backups, in {folder}.");
+            }
+            Outcome::Restored(text)
+        }
+        Err(DbError::Damaged(why)) => {
+            cboard_core::log_error!("cboard: the database is damaged: {why}");
+            Outcome::Damaged
+        }
         Err(e) => {
             cboard_core::log_error!("cboard: restoring {name} failed: {e}");
-            Outcome::Failed(e)
+            Outcome::Failed(e.to_string())
         }
     }
 }
@@ -170,71 +191,184 @@ fn start_again() -> std::io::Result<()> {
     install::relaunch(&restart, &target).start()
 }
 
+/// What a start has to restore.
+pub enum Job {
+    /// The user chose this copy in Settings.
+    Asked(String),
+    /// The database is damaged and the app cannot start with it. This is the newest copy.
+    Offered(CopyInfo),
+}
+
 /// The window shown while the copy is restored, before the app has one.
-struct Restoring(Palette);
+pub struct Restoring {
+    palette: Palette,
+    asked: Option<Question>,
+}
+
+struct Question {
+    text: String,
+    answer: Option<oneshot::Sender<bool>>,
+}
+
+impl Restoring {
+    /// Asks whether to set the damaged database aside. Closing the window means no.
+    fn ask(&mut self, text: String, cx: &mut Context<Self>) -> oneshot::Receiver<bool> {
+        let (answer, answered) = oneshot::channel();
+        self.asked = Some(Question {
+            text,
+            answer: Some(answer),
+        });
+        cx.notify();
+        answered
+    }
+
+    fn answer(&mut self, yes: bool, cx: &mut Context<Self>) {
+        if let Some(answer) = self.asked.take().and_then(|mut q| q.answer.take()) {
+            let _ = answer.send(yes);
+        }
+        cx.notify();
+    }
+}
 
 impl Render for Restoring {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let p = self.0;
-        div()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let page = div()
             .size_full()
             .flex()
             .flex_col()
-            .items_center()
             .justify_center()
-            .gap(px(8.0))
+            .gap(px(12.0))
             .p(px(24.0))
-            .bg(p.surface)
+            .bg(p.surface);
+        let title = |text: &'static str| div().text_size(px(16.0)).text_color(p.text).child(text);
+        let Some(question) = &self.asked else {
+            return page
+                .items_center()
+                .child(title("Restoring the copy\u{2026}"))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_2)
+                        .child("This can take a minute. cboard then opens."),
+                );
+        };
+        page.child(title("The database is damaged"))
             .child(
                 div()
-                    .text_size(px(16.0))
-                    .text_color(p.text)
-                    .child("Restoring the copy…"),
+                    .id("damaged-question")
+                    .test_support()
+                    .aria_label(question.text.clone())
+                    .text_size(px(13.0))
+                    .text_color(p.text_2)
+                    .child(question.text.clone()),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
-                    .text_color(p.text_2)
-                    .child("A large database can take a few minutes. cboard then opens."),
+                    .flex()
+                    .justify_end()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("damaged-cancel")
+                            .small()
+                            .secondary()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
+                    )
+                    .child(
+                        Button::new("damaged-confirm")
+                            .small()
+                            .danger()
+                            .label("Set aside and restore")
+                            .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                    ),
             )
     }
 }
 
-/// Restores off the UI thread behind a small window, tells the user when it failed, then `then`.
+fn damaged_question(job: &Job) -> String {
+    let (why, copy) = match job {
+        Job::Asked(_) => (
+            "Your database is damaged, so it cannot be copied first and you cannot undo this \
+             restore.",
+            "the copy you chose".to_owned(),
+        ),
+        Job::Offered(copy) => (
+            "cboard cannot start with it.",
+            format!("the newest copy, from {}", date_text(copy.at)),
+        ),
+    };
+    format!(
+        "{why} cboard can keep the damaged files, as they are, in the backups folder and restore \
+         {copy}."
+    )
+}
+
+/// Restores off the UI thread behind a small window, asks before a damaged database is set aside,
+/// tells the user when it failed, then `then` with what to say in the app. Returns the window's
+/// view.
 pub fn run_behind_window(
     data_dir: PathBuf,
-    name: String,
+    job: Job,
     theme: ThemePreference,
     cx: &mut App,
     then: impl FnOnce(Outcome, &mut App) + 'static,
-) {
+) -> Entity<Restoring> {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(420.0), px(140.0)),
+            size(px(460.0), px(220.0)),
             cx,
         ))),
         app_id: Some("cboard".to_owned()),
         ..WindowOptions::default()
     };
-    let window = gpui_kit::open_window(options, cx, move |window, cx| {
-        window.set_window_title("cboard");
-        let mode = AppThemeMode::resolve(theme, window.appearance());
-        apply_theme(mode, Some(window), cx);
-        cx.new(|_| Restoring(palette(mode)))
+    let view = cx.new(|_| Restoring {
+        palette: palette(AppThemeMode::Light),
+        asked: None,
+    });
+    let shown = view.clone();
+    let window = gpui_kit::open_window(options, cx, {
+        let view = view.clone();
+        move |window, cx| {
+            window.set_window_title("cboard");
+            let mode = AppThemeMode::resolve(theme, window.appearance());
+            apply_theme(mode, Some(window), cx);
+            view.update(cx, |view, _| view.palette = palette(mode));
+            view
+        }
     });
     cx.spawn(async move |cx| {
         let window = window.await.ok();
-        let outcome = cx
-            .background_executor()
-            .spawn(async move {
-                let outcome = carry_out(&data_dir, &name);
-                if let Outcome::Failed(why) = &outcome {
-                    startup_error::notify(&format!("cboard could not restore the copy.\n\n{why}"));
-                }
-                outcome
-            })
-            .await;
+        let name = match &job {
+            Job::Asked(name) => name.clone(),
+            Job::Offered(copy) => copy.name(),
+        };
+        let restore = |damaged, cx: &mut AsyncApp| {
+            let (data_dir, name) = (data_dir.clone(), name.clone());
+            cx.background_executor()
+                .spawn(async move { carry_out(&data_dir, &name, damaged) })
+        };
+        let mut outcome = match &job {
+            Job::Asked(_) => restore(Damaged::Refuse, cx).await,
+            Job::Offered(_) => Outcome::Damaged,
+        };
+        // Without a window there is no one to ask.
+        if outcome == Outcome::Damaged && window.is_some() {
+            let text = damaged_question(&job);
+            let answered = cx.update(|cx| view.update(cx, |view, cx| view.ask(text, cx)));
+            // The window alone keeps the view, so closing it drops the question.
+            drop(view);
+            if answered.await.unwrap_or(false) {
+                outcome = restore(Damaged::SetAside, cx).await;
+            }
+        }
+        if let Outcome::Failed(why) = &outcome {
+            let text = format!("cboard could not restore the copy.\n\n{why}");
+            cx.background_executor()
+                .spawn(async move { startup_error::notify(&text) })
+                .await;
+        }
         cx.update(|cx| {
             if let Some((window, _)) = window {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
@@ -243,4 +377,5 @@ pub fn run_behind_window(
         });
     })
     .detach();
+    shown
 }

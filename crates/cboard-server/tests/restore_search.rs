@@ -6,7 +6,7 @@ mod test_seed;
 
 use cboard_storage::{
     copies::{self, Env, Kind},
-    restore::restore,
+    restore::{restore, Damaged},
     Db,
 };
 use common::*;
@@ -80,7 +80,14 @@ async fn graph_and_scene_search_find_the_restored_text() {
     } = app;
     drop((router, state, db));
     let name = made.file_name().unwrap().to_str().unwrap();
-    restore(&path, name, &Env::system(), Duration::from_secs(10)).unwrap();
+    restore(
+        &path,
+        name,
+        &Env::system(),
+        Duration::from_secs(10),
+        Damaged::Refuse,
+    )
+    .unwrap();
 
     let mut again = TestApp::over(dir, Db::open(&path).unwrap());
     again.login().await;

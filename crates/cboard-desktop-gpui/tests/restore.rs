@@ -3,15 +3,19 @@
 use cboard_core::time::Timestamp;
 use cboard_desktop_gpui::{
     model::Surface,
-    restore::{self, Outcome},
-    runtime::{CopyStatus, EmbeddedServer},
+    prefs::ThemePreference,
+    restore::{self, Job, Outcome},
+    runtime::{copy_for_damaged, CopyStatus, Damaged, EmbeddedServer},
     shell_view::{register_keybindings, CboardApp, LaunchConfig},
 };
 use gpui_kit::{
     base::Root, point, px, size, test::TestWindowExt, AppContext as _, Entity, ScrollDelta,
     TestAppContext, WindowHandle,
 };
-use std::path::Path;
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+};
 
 const OLD: &str = "cboard-2026-01-10T12-00-00.000Z-daily.db";
 const NEW: &str = "cboard-2026-01-12T08-30-00.000Z-before-restore.db";
@@ -208,13 +212,100 @@ fn the_new_process_restores_or_says_why_not() {
     std::fs::copy(dir.path().join("cboard.db"), backups.join(OLD)).unwrap();
 
     assert_eq!(
-        restore::carry_out(dir.path(), OLD),
+        restore::carry_out(dir.path(), OLD, Damaged::Refuse),
         Outcome::Restored("Restored the copy from 2026-01-10 12:00 UTC.".to_owned())
     );
-    let Outcome::Failed(why) = restore::carry_out(dir.path(), NEW) else {
+    let Outcome::Failed(why) = restore::carry_out(dir.path(), NEW, Damaged::Refuse) else {
         panic!("a copy that is not there was restored");
     };
     assert!(why.contains("no copy"), "{why}");
     // The app starts either way.
+    drop(EmbeddedServer::start(dir.path(), Some(0)).unwrap());
+}
+
+const GARBAGE: [u8; 4096] = [0xA5; 4096];
+
+/// A data folder with one copy and a database that is only noise.
+fn damaged_folder() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    drop(EmbeddedServer::start(dir.path(), Some(0)).unwrap());
+    let backups = dir.path().join("backups");
+    std::fs::create_dir_all(&backups).unwrap();
+    std::fs::copy(dir.path().join("cboard.db"), backups.join(OLD)).unwrap();
+    assert!(copy_for_damaged(dir.path()).is_none(), "it is whole");
+    std::fs::write(dir.path().join("cboard.db"), GARBAGE).unwrap();
+    dir
+}
+
+/// Runs a job, answers the question with a click on `button`, and returns the outcome.
+fn answered(cx: &mut TestAppContext, dir: &Path, job: Job, button: &'static str) -> Outcome {
+    // The work runs on real threads and files.
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    let outcome = Arc::new(Mutex::new(None));
+    let done = Arc::clone(&outcome);
+    let view = cx.update(|cx| {
+        restore::run_behind_window(
+            dir.to_owned(),
+            job,
+            ThemePreference::Dark,
+            cx,
+            move |o, _| {
+                *done.lock().unwrap() = Some(o);
+            },
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(*outcome.lock().unwrap(), None, "it did not ask");
+    assert_eq!(std::fs::read(dir.join("cboard.db")).unwrap(), GARBAGE);
+    let window = cx.windows()[0];
+    drop(view);
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let text = window.find("damaged-question").label().unwrap().to_owned();
+        assert!(text.contains("damaged files, as they are"), "{text}");
+        window.click(button, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(cx.windows().is_empty(), "the window is still open");
+    let outcome = outcome.lock().unwrap().take();
+    outcome.expect("the restore did not end")
+}
+
+#[gpui_kit::test]
+fn a_damaged_database_is_set_aside_after_a_second_yes(cx: &mut TestAppContext) {
+    let dir = damaged_folder();
+    let job = Job::Asked(OLD.to_owned());
+    let Outcome::Restored(text) = answered(cx, dir.path(), job, "damaged-confirm") else {
+        panic!("not restored");
+    };
+    assert!(text.contains("The damaged files are in backups"), "{text}");
+    drop(EmbeddedServer::start(dir.path(), Some(0)).unwrap());
+}
+
+#[gpui_kit::test]
+fn cancel_leaves_a_damaged_database_as_it_is(cx: &mut TestAppContext) {
+    let dir = damaged_folder();
+    let job = Job::Asked(OLD.to_owned());
+    assert_eq!(
+        answered(cx, dir.path(), job, "damaged-cancel"),
+        Outcome::Damaged
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("cboard.db")).unwrap(),
+        GARBAGE
+    );
+}
+
+/// The app cannot start with this database, so Settings cannot be reached.
+#[gpui_kit::test]
+fn the_newest_copy_is_offered_when_the_app_cannot_start(cx: &mut TestAppContext) {
+    let dir = damaged_folder();
+    assert!(EmbeddedServer::start(dir.path(), Some(0)).is_err());
+    let copy = copy_for_damaged(dir.path()).expect("a copy to offer");
+    assert_eq!(copy.name(), OLD);
+    let done = answered(cx, dir.path(), Job::Offered(copy), "damaged-confirm");
+    assert!(matches!(done, Outcome::Restored(_)), "{done:?}");
     drop(EmbeddedServer::start(dir.path(), Some(0)).unwrap());
 }

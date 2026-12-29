@@ -29,6 +29,9 @@ pub enum DbError {
     Sqlite(rusqlite::Error),
     #[error("{0}")]
     Setup(String),
+    /// The database file itself is broken.
+    #[error("the database is damaged: {0}")]
+    Damaged(String),
 }
 
 impl DbError {

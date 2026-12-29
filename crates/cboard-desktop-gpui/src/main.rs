@@ -8,8 +8,8 @@ use cboard_desktop_gpui::{
     lifecycle,
     model::Surface,
     prefs::{load_prefs, ThemePreference, GPUI_PREFS_FILE},
-    restore::{self, Outcome},
-    runtime::{resolve_config_dir, resolve_data_dir, CopyStatus, EmbeddedServer},
+    restore::{self, Job, Outcome},
+    runtime::{copy_for_damaged, resolve_config_dir, resolve_data_dir, CopyStatus, EmbeddedServer},
     shell_view::{register_keybindings, LaunchConfig},
     startup_error,
     tray::Tray,
@@ -36,7 +36,7 @@ struct Running {
 /// The server is running already, or a copy is restored first.
 enum Start<F> {
     Now((String, Option<CopyStatus>)),
-    AfterRestore(String, F),
+    AfterRestore(Job, F),
 }
 
 struct CliArgs {
@@ -135,8 +135,9 @@ fn main() {
     let prefs_path = prefs_dir.join(GPUI_PREFS_FILE);
     let initial_prefs = load_prefs(&prefs_path);
 
+    let folder = data_dir.clone();
     let fail = |error: &str| -> ! {
-        startup_error::show(error, &data_dir);
+        startup_error::show(error, &folder);
         std::process::exit(1);
     };
     let (request_tx, request_rx) = mpsc::unbounded_channel();
@@ -167,28 +168,25 @@ fn main() {
     let theme = cli.theme.unwrap_or(initial_prefs.theme);
     let restore_dir = data_dir.clone();
 
-    // Starts the server, unless one was named, and opens the app. A restore comes before this.
-    let start_server = {
+    // Starts the server, unless one was named. A restore comes before this.
+    let mut start_server = {
         let running = Arc::clone(&running);
         let data_dir = data_dir.clone();
         let port = cli.port;
         let external = cli.server_url.clone();
-        move || -> (String, Option<CopyStatus>) {
-            if let Some(external) = external {
-                return (external, None);
+        move || -> Result<(String, Option<CopyStatus>), String> {
+            if let Some(external) = &external {
+                return Ok((external.clone(), None));
             }
-            let server = EmbeddedServer::start(&data_dir, port).unwrap_or_else(|e| {
-                startup_error::show(&e, &data_dir);
-                std::process::exit(1);
-            });
+            let server = EmbeddedServer::start(&data_dir, port)?;
             let started = (server.base_url.clone(), Some(server.copies.clone()));
             if let Ok(mut running) = running.lock() {
                 *running = Some(Running {
                     _server: server,
-                    _instance: instance,
+                    _instance: instance.take(),
                 });
             }
-            started
+            Ok(started)
         }
     };
     let launch_config = move |(server_url, copies), restored| LaunchConfig {
@@ -215,8 +213,15 @@ fn main() {
     };
     // Without a restore the server starts before the windowing system, as it did.
     let start = match request {
-        None => Start::Now(start_server()),
-        Some(name) => Start::AfterRestore(name, start_server),
+        Some(name) => Start::AfterRestore(Job::Asked(name), start_server),
+        None => match start_server() {
+            Ok(started) => Start::Now(started),
+            Err(e) if bench => fail(&e),
+            Err(e) => match copy_for_damaged(&restore_dir) {
+                Some(copy) => Start::AfterRestore(Job::Offered(copy), start_server),
+                None => fail(&e),
+            },
+        },
     };
 
     let stop = Arc::clone(&running);
@@ -258,13 +263,23 @@ fn main() {
         };
         match start {
             Start::Now(started) => open(started, None, cx),
-            Start::AfterRestore(name, start_server) => {
-                restore::run_behind_window(restore_dir, name, theme, cx, move |outcome, cx| {
+            Start::AfterRestore(job, mut start_server) => {
+                let offered = matches!(job, Job::Offered(_));
+                let dir = restore_dir.clone();
+                restore::run_behind_window(restore_dir, job, theme, cx, move |outcome, cx| {
                     let restored = match outcome {
                         Outcome::Restored(message) => Some(message),
-                        Outcome::Failed(_) => None,
+                        // It is known not to start.
+                        _ if offered => std::process::exit(1),
+                        _ => None,
                     };
-                    open(start_server(), restored, cx);
+                    match start_server() {
+                        Ok(started) => open(started, restored, cx),
+                        Err(e) => {
+                            startup_error::show(&e, &dir);
+                            std::process::exit(1);
+                        }
+                    }
                 });
             }
         }

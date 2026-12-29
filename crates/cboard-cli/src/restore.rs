@@ -7,8 +7,8 @@ use crate::{
 };
 use cboard_storage::{
     copies::{self, CopyInfo, Env, Kind},
-    restore::restore,
-    Db,
+    restore::{restore, Damaged},
+    Db, DbError,
 };
 use cboard_sync::scene_store::migrate_all;
 use std::{io::Write, time::Duration};
@@ -60,14 +60,39 @@ pub fn run(cfg: RestoreConfig) -> Result<(), String> {
                 copies::dir_for(&db_path).display()
             )
         })?;
+    let declined = || Err("not restored. Nothing was changed.".to_owned());
     if !cfg.yes && !confirmed(&copy)? {
-        return Err("not restored. Nothing was changed.".into());
+        return declined();
     }
-    let done = restore(&db_path, &cfg.name, &Env::system(), WAIT).map_err(|e| e.to_string())?;
+    let run = |damaged| restore(&db_path, &cfg.name, &Env::system(), WAIT, damaged);
+    let done = match run(Damaged::Refuse) {
+        Err(DbError::Damaged(why)) => {
+            println!(
+                "The current database is damaged ({why}).\n\
+                 It cannot be kept as a copy to go back to. Its files can be set aside, as they \
+                 are, in {}.",
+                copies::dir_for(&db_path).display()
+            );
+            if cfg.yes {
+                return Err("not restored: run this again without --yes to decide. \
+                            Nothing was changed."
+                    .into());
+            }
+            if !ask("Set it aside and restore?")? {
+                return declined();
+            }
+            run(Damaged::SetAside)
+        }
+        done => done,
+    }
+    .map_err(|e| e.to_string())?;
     println!("restored the copy from {}", date(&copy));
     if let Some(before) = &done.before {
         let name = before.file_name().unwrap_or_default().to_string_lossy();
         println!("to undo: cboard db restore {name}");
+    }
+    if let Some(aside) = &done.set_aside {
+        println!("the damaged files are in {}", aside.display());
     }
     Db::open(&db_path)
         .and_then(|db| migrate_all(&db))
@@ -82,7 +107,11 @@ fn confirmed(copy: &CopyInfo) -> Result<bool, String> {
          Shared projects then get what the relay has again.",
         date(copy)
     );
-    print!("Restore? [y/N] ");
+    ask("Restore?")
+}
+
+fn ask(question: &str) -> Result<bool, String> {
+    print!("{question} [y/N] ");
     std::io::stdout().flush().map_err(|e| e.to_string())?;
     let mut answer = String::new();
     std::io::stdin()

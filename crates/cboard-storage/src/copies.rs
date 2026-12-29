@@ -113,15 +113,39 @@ pub(crate) fn lock(db_path: &Path) -> Result<File, DbError> {
             file.lock()?;
             Ok(file)
         })
+        .inspect(|_| crate::restore::clear_up(&dir))
         .map_err(|e| failed(format!("cannot use the folder {}: {e}", dir.display())))
 }
 
 /// The caller holds [`lock`].
 pub(crate) fn copy_locked(db_path: &Path, kind: Kind, env: &Env<'_>) -> Result<PathBuf, DbError> {
-    remove_partials(&dir_for(db_path));
-    let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    source.busy_timeout(Duration::from_secs(5))?;
-    copy_from(&source, db_path, kind, env, &[])
+    let dir = dir_for(db_path);
+    remove_partials(&dir);
+    need_space(&dir, size_of(db_path), env)?;
+    let made = free_name(&dir, env.now, kind);
+    let name = made.file_name().unwrap_or_default().to_string_lossy();
+    let partial = dir.join(format!(
+        "{}.{}.partial",
+        name.trim_end_matches(".db"),
+        std::process::id()
+    ));
+    let written = write_copy(db_path, &partial).and_then(|()| {
+        fs::rename(&partial, &made).map_err(|e| failed(format!("cannot name the copy: {e}")))
+    });
+    if let Err(e) = written {
+        remove_partials(&dir);
+        return Err(e);
+    }
+    rotate(&dir, env, &made, &[]);
+    Ok(made)
+}
+
+/// Where a copy made at `at` goes; a later millisecond when the name is taken.
+pub(crate) fn free_name(dir: &Path, mut at: Timestamp, kind: Kind) -> PathBuf {
+    while dir.join(file_name(at, kind)).exists() {
+        at = Timestamp::from_unix_ms(at.unix_ms() + 1);
+    }
+    dir.join(file_name(at, kind))
 }
 
 /// Bytes of the database and what is still in its WAL.
@@ -148,45 +172,14 @@ pub(crate) fn need_space(dir: &Path, bytes: u64, env: &Env<'_>) -> Result<(), Db
     Ok(())
 }
 
-/// Copies what `source` reads. Rotation never removes the copy made, nor one in `keep`.
-pub(crate) fn copy_from(
-    source: &Connection,
-    db_path: &Path,
-    kind: Kind,
-    env: &Env<'_>,
-    keep: &[&Path],
-) -> Result<PathBuf, DbError> {
-    let dir = dir_for(db_path);
-    need_space(&dir, size_of(db_path), env)?;
-
-    let mut at = env.now;
-    while dir.join(file_name(at, kind)).exists() {
-        at = Timestamp::from_unix_ms(at.unix_ms() + 1);
-    }
-    let name = file_name(at, kind);
-    let made = dir.join(&name);
-    let partial = dir.join(format!(
-        "{}.{}.partial",
-        name.trim_end_matches(".db"),
-        std::process::id()
-    ));
-    let written = write_copy(source, &partial).and_then(|()| {
-        fs::rename(&partial, &made).map_err(|e| failed(format!("cannot name the copy: {e}")))
-    });
-    if let Err(e) = written {
-        remove_partials(&dir);
-        return Err(e);
-    }
-    rotate(&dir, env, &made, keep);
-    Ok(made)
-}
-
 /// SQLite's online backup from its own connection: writers go on, the WAL is included and rowids,
 /// which the full-text tables point to, stay.
-fn write_copy(source: &Connection, partial: &Path) -> Result<(), DbError> {
+fn write_copy(db_path: &Path, partial: &Path) -> Result<(), DbError> {
     create_file(partial).map_err(|e| failed(format!("cannot create the copy: {e}")))?;
+    let source = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    source.busy_timeout(Duration::from_secs(5))?;
     let mut target = Connection::open(partial)?;
-    if Backup::new(source, &mut target)?.step(-1)? != StepResult::Done {
+    if Backup::new(&source, &mut target)?.step(-1)? != StepResult::Done {
         return Err(failed("the database stayed busy".into()));
     }
     target.close().map_err(|(_, e)| e)?;
@@ -330,7 +323,7 @@ fn newest(dir: &Path, now: Timestamp) -> Option<Timestamp> {
 
 /// Keeps the last copies of each kind, then stays under the size limit. `made` and `keep` are
 /// never removed.
-fn rotate(dir: &Path, env: &Env<'_>, made: &Path, keep: &[&Path]) {
+pub(crate) fn rotate(dir: &Path, env: &Env<'_>, made: &Path, keep: &[&Path]) {
     let mut copies = list(dir);
     // Oldest first. A time ahead of the clock was written before the clock was set back.
     copies.sort_by_key(|c| (c.path == made, c.at <= env.now, c.at));

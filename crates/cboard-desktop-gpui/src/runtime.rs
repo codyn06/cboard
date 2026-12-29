@@ -3,12 +3,13 @@
 //! This is the only module in `cboard-desktop-gpui` that touches `cboard-server` /
 //! `cboard-storage`; all GPUI views communicate with the server strictly over local HTTP/WS.
 
-use cboard_core::{
-    seams::{Clock, IdGen, SystemClock, SystemIdGen},
-    time::Timestamp,
-};
+use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::{build_app, ensure_local_user, migrate_all, serve, ServerConfig};
 use cboard_storage::Db;
+pub use cboard_storage::{
+    restore::{Damaged, Restored},
+    DbError,
+};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -168,17 +169,24 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result
 /// Long enough for the app that asked to end.
 const RESTORE_WAIT: Duration = Duration::from_secs(20);
 
-/// Restores a copy of the database in `data_dir`, before a server runs on it. Returns when the
-/// copy was made.
-pub fn restore_copy(data_dir: &Path, name: &str) -> Result<Timestamp, String> {
+/// Restores a copy of the database in `data_dir`, before a server runs on it.
+pub fn restore_copy(data_dir: &Path, name: &str, damaged: Damaged) -> Result<Restored, DbError> {
     cboard_storage::restore::restore(
         &data_dir.join(DB_FILE),
         name,
         &copies::Env::system(),
         RESTORE_WAIT,
+        damaged,
     )
-    .map(|done| done.at)
-    .map_err(|e| e.to_string())
+}
+
+/// The newest copy, when the database in `data_dir` is damaged.
+pub fn copy_for_damaged(data_dir: &Path) -> Option<copies::CopyInfo> {
+    let path = data_dir.join(DB_FILE);
+    let newest = copies::copies_of(&path).into_iter().next()?;
+    let why = cboard_storage::restore::damage(&path)?;
+    cboard_core::log_error!("cboard: the database is damaged: {why}");
+    Some(newest)
 }
 
 /// The database whose copies the app lists.

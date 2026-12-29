@@ -8,7 +8,7 @@ use cboard_core::{
 use cboard_storage::{
     copies::{self, Env, Kind},
     projects,
-    restore::restore,
+    restore::{restore, Damaged},
     users, Db,
 };
 use cboard_sync::scene_store::{migrate_all, Origin, SceneStore};
@@ -81,7 +81,7 @@ async fn edits_after_a_restore_still_merge() {
         now: Timestamp::from_unix_ms(now.unix_ms() + 1000),
         ..Env::system()
     };
-    restore(&path, name, &env, Duration::from_secs(5)).unwrap();
+    restore(&path, name, &env, Duration::from_secs(5), Damaged::Refuse).unwrap();
 
     let store = SceneStore::new(Arc::new(Db::open(&path).unwrap()));
     write(&store, &project, "after the restore").await;

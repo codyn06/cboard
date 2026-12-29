@@ -137,3 +137,24 @@ fn a_copy_that_is_not_there_is_named() {
     assert!(!out.status.success(), "{text}");
     assert!(text.contains("no copy"), "{text}");
 }
+
+#[test]
+fn a_damaged_database_is_set_aside_only_after_a_second_yes() {
+    let dir = folder_with_a_copy();
+    let path = dir.path().join("cboard.db");
+    std::fs::write(&path, "garbage".repeat(1000)).unwrap();
+    let whole = || std::fs::read_to_string(&path).is_ok_and(|t| t == "garbage".repeat(1000));
+
+    for (args, answer) in [(&["--yes"][..], ""), (&[], "y\nn\n"), (&[], "y\n")] {
+        let args = [&["db", "restore", NAME][..], args].concat();
+        let (out, text) = run(dir.path(), &args, answer);
+        assert!(!out.status.success(), "{text}");
+        assert!(text.contains("damaged"), "{text}");
+        assert!(text.contains("Nothing was changed"), "{text}");
+        assert!(whole(), "{text}");
+    }
+    let (out, text) = run(dir.path(), &["db", "restore", NAME], "y\ny\n");
+    assert!(out.status.success(), "{text}");
+    assert!(text.contains("the damaged files are in"), "{text}");
+    assert!(!has_project(dir.path()));
+}
