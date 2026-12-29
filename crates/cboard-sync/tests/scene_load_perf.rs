@@ -119,7 +119,11 @@ async fn many_small_edits_of_a_large_scene() {
     for i in 0..1100 {
         let last: i64 = db
             .writer()
-            .query_row("SELECT max(seq) FROM project_crdt_oplog", [], |r| r.get(0))
+            .query_row(
+                "SELECT coalesce(max(seq), 0) FROM project_crdt_oplog",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         let edit = ops(serde_json::json!([
             {"op": "set_meta", "node": stroke, "key": "x", "value": i}
