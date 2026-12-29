@@ -9,6 +9,7 @@ mod export;
 mod images;
 mod ink_pictures;
 mod narrow;
+mod own_ink;
 mod pdf;
 mod pictures;
 mod simplify;
@@ -517,6 +518,7 @@ pub struct NotebooksView {
     dot_rects: Rc<RefCell<[Bounds<Pixels>; 3]>>,
     /// Strokes drawn here that no page read has shown yet.
     pending: PendingStrokes,
+    seen: own_ink::Seen,
     gesture: Option<Gesture>,
     /// The strokes picked in Select mode.
     selection: Option<Selection>,
@@ -812,6 +814,7 @@ impl NotebooksView {
             popover_closed: false,
             dot_rects: Rc::default(),
             pending: PendingStrokes::default(),
+            seen: Default::default(),
             gesture: None,
             selection: None,
             focus: cx.focus_handle(),
@@ -1050,10 +1053,11 @@ impl NotebooksView {
         self.pdf.cache.retry_failed();
         self.list_gen += 1;
         let gen = self.list_gen;
+        self.seen.list_read_starts();
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let Some(job) =
-            api.spawn_future(async move { api_call.fetch_notebook_list(&project).await })
+            api.spawn_future(async move { own_ink::read_list(&api_call, &project).await })
         else {
             return;
         };
@@ -1065,8 +1069,9 @@ impl NotebooksView {
                 view.list_task = None;
                 if gen == view.list_gen {
                     match result {
-                        Ok(resp) => {
+                        Ok((resp, revision)) => {
                             view.state.apply_list(&resp);
+                            view.seen.list_applied(revision);
                             view.error = None;
                             view.drop_missing_reveal();
                             view.emit_selection(cx);
@@ -1097,11 +1102,12 @@ impl NotebooksView {
         self.pages_gen += 1;
         let gen = self.pages_gen;
         let epoch = self.ed.epoch;
+        self.seen.pages_read_starts();
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let nb = notebook.clone();
         let Some(job) =
-            api.spawn_future(async move { api_call.fetch_notes_scene(&project, Some(&nb)).await })
+            api.spawn_future(async move { own_ink::read_pages(&api_call, &project, &nb).await })
         else {
             return;
         };
@@ -1110,7 +1116,9 @@ impl NotebooksView {
             let _abort = abort;
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
-                view.pages_arrived(gen, epoch, &notebook, result, cx);
+                let revision = result.as_ref().ok().and_then(|(_, r)| *r);
+                let result = result.map(|(scene, _)| scene);
+                view.pages_arrived(gen, epoch, &notebook, result, revision, cx);
             });
         }));
     }
@@ -1122,6 +1130,7 @@ impl NotebooksView {
         epoch: u64,
         notebook: &str,
         result: Result<SceneResponse, String>,
+        revision: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         if gen != self.pages_gen {
@@ -1141,6 +1150,7 @@ impl NotebooksView {
                 }
                 if !stale && self.state.apply_pages(notebook, &resp) {
                     self.pending.merge(&mut self.state.pages, &resp, gen);
+                    self.seen.pages_applied(notebook, revision);
                     self.after_pages_applied();
                     self.emit_selection(cx);
                 }
@@ -1311,6 +1321,7 @@ impl NotebooksView {
         };
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
+        let sent = ops.clone();
         let Some(job) =
             api.spawn_write(async move { api_call.write_scene_ops(&project, ops).await })
         else {
@@ -1324,8 +1335,12 @@ impl NotebooksView {
         cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
+                let revisions = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.previous_revision.zip(r.revision));
                 let created = result.map(|r| crate::scene::created_nodes_from_reply(&r));
-                view.write_answered(&after, pending, created, cx);
+                view.write_answered(&after, pending, &sent, revisions, created, cx);
             });
         })
         .detach();
@@ -1336,6 +1351,8 @@ impl NotebooksView {
         &mut self,
         after: &After,
         pending: Option<(String, Vec<Pending>)>,
+        sent: &Value,
+        revisions: Option<(u64, u64)>,
         result: Result<Vec<cboard_core::undo::CreatedNode>, String>,
         cx: &mut Context<Self>,
     ) {
@@ -1357,6 +1374,11 @@ impl NotebooksView {
                 }
                 self.record(pending, &created);
                 self.emit_selection(cx);
+                let ink = matches!(after, After::Stroke(_) | After::Erase(_) | After::Nothing);
+                if ink && self.apply_own(sent, &created, revisions, cx) {
+                    cx.notify();
+                    return;
+                }
             }
             Err(e) => {
                 if let After::Erase(ids) = after {
@@ -7804,7 +7826,7 @@ impl NotebooksView {
         let local = self.local.as_mut().expect("a view with no server");
         let created =
             answer.and_then(|()| apply_local_ordered(local, &held.ops, &mut self.local_seq));
-        self.write_answered(&held.after, held.pending, created, cx);
+        self.write_answered(&held.after, held.pending, &held.ops, None, created, cx);
     }
 
     /// The colour of a page's sheet in `mode`.
@@ -7829,7 +7851,7 @@ impl NotebooksView {
     /// Delivers the answer of page read `gen` for the open notebook.
     pub fn deliver_read_for_test(&mut self, gen: u64, resp: SceneResponse, cx: &mut Context<Self>) {
         let nb = self.state.selection.notebook.clone().unwrap_or_default();
-        self.pages_arrived(gen, self.ed.epoch, &nb, Ok(resp), cx);
+        self.pages_arrived(gen, self.ed.epoch, &nb, Ok(resp), None, cx);
     }
 }
 
@@ -9939,7 +9961,12 @@ pub(super) mod tests {
             "GET /v1/projects/{project}/scene?root={} HTTP/1.1",
             crate::api::percent_encode_component(&open)
         );
-        assert_eq!(reads, [list.clone(), pages.clone(), list, pages]);
+        // Before each list, the number it is not older than.
+        let number = format!("GET /v1/projects/{project}/scene/pages HTTP/1.1");
+        assert_eq!(
+            reads,
+            [&number, &list, &pages, &number, &list, &pages].map(String::clone)
+        );
         server.shutdown();
     }
     /// A link to a notebook that was deleted, or made after the list was read.

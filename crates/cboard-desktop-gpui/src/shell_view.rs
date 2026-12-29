@@ -1790,7 +1790,7 @@ impl CboardApp {
                                 graph.update(cx, |g, cx| g.refresh(cx));
                             }
                             if let Some(notebooks) = &self.notebooks {
-                                notebooks.update(cx, |n, cx| n.refresh(cx));
+                                notebooks.update(cx, |n, cx| n.reconnected(cx));
                             }
                             // The server may have started again.
                             self.seen = None;
@@ -1810,7 +1810,7 @@ impl CboardApp {
                     }
                     WsEvent::SceneChanged(revision) => {
                         if let Some(notebooks) = &self.notebooks {
-                            notebooks.update(cx, |n, cx| n.refresh(cx));
+                            notebooks.update(cx, |n, cx| n.changed(revision, cx));
                         }
                         match revision {
                             Some(r) => self.pending_changed = self.pending_changed.max(Some(r)),
