@@ -922,3 +922,74 @@ async fn the_notebook_list_read_needs_what_the_scene_read_needs() {
         400
     );
 }
+
+/// #451: the page lists alone, the same as the whole read gives them.
+#[tokio::test]
+async fn the_page_list_read_lists_what_the_whole_read_lists() {
+    let (mut app, p) = owner_app().await;
+    let lists = |v: &Value| json!([v["canvases"], v["designs"], v["design_pages"]]);
+    let path = format!("/v1/projects/{p}/scene/pages");
+    let empty = app.get(&path).await;
+    assert_eq!(empty.status, 200);
+    assert_eq!(
+        empty.json(),
+        json!({"canvases": [], "designs": [], "design_pages": []})
+    );
+
+    let design = |title: &str| {
+        json!([{"op": "create", "kind": "SpatialCanvas",
+            "meta": {"title": title, "surface": "design"}}])
+    };
+    for ops in [canvas_and_frame(0, 0), design("One"), design("Two")] {
+        let r = app.post(&format!("/v1/projects/{p}/scene/ops"), ops).await;
+        assert_eq!(r.status, 200);
+    }
+    let whole = app.get(&format!("/v1/projects/{p}/scene")).await.json();
+    let read = app.get(&path).await.json();
+    assert_eq!(lists(&read), lists(&whole));
+    assert_eq!(read.as_object().unwrap().len(), 3, "{read}");
+    assert_eq!(read["design_pages"][1]["title"], "Two");
+
+    // The app reads the lists, then one page. A page deleted in between still answers, with no
+    // rows and the lists without it, so the app can pick another.
+    let gone = read["designs"][0].as_str().unwrap();
+    let ops = json!([{"op": "delete", "node": gone}]);
+    let r = app.post(&format!("/v1/projects/{p}/scene/ops"), ops).await;
+    assert_eq!(r.status, 200);
+    let after = app
+        .get(&format!("/v1/projects/{p}/scene?root={gone}"))
+        .await;
+    assert_eq!(after.status, 200);
+    let after = after.json();
+    assert_eq!(after["nodes"], json!([]));
+    assert_eq!(after["designs"], json!([read["designs"][1]]));
+    assert_eq!(after["canvases"].as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn the_page_list_read_needs_what_the_scene_read_needs() {
+    let (mut app, _) = owner_app().await;
+    let other = app.other_user("Other");
+    let (theirs, _, _) = app.project_of(&other, "Theirs", "private");
+    let scene = format!("/v1/projects/{theirs}/scene");
+    let list = format!("{scene}/pages");
+    let anon = |path: &str| {
+        Request::builder()
+            .uri(path)
+            .header("host", HOST)
+            .header("origin", ORIGIN)
+            .body(Body::empty())
+            .unwrap()
+    };
+
+    for (role, status) in [(Some("viewer"), 200), (None, 404)] {
+        app.set_role(&theirs, &app.user.clone(), role);
+        assert_eq!(app.get(&scene).await.status, status, "{role:?}");
+        assert_eq!(app.get(&list).await.status, status, "{role:?}");
+    }
+    let refused = app.send(anon(&scene)).await;
+    let r = app.send(anon(&list)).await;
+    assert_ne!(r.status, 200);
+    assert_eq!((r.status, r.error()), (refused.status, refused.error()));
+    assert_eq!(app.get("/v1/projects/nope/scene/pages").await.status, 400);
+}

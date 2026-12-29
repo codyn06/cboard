@@ -1,7 +1,7 @@
 use crate::presence::TAG_EPHEMERAL;
 use crate::{
     model::{ConnState, ProjectEntry},
-    scene::{SceneOpsReply, SceneResponse},
+    scene::{DesignPage, SceneOpsReply, SceneResponse},
 };
 use cboard_core::presence::Ephemeral;
 use futures_util::{SinkExt, StreamExt};
@@ -52,6 +52,14 @@ struct SessionResponse {
     display_name: String,
     #[serde(default)]
     csrf_token: String,
+}
+
+/// The reply of `scene/pages`.
+#[derive(Deserialize)]
+struct PageLists {
+    canvases: Vec<String>,
+    designs: Vec<String>,
+    design_pages: Vec<DesignPage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -764,13 +772,42 @@ impl ApiClient {
         project_id: &str,
         wanted: Option<&str>,
     ) -> Result<(Option<String>, SceneResponse), String> {
-        let resp = self.fetch_scene(project_id, None).await?;
-        let root = wanted
-            .filter(|id| resp.designs.iter().chain(&resp.canvases).any(|p| p == id))
-            .map(str::to_owned)
-            .or_else(|| resp.designs.first().cloned())
-            .or_else(|| resp.canvases.first().cloned());
-        Ok((root, resp))
+        let pid = percent_encode_component(project_id);
+        let pages: PageLists = self
+            .send_get(&format!("/v1/projects/{pid}/scene/pages"))
+            .await?;
+        let lists = SceneResponse {
+            canvases: pages.canvases,
+            designs: pages.designs,
+            design_pages: pages.design_pages,
+            ..Default::default()
+        };
+        let pick = |lists: &SceneResponse| {
+            wanted
+                .filter(|id| lists.designs.iter().chain(&lists.canvases).any(|p| p == id))
+                .map(str::to_owned)
+                .or_else(|| lists.designs.first().cloned())
+                .or_else(|| lists.canvases.first().cloned())
+        };
+        let Some(mut root) = pick(&lists) else {
+            return Ok((None, lists));
+        };
+        let mut resp = self.fetch_scene(project_id, Some(&root)).await?;
+        // The page was deleted between the two reads: pick once more from the newer lists.
+        if !resp
+            .designs
+            .iter()
+            .chain(&resp.canvases)
+            .any(|p| *p == root)
+        {
+            let Some(next) = pick(&resp) else {
+                resp.nodes.clear();
+                return Ok((None, resp));
+            };
+            root = next;
+            resp = self.fetch_scene(project_id, Some(&root)).await?;
+        }
+        Ok((Some(root), resp))
     }
 
     /// The Notebooks surface's scene read: the same endpoint as [`Self::fetch_scene`], parsed

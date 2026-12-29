@@ -3013,16 +3013,28 @@ impl CboardApp {
         self.scene_generation = self.scene_generation.wrapping_add(1);
         let gen = self.scene_generation;
         let pid = project_id.to_owned();
-        let req_root = root.clone();
+        let wanted = self.active_page_id.clone();
         let tx = self.event_tx.clone();
         let api_call = Arc::clone(&api);
         api.spawn_future(async move {
-            let res = api_call.fetch_scene(&pid, req_root.as_deref()).await;
+            // Only the shown page is read. The event names the root that was loaded, so no
+            // page is built from a reply that did not read its rows.
+            let res = match &root {
+                Some(id) => api_call
+                    .fetch_scene(&pid, Some(id))
+                    .await
+                    .map(|resp| (root.clone(), resp)),
+                None => api_call.fetch_open_scene(&pid, wanted.as_deref()).await,
+            };
+            let (requested_root, result) = match res {
+                Ok((loaded, resp)) => (loaded, Ok(resp)),
+                Err(err) => (root, Err(err)),
+            };
             let _ = tx.send(AppEvent::SceneLoaded {
                 gen,
                 project_id: pid,
-                requested_root: req_root,
-                result: res,
+                requested_root,
+                result,
             });
         });
     }
