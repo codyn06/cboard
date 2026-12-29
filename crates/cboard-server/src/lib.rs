@@ -2,6 +2,7 @@
 //! sync, the graph REST set and the `/mcp` endpoint. It serves no web pages.
 
 pub mod app;
+pub mod archive;
 pub mod csrf;
 pub mod errors;
 pub mod mcp;

@@ -132,6 +132,8 @@ actions!(
     ]
 );
 
+mod archive;
+pub(crate) use archive::{export_row, import_button};
 mod canvas_features;
 mod components;
 mod css;
@@ -527,6 +529,8 @@ pub struct CboardApp {
     projects_loading: bool,
     projects_spin_started: Option<Instant>,
     projects_spin_gen: u64,
+    /// A project file is being imported.
+    importing: bool,
     projects_spin_stop_task: Option<Task<()>>,
     projects_error: Option<String>,
     project_scope: ProjectScope,
@@ -976,6 +980,7 @@ impl CboardApp {
             projects_loading: false,
             projects_spin_started: None,
             projects_spin_gen: 0,
+            importing: false,
             projects_spin_stop_task: None,
             projects_error: None,
             project_scope: ProjectScope::All,
@@ -5681,6 +5686,7 @@ impl Render for CboardApp {
                 &self.session_principal,
                 self.prefs.last_active_project.as_deref(),
                 &self.search_input,
+                self.importing,
                 cx,
             ),
             Surface::Canvas => render_canvas_surface(

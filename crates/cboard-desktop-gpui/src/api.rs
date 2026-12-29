@@ -22,6 +22,7 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, Message},
 };
 
+mod archive;
 #[cfg(test)]
 pub(crate) mod faults;
 

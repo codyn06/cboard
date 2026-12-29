@@ -128,10 +128,10 @@ type Slot = Arc<tokio::sync::Mutex<Option<Loaded>>>;
 pub struct IdleScene(#[allow(dead_code)] Loaded);
 
 /// The older rows are matched by the `legacy_id` that `add_legacy` gives their nodes. A project with
-/// a deleted import is found every time, because only its document knows of the deletion.
+/// a deleted import is found every time, because only its document knows of the deletion. One that is still being imported is left out.
 const CATCH_UP_SQL: &str = "
 SELECT p.id FROM projects p
- WHERE EXISTS (
+ WHERE p.id NOT IN (SELECT project_id FROM project_delete_guard) AND (EXISTS (
          SELECT 1 FROM whiteboards w WHERE w.project_id = p.id AND (
            NOT EXISTS (SELECT 1 FROM scene_nodes n
                         WHERE n.project_id = p.id AND n.legacy_id = 'whiteboard:' || w.id)
@@ -145,7 +145,7 @@ SELECT p.id FROM projects p
          SELECT 1 FROM journal_entries j
           WHERE j.project_id = p.id
             AND NOT EXISTS (SELECT 1 FROM scene_nodes n
-                             WHERE n.project_id = p.id AND n.legacy_id = 'journal:' || j.id))
+                             WHERE n.project_id = p.id AND n.legacy_id = 'journal:' || j.id)))
  ORDER BY p.id";
 
 pub struct SceneStore {
@@ -225,6 +225,12 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
     })
 }
 
+/// The stored scene of a project, read on `conn`; None when it has none.
+pub fn stored_doc(conn: &Connection, project: &str) -> Result<Option<LoroDoc>, SceneError> {
+    let loaded = load(conn, project)?;
+    Ok((loaded.persisted || loaded.last_seq > 0).then_some(loaded.doc))
+}
+
 /// One stored `scene_nodes` row, for diffing against the projection.
 struct Stored {
     parent_id: Option<String>,
@@ -295,12 +301,6 @@ fn write_rows(
             );
         }
     }
-    let mut ins = conn
-        .prepare_cached(
-            "INSERT INTO scene_nodes(project_id, node_id, parent_id, kind, position, depth, title, text, meta, legacy_id, valid)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        )
-        .map_err(storage)?;
     let mut upd = conn
         .prepare_cached(
             "UPDATE scene_nodes SET parent_id = ?3, kind = ?4, position = ?5, depth = ?6, title = ?7,
@@ -324,9 +324,7 @@ fn write_rows(
             r.valid as i64
         ];
         match old.remove(&r.node_id) {
-            None => {
-                ins.execute(args).map_err(storage)?;
-            }
+            None => insert_row(conn, project, r)?,
             Some(s) if !s.matches(r, &meta) => {
                 upd.execute(args).map_err(storage)?;
             }
@@ -341,19 +339,48 @@ fn write_rows(
     }
     conn.execute("DELETE FROM scene_links WHERE project_id = ?1", [project])
         .map_err(storage)?;
-    let mut link = conn
-        .prepare_cached(
-            "INSERT OR IGNORE INTO scene_links(project_id, source_node_id, link_kind, target, target_layer)
-             VALUES (?1, ?2, ?3, ?4,
-               CASE WHEN EXISTS (SELECT 1 FROM graph_node_heads WHERE project_id = ?1 AND id = ?4) THEN 'graph'
-                    WHEN EXISTS (SELECT 1 FROM scene_nodes WHERE project_id = ?1 AND node_id = ?4 AND valid = 1) THEN 'scene'
-                    ELSE 'unknown' END)",
-        )
-        .map_err(storage)?;
     for l in links {
-        link.execute(params![project, l.source, l.kind.as_str(), l.target])
-            .map_err(storage)?;
+        insert_link(conn, project, l)?;
     }
+    Ok(())
+}
+
+/// Writes a scene row that is not there yet.
+pub fn insert_row(conn: &Connection, project: &str, r: &SceneRow) -> Result<(), SceneError> {
+    conn.prepare_cached(
+        "INSERT INTO scene_nodes(project_id, node_id, parent_id, kind, position, depth, title, text, meta, legacy_id, valid)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+    )
+    .map_err(storage)?
+    .execute(params![
+        project,
+        r.node_id,
+        r.parent_id,
+        r.kind,
+        r.position,
+        r.depth,
+        r.title,
+        r.text,
+        r.meta.to_string(),
+        r.legacy_id,
+        r.valid as i64
+    ])
+    .map_err(storage)?;
+    Ok(())
+}
+
+/// Writes a link, once the scene rows and the graph are there: they decide its `target_layer`.
+pub fn insert_link(conn: &Connection, project: &str, l: &LinkRow) -> Result<(), SceneError> {
+    conn.prepare_cached(
+        "INSERT OR IGNORE INTO scene_links(project_id, source_node_id, link_kind, target, target_layer)
+         VALUES (?1, ?2, ?3, ?4,
+           CASE WHEN EXISTS (SELECT 1 FROM graph_node_heads WHERE project_id = ?1 AND id = ?4) THEN 'graph'
+                WHEN EXISTS (SELECT 1 FROM scene_nodes WHERE project_id = ?1 AND node_id = ?4 AND valid = 1) THEN 'scene'
+                ELSE 'unknown' END)",
+    )
+    .map_err(storage)?
+    .execute(params![project, l.source, l.kind.as_str(), l.target])
+    .map_err(storage)?;
     Ok(())
 }
 
@@ -492,6 +519,11 @@ impl SceneStore {
         let loaded = guard.as_mut().expect("loaded above");
         loaded.last_used = Instant::now();
         Ok(loaded)
+    }
+
+    /// Drops the document of a deleted project: its id can come back with an imported file.
+    pub fn forget(&self, project: &str) {
+        lock(&self.slots).remove(&project.to_ascii_lowercase());
     }
 
     /// Read access to the current document (under the project lock).

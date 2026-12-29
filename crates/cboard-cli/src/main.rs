@@ -1,4 +1,4 @@
-//! cboard command line: `serve`, `db`, relay `sync share|join|status`, the repository-context
+//! cboard command line: `serve`, `db`, `project export|import`, relay `sync share|join|status`, the repository-context
 //! commands (`sync`, `docs sync`, `issues sync`, `connect`, `brief`, `headers`), the agent
 //! commands (`init`, `setup`, `mcp`) and `--version`.
 //! This is the only crate in the workspace that reads environment variables, resolves OS
@@ -9,6 +9,7 @@ mod import;
 mod init;
 mod mcp_stdio;
 mod migrate;
+mod project;
 mod restore;
 mod serve;
 mod sync;
@@ -32,6 +33,7 @@ async fn main() -> ExitCode {
         Ok(Command::DbImport(cfg)) => import::run(cfg),
         Ok(Command::DbCopies(cfg)) => restore::list(cfg),
         Ok(Command::DbRestore(cfg)) => restore::run(cfg),
+        Ok(Command::Project(cfg)) => project::run(cfg),
         Ok(Command::SyncShare(cfg)) => sync::run_share(cfg).await,
         Ok(Command::SyncJoin(cfg)) => sync::run_join(cfg).await,
         Ok(Command::SyncStatus(cfg)) => sync::run_status(cfg),

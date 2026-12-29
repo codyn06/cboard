@@ -140,3 +140,58 @@ async fn a_project_that_is_not_open_leaves_memory() {
     drop(st);
     until("the server's end", || weak.strong_count() == 0).await;
 }
+
+/// The older whiteboard of an unfinished import must not be carried into its scene, and the next
+/// start deletes what an import left when it was cut off.
+#[tokio::test]
+async fn a_start_clears_up_an_unfinished_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Arc::new(Db::open(dir.path().join("t.db")).unwrap());
+    migrate(&db).unwrap();
+    let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
+    let hidden = "01900000-0000-7000-8000-00000000000a";
+    db.write(|c| {
+        c.execute(
+            "INSERT INTO projects(id, title, visibility, owner_id) VALUES (?1, 'Hidden', 'private', ?2)",
+            [hidden, &user],
+        )?;
+        c.execute("INSERT INTO project_delete_guard(project_id) VALUES (?1)", [hidden])?;
+        c.execute(
+            "INSERT INTO whiteboards(id, project_id, surface, name, created_by, created_by_kind)
+             VALUES ('01900000-0000-7000-8000-00000000000b', ?1, 'human', 'B', ?2, 'system')",
+            [hidden, &user],
+        )
+    })
+    .unwrap();
+    let build = |start_background| {
+        let mut cfg = ServerConfig::new(Arc::clone(&db), vec![9u8; 32], user.clone());
+        cfg.start_background = start_background;
+        build_app_with_state(cfg).unwrap()
+    };
+    let (_router, state) = build(false);
+    assert_eq!(
+        state.scene.projects_to_catch_up().unwrap(),
+        Vec::<String>::new()
+    );
+
+    let (_router, _state) = build(true);
+    let left = || {
+        db.reader()
+            .unwrap()
+            .query_row(
+                "SELECT (SELECT count(*) FROM projects) + (SELECT count(*) FROM whiteboards)
+                      + (SELECT count(*) FROM project_delete_guard)",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    while left() > 0 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the unfinished import is still stored"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

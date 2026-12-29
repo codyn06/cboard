@@ -15,6 +15,9 @@ pub const USAGE: &str = "usage:
   cboard db copies [--data-dir PATH]
   cboard db restore <NAME> [--yes] [--data-dir PATH]
                         replace the whole database with one of its copies; asks first
+  cboard project export <ID_OR_NAME> [--out FILE] [--data-dir PATH]
+  cboard project import <FILE> [--data-dir PATH]
+                        one project as a .cboard file; an existing file is never replaced
   cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
                         sync this repository's code layer to the cboard graph
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
@@ -61,6 +64,7 @@ pub enum Command {
     DbImport(ImportConfig),
     DbCopies(MigrateConfig),
     DbRestore(RestoreConfig),
+    Project(crate::project::ProjectConfig),
     SyncShare(SyncShareConfig),
     SyncJoin(SyncJoinConfig),
     SyncStatus(SyncStatusConfig),
@@ -199,6 +203,7 @@ pub fn parse_args_with_env(
         "init" => parse_init(&args[1..], &env),
         "setup" => Ok(Command::Context(ContextCommand::Setup, args[1..].to_vec())),
         "db" => parse_db(&args[1..], &env),
+        "project" => crate::project::parse(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
         "connect" => Ok(Command::Context(
             ContextCommand::Connect,
@@ -325,7 +330,7 @@ pub fn normalize_loopback_host(host: &str) -> Result<String, String> {
 }
 
 /// `cboard mcp` takes only `--data-dir`. Returns `(resolved_dir, explicit_flag)`.
-fn parse_data_dir_only(
+pub(crate) fn parse_data_dir_only(
     args: &[String],
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<(PathBuf, bool), String> {

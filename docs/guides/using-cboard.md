@@ -312,6 +312,32 @@ its pages from the page list removes the whole PDF and what was written on it, a
 In a shared project the PDF file is sent to the other computers too. Until it arrives, they show a
 notice in place of its pages, with the ink and text on them.
 
+## Move or back up one project
+
+A project can be saved as one `.cboard` file and imported again, on this computer or another.
+
+- **Export:** in the project's settings, choose **Export…**. Only the owner can. Archived projects
+  can be exported too.
+- **Import:** on Home, choose **Import project…**. The imported project is private and yours. If the
+  project is already there, you get a second, separate one; nothing is overwritten.
+
+```sh
+cboard project export "My project" --out my-project.cboard   # never replaces a file
+cboard project import my-project.cboard
+```
+
+Both work while the app runs.
+
+**The file is not encrypted.** It holds the canvases, documents and notebooks, the knowledge graph
+with its history, older whiteboards and journals, and every stored file, including pictures and
+PDFs you no longer use. It does not hold access tokens, invite links, members, names or email
+addresses of users, or folder paths. Text and layers you deleted are removed from it; text you
+deleted can still be in the rows of older whiteboards and journals.
+
+The file is a normal zip with readable text inside. Its format is described in
+[the format document](../adr/0005-project-export-file.md), and later versions of cboard keep reading
+it.
+
 ## Share a project
 
 Sharing connects computers through a relay. Anyone can run one: see

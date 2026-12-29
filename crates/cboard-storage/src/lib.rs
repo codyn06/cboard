@@ -10,6 +10,7 @@ mod in_use;
 pub mod migrate;
 pub mod projects;
 pub mod restore;
+pub mod staged;
 pub mod tokens;
 pub mod users;
 pub mod workspaces;

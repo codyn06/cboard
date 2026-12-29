@@ -30,7 +30,8 @@ cboard-release.workspace = true
 cboard-server = { path = "../cboard-server", features = ["pdf"] }
 cboard-storage = { path = "../cboard-storage" }
 getrandom.workspace = true
-reqwest.workspace = true
+# `stream` sends a project file from disk.
+reqwest = { workspace = true, features = ["stream"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
