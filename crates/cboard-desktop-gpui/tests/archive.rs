@@ -148,3 +148,39 @@ fn a_project_is_exported_from_its_settings_and_imported_from_home(cx: &mut TestA
     });
     server.shutdown();
 }
+
+/// The restore names the folder of the damaged files at the end of its message.
+#[gpui_kit::test]
+fn a_long_notice_wraps_inside_its_box(cx: &mut TestAppContext) {
+    let dirs = tempfile::tempdir().unwrap();
+    let mut server = EmbeddedServer::start(&dirs.path().join("data"), Some(0)).unwrap();
+    cx.executor().allow_parking();
+    let ui = open_app(cx, &server, dirs.path());
+    until(cx, "the connection", |cx| {
+        cx.update(|cx| ui.app.read(cx).status_pill_label() == "Local server")
+    });
+    let long = format!(
+        "{} {}",
+        "words that need a line ".repeat(12),
+        "x".repeat(90)
+    );
+    for text in [long.as_str(), "Short"] {
+        cx.update_window(ui.window.into(), |_, window, cx| {
+            let id = ui.app.update(cx, |app, cx| {
+                app.toast(ToastKind::Success, text, cx);
+                app.toasts().last().unwrap().id
+            });
+            window.render_frame(cx);
+            let toast = window.find(format!("toast-{id}")).bounds();
+            let close = window.find(format!("toast-close-{id}")).bounds();
+            assert!(toast.size.width <= px(360.0), "{toast:?}");
+            assert!(
+                close.right() <= toast.right(),
+                "{close:?} is outside {toast:?}"
+            );
+            assert_eq!(toast.size.height > px(60.0), text != "Short", "{toast:?}");
+        })
+        .unwrap();
+    }
+    server.shutdown();
+}

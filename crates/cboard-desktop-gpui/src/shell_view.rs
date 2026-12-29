@@ -6346,6 +6346,7 @@ impl CboardApp {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(12.5))
                             .text_color(fg)
                             .child(t.message.clone()),
