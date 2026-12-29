@@ -1,6 +1,6 @@
 # cboard product definition
 
-These are the product's requirements, approved by the owner and last amended on 2026-12-27. Where
+These are the product's requirements, approved by the owner and last amended on 2026-12-29. Where
 another document disagrees, this one wins. Each section describes the current product; anything not
 built yet is under a "Not built yet" or "Deferred" heading. Terms are in the
 [glossary](../GLOSSARY.md), and open work is in GitHub issues.
@@ -42,6 +42,11 @@ itself never calls an AI model.
 
 - Offering newer versions to installs of v0.3.0 and older.
 - Pen pressure, palm rejection and touch gestures. The app's UI library does not report them on desktop.
+- An app for iPhone and iPad, designed for together; Android comes later. A phone has full notebooks and
+  documents, a read-only graph, and a canvas to look at with light edits: select, move, edit text, change
+  colour and delete. A phone cannot draw, resize or add layers on a canvas, and does not host MCP for
+  agents. Tablets keep full canvas editing. Each device keeps its own copy and syncs through a relay.
+  [ADR 0006](adr/0006-mobile-scope.md) records the scope.
 - A screen for marking a graph node public.
 
 ## 3. Scene
@@ -239,6 +244,9 @@ graph unencrypted, so the owner should choose a relay they trust.
 colour made from a random id that is new each time the app starts, with their cursors and selections on
 the same page. Anyone can follow another person's view. These messages pass through the relay and are
 never stored.
+
+Not built yet: choosing, when joining a project, everything or notes only. Computers offer the choice
+too, and phones suggest notes only ([ADR 0006](adr/0006-mobile-scope.md)).
 
 **Public projects.** A project can be marked public, but no server publishes projects today. These rules
 bind any future public server:
