@@ -6,7 +6,7 @@ use cboard_canvas::{bounds_from_meta, Aabb, Camera, Item, Point, SceneIndex, MAX
 use cboard_core::component::{self, is_virtual, CopyInfo, CopyState};
 use cboard_core::layout::LAYOUT;
 use cboard_core::{
-    scene::{SceneNodeKind, SceneOp, PROTECTED_META},
+    scene::{SceneNodeKind, SceneOp, MAX_READ_ROWS, PROTECTED_META},
     style::Styles,
     undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
 };
@@ -1188,8 +1188,10 @@ impl DesignScene {
     /// Whether the scene after `ops` has to be read: the server may do more with them than
     /// [`Self::apply_ops`], which `scene/equivalence.rs` compares. In doubt, it has to.
     pub fn needs_read_back(&self, ops: &[SceneOp]) -> bool {
-        // Part of the scene is not here.
-        if self.truncated {
+        let real = self.layers.iter().filter(|l| !is_virtual(&l.node.id));
+        let new = ops.iter().filter(|op| matches!(op, SceneOp::Create { .. }));
+        // Part of the scene is not here, or no longer fits one read, which the server then says.
+        if self.truncated || real.count() + new.count() > MAX_READ_ROWS {
             return true;
         }
         let mut made: HashSet<String> = HashSet::new();

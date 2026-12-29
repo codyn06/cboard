@@ -2,6 +2,7 @@
 //! lets through, the scene built locally must be the scene a read would build.
 use super::*;
 use crate::{api::ApiClient, runtime::EmbeddedServer};
+use cboard_core::scene::MAX_READ_ROWS;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Live {
@@ -444,4 +445,26 @@ fn what_apply_ops_builds_is_what_a_read_builds() {
         fixed.proven > 40 && random.proven > 200,
         "most edits are proven"
     );
+}
+
+/// A read stops at [`MAX_READ_ROWS`] and says so, which makes the page read-only.
+#[test]
+fn a_page_that_outgrows_one_read_is_read_again() {
+    let create = [op(json!({"op": "create", "kind": "Frame", "parent": "p",
+        "meta": at(0.0, 0.0)}))];
+    for (layers, outgrows) in [(MAX_READ_ROWS - 1, false), (MAX_READ_ROWS, true)] {
+        let nodes: Vec<SceneNode> = (0..layers)
+            .map(|i| SceneNode {
+                id: format!("{i}@1"),
+                kind: "Frame".into(),
+                parent: Some("p".into()),
+                position: i as i64,
+                title: String::new(),
+                text: String::new(),
+                meta: json!({}),
+            })
+            .collect();
+        let scene = DesignScene::from_nodes("p", false, &nodes);
+        assert_eq!(scene.needs_read_back(&create), outgrows, "{layers} layers");
+    }
 }
