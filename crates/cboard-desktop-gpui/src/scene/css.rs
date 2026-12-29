@@ -4,6 +4,7 @@
 use super::{DesignScene, Layer, PaintColor, Shape};
 use cboard_core::layout::{self, stack_axis, Axis};
 use cboard_core::scene::SceneNodeKind;
+use cboard_export::canvas;
 use gpui_kit::Rgba;
 use serde_json::Value;
 
@@ -54,6 +55,19 @@ impl DesignScene {
         flexbox(layer, &mut out);
 
         let style = &layer.style;
+        if layer.shape == Shape::Icon {
+            // CSS has no icons: what it can say, and which drawing goes there.
+            if let PaintColor::Fixed(c) = style.stroke {
+                out.push(("color", color(c)));
+            }
+            out.push(("stroke-width", number(f64::from(style.stroke_width))));
+            if style.opacity < 1.0 {
+                out.push(("opacity", number(f64::from(style.opacity))));
+            }
+            let name = canvas::icon_of(&layer.node.meta)?;
+            let declarations: String = out.iter().map(|(k, v)| format!("{k}: {v};\n")).collect();
+            return Some(format!("/* Lucide icon: {name} */\n{declarations}"));
+        }
         let fill = match style.fill {
             PaintColor::Fixed(c) => Some(color(c)),
             _ => None,

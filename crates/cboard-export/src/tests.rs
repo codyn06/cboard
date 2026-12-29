@@ -452,11 +452,20 @@ fn a_png_that_is_too_big_is_drawn_smaller_until_it_fits() {
         font_family: "sans-serif",
         files: &|_| None,
     };
-    let (full, w, h) = to_png_within(&sheet, &options, 1.0, usize::MAX).unwrap();
+    let (full, w, h) = to_png_within(&sheet, &options, 1.0, usize::MAX, &png).unwrap();
     assert_eq!((w, h), (400, 400));
-    let (small, w, h) = to_png_within(&sheet, &options, 1.0, full.len() / 2).unwrap();
+    let (small, w, h) = to_png_within(&sheet, &options, 1.0, full.len() / 2, &png).unwrap();
     assert!(
         small.len() <= full.len() / 2 && w < 400 && h < 400,
         "{w} {h}"
     );
+}
+
+/// A plain PNG of straight RGBA pixels.
+fn png(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h).ok_or("no pixmap")?;
+    for (out, p) in pixmap.pixels_mut().iter_mut().zip(rgba.as_chunks::<4>().0) {
+        *out = resvg::tiny_skia::ColorU8::from_rgba(p[0], p[1], p[2], p[3]).premultiply();
+    }
+    pixmap.encode_png().map_err(|e| e.to_string())
 }

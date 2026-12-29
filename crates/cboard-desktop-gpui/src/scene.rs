@@ -18,7 +18,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 mod flags;
-pub use components::{Component, ComponentRefusal};
+pub use components::{Component, ComponentRefusal, ICON_PREFIX};
 pub use flags::Flag;
 mod columns;
 mod components;
@@ -294,6 +294,7 @@ impl Layer {
             Shape::Rect => "Rectangle",
             Shape::Ellipse => "Ellipse",
             Shape::Text => "Text",
+            Shape::Icon => "Icon",
             Shape::Other => self.node.kind.as_str(),
         }
     }
@@ -319,6 +320,10 @@ impl Layer {
                 }
             } else if self.shape == Shape::Text {
                 self.node.text.chars().take(24).collect()
+            } else if self.shape == Shape::Icon {
+                canvas::icon_of(&self.node.meta)
+                    .unwrap_or_default()
+                    .to_owned()
             } else {
                 String::new()
             }
@@ -1596,7 +1601,11 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
             .meta
             .get("stroke")
             .and_then(Value::as_str)
-            .unwrap_or("none")
+            .unwrap_or(if layer.shape == Shape::Icon {
+                "default"
+            } else {
+                "none"
+            })
             .to_owned(),
         "radius" => fmt_num(Some(f64::from(layer.style.radius))),
         "opacity" => {

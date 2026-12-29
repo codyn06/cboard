@@ -2,6 +2,7 @@
 //! component leaves, and dragging one onto the canvas.
 
 use super::{CanvasViewportEvent, CanvasViewportView, LeftRailEvent, LeftRailView};
+use crate::scene::ICON_PREFIX;
 use crate::{scene::Layer, theme::Palette};
 use cboard_canvas::Point;
 use cboard_core::{scene::SceneNodeKind, ui_kit};
@@ -186,7 +187,8 @@ impl LeftRailView {
             .flex()
             .flex_col()
             .gap(px(2.0));
-        let none = own.is_empty() && kit.is_empty();
+        let icons = cboard_export::icons::search(&wanted);
+        let none = own.is_empty() && kit.is_empty() && icons.is_empty();
         for (title, rows) in [("In this project", own), ("UI kit", kit)] {
             if rows.is_empty() {
                 continue;
@@ -231,6 +233,38 @@ impl LeftRailView {
                 );
             }
         }
+        if !icons.is_empty() {
+            let grid = super::icons::grid("component-icon", &icons, p, |name, cell| {
+                if !editable {
+                    return cell;
+                }
+                let of = format!("{ICON_PREFIX}{name}");
+                let drag = ComponentDrag {
+                    of: of.clone(),
+                    name: name.into(),
+                };
+                cell.cursor_pointer()
+                    .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(LeftRailEvent::Component(ComponentAction::Place {
+                            of: of.clone(),
+                            at: None,
+                        }));
+                    }))
+            });
+            list = list
+                .child(
+                    div()
+                        .flex_none()
+                        .px(px(8.0))
+                        .py(px(2.0))
+                        .text_size(px(10.5))
+                        .text_color(p.text_3)
+                        .child("Icons"),
+                )
+                .child(div().flex_none().child(grid))
+                .child(self.icon_licence(p, cx));
+        }
         if none {
             list = list.child(
                 div()
@@ -252,6 +286,40 @@ impl LeftRailView {
                 ),
             )
             .child(list)
+            .into_any_element()
+    }
+
+    /// Who drew the icons, and under what terms; a press shows the licence in full.
+    fn icon_licence(&self, p: Palette, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex_none()
+            .px(px(8.0))
+            .py(px(4.0))
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .text_size(px(10.5))
+            .text_color(p.text_3)
+            .child(
+                div()
+                    .id("icons-licence")
+                    .test_support()
+                    .cursor_pointer()
+                    .child("Icons by Lucide (ISC licence)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.licence_open = !this.licence_open;
+                        cx.notify();
+                    })),
+            )
+            .when(self.licence_open, |this| {
+                this.child(
+                    div().id("icons-licence-text").test_support().child(
+                        cboard_export::icons::NOTICE
+                            .replace("```text\n", "")
+                            .replace("```", ""),
+                    ),
+                )
+            })
             .into_any_element()
     }
 

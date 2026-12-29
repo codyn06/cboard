@@ -19,6 +19,11 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
+/// How an icon is named where a component is placed: `icon:<name>`.
+pub const ICON_PREFIX: &str = "icon:";
+const ICON_SIDE: f64 = 24.0;
+const ICON_INK: &str = "#111827";
+
 /// The scene reply as sent: the mains arrive apart and are kept with the other nodes.
 #[derive(Deserialize)]
 pub(super) struct SceneWire {
@@ -333,6 +338,9 @@ impl DesignScene {
 
     /// The writes that put a copy of `component` (a main's id or `kit:<key>`) at `at`.
     pub fn place_ops(&self, component: &str, at: Point, client_id: &str) -> Vec<SceneOp> {
+        if let Some(icon) = component.strip_prefix(ICON_PREFIX) {
+            return self.icon_ops(icon, at, client_id);
+        }
         let item = component
             .starts_with(ui_kit::PREFIX)
             .then(|| ui_kit::find(component))
@@ -360,8 +368,37 @@ impl DesignScene {
         }]
     }
 
+    /// A new icon layer with its corner at `at`. The box around it is all an older cboard
+    /// shows, so it is stored with a line colour and no fill.
+    fn icon_ops(&self, icon: &str, at: Point, client_id: &str) -> Vec<SceneOp> {
+        let (parent, origin) = self.parent_at(at);
+        let index = self.insert_index(&parent, at);
+        let meta = [
+            ("shape", json!("icon")),
+            ("icon", json!(icon)),
+            ("x", json!((at.x - origin.x).round())),
+            ("y", json!((at.y - origin.y).round())),
+            ("w", json!(ICON_SIDE)),
+            ("h", json!(ICON_SIDE)),
+            ("fill", json!("none")),
+            ("stroke", json!(ICON_INK)),
+            ("stroke_width", json!(cboard_export::icons::STROKE_WIDTH)),
+        ];
+        vec![SceneOp::Create {
+            kind: SceneNodeKind::VectorPath,
+            parent: Some(parent),
+            index,
+            client_id: Some(client_id.to_owned()),
+            meta: meta.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
+            text: None,
+        }]
+    }
+
     /// The size a new copy of `component` takes.
     pub fn component_size(&self, component: &str) -> (f64, f64) {
+        if component.starts_with(ICON_PREFIX) {
+            return (ICON_SIDE, ICON_SIDE);
+        }
         if let Some(item) = component
             .starts_with(ui_kit::PREFIX)
             .then(|| ui_kit::find(component))

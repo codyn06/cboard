@@ -12,7 +12,8 @@ use cboard_export::canvas::{scene_layers, sheet, Built, Node, Nothing};
 use cboard_export::{Item, Options, Sheet};
 use cboard_storage::access::Principal;
 use cboard_sync::scene::{design_tokens, node_json, styles_of};
-use image::{ImageFormat, ImageReader};
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+use image::{ExtendedColorType, ImageEncoder as _, ImageFormat, ImageReader};
 use loro::LoroDoc;
 use rusqlite::OptionalExtension;
 use serde_json::{json, Value};
@@ -27,6 +28,7 @@ const MAX_SIDE: f64 = 1568.0;
 const SCALE: f64 = 2.0;
 /// Most bytes of the base64 of the picture.
 const MAX_BASE64: usize = 1_000_000;
+const MAX_PNG: usize = MAX_BASE64 / 4 * 3;
 const MAX_LAYERS: usize = 5_000;
 /// Text and meta of the layers drawn, the mains of their copies counted once for each copy.
 const MAX_SCENE_BYTES: usize = 4_000_000;
@@ -39,6 +41,9 @@ const MAX_PAINTED: f64 = 400e6;
 const MAX_SOURCE_PIXELS: u64 = 160_000_000;
 const MAX_DRAWN_BYTES: usize = 32_000_000;
 const MAX_DRAWN_PIXELS: u64 = 200_000_000;
+/// Picture files made smaller at the same time, and the pixels they may hold between them.
+const AT_ONCE: usize = 8;
+const AT_ONCE_PIXELS: u64 = 24_000_000;
 /// Pictures drawn at the same time.
 static DRAWING: Semaphore = Semaphore::const_new(2);
 
@@ -322,9 +327,27 @@ fn render(st: &AppState, project: &str, scene: Scene) -> Result<(String, u32, u3
         font_family: ".SystemUIFont",
         files: &|asset| files.get(asset).cloned(),
     };
-    let (png, w, h) = cboard_export::to_png_within(&drawn, &options, scale, MAX_BASE64 / 4 * 3)
+    let (png, w, h) = cboard_export::to_png_within(&drawn, &options, scale, MAX_PNG, &encode_reply)
         .map_err(|_| NOT_DRAWN.to_owned())?;
     Ok((base64::engine::general_purpose::STANDARD.encode(png), w, h))
+}
+
+fn encode_png(rgba: &[u8], w: u32, h: u32, how: CompressionType) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, how, FilterType::Adaptive)
+        .write_image(rgba, w, h, ExtendedColorType::Rgba8)
+        .map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// Quick compression, which takes a fraction of the drawing's time. The thorough one is tried
+/// only when it could spare shrinking the picture.
+fn encode_reply(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
+    let quick = encode_png(rgba, w, h, CompressionType::Fast)?;
+    if quick.len() <= MAX_PNG || quick.len() > 2 * MAX_PNG {
+        return Ok(quick);
+    }
+    encode_png(rgba, w, h, CompressionType::Default)
 }
 
 /// Text and overlapping area of what is about to be drawn.
@@ -334,9 +357,10 @@ fn check(drawn: &Sheet, scale: f64) -> Result<(), String> {
     let mut characters = HashSet::new();
     for item in &drawn.items {
         let area = match item {
-            Item::Rect { rect, .. } | Item::Ellipse { rect, .. } | Item::Image { rect, .. } => {
-                Some(*rect)
-            }
+            Item::Rect { rect, .. }
+            | Item::Ellipse { rect, .. }
+            | Item::Image { rect, .. }
+            | Item::Icon { rect, .. } => Some(*rect),
             Item::Text(t) => {
                 text += t.text.len();
                 if text <= MAX_TEXT_BYTES {
@@ -373,8 +397,12 @@ fn pictures(
         }
     }
     let conn = st.db.reader().map_err(|_| NOT_DRAWN.to_owned())?;
-    let mut out = HashMap::new();
-    let (mut read, mut bytes, mut pixels) = (0u64, 0usize, 0u64);
+    let mut shrunk = Shrunk::default();
+    // Files are made smaller a few at a time, holding no more than `AT_ONCE_PIXELS` decoded.
+    let mut batch = Vec::new();
+    let mut held = 0u64;
+    let mut read = 0u64;
+    let at_once = std::thread::available_parallelism().map_or(1, |n| n.get().min(AT_ONCE));
     for (asset, (w, h, uses)) in wanted {
         let data: Option<Vec<u8>> = conn
             .query_row(
@@ -398,17 +426,49 @@ fn pictures(
         if read > MAX_SOURCE_PIXELS {
             return Err(TOO_LARGE.to_owned());
         }
-        let Some((data, size)) = fitted(data, w, h) else {
-            continue;
-        };
-        bytes = bytes.saturating_add(data.len().saturating_mul(uses));
-        pixels = pixels.saturating_add(size.saturating_mul(uses as u64));
-        if bytes > MAX_DRAWN_BYTES || pixels > MAX_DRAWN_PIXELS {
-            return Err(TOO_LARGE.to_owned());
+        if batch.len() >= at_once || (held + source > AT_ONCE_PIXELS && !batch.is_empty()) {
+            shrunk.add(&mut batch)?;
+            held = 0;
         }
-        out.insert(asset.to_owned(), data);
+        held += source;
+        batch.push((asset.to_owned(), data, w, h, uses));
     }
-    Ok(out)
+    shrunk.add(&mut batch)?;
+    Ok(shrunk.files)
+}
+
+/// The files made smaller so far, and what they will cost to draw.
+#[derive(Default)]
+struct Shrunk {
+    files: HashMap<String, Vec<u8>>,
+    bytes: usize,
+    pixels: u64,
+}
+
+impl Shrunk {
+    fn add(&mut self, batch: &mut Vec<(String, Vec<u8>, f64, f64, usize)>) -> Result<(), String> {
+        let done: Vec<_> = std::thread::scope(|scope| {
+            let running: Vec<_> = batch
+                .drain(..)
+                .map(|(asset, data, w, h, uses)| {
+                    scope.spawn(move || (asset, fitted(data, w, h), uses))
+                })
+                .collect();
+            running.into_iter().filter_map(|r| r.join().ok()).collect()
+        });
+        for (asset, fitted, uses) in done {
+            let Some((data, size)) = fitted else {
+                continue;
+            };
+            self.bytes = self.bytes.saturating_add(data.len().saturating_mul(uses));
+            self.pixels = self.pixels.saturating_add(size.saturating_mul(uses as u64));
+            if self.bytes > MAX_DRAWN_BYTES || self.pixels > MAX_DRAWN_PIXELS {
+                return Err(TOO_LARGE.to_owned());
+            }
+            self.files.insert(asset, data);
+        }
+        Ok(())
+    }
 }
 
 /// The file, scaled down when it is larger than a box of `w` by `h`, and its pixel count.
@@ -424,12 +484,12 @@ fn fitted(data: Vec<u8>, w: f64, h: f64) -> Option<(Vec<u8>, u64)> {
     let side = |v: u32| ((f64::from(v) * by).ceil() as u32).max(1);
     let (nw, nh) = (side(sw), side(sh));
     let small = open().decode().ok()?.thumbnail_exact(nw, nh);
-    let mut out = Vec::new();
-    let kept = if format == ImageFormat::Jpeg {
-        ImageFormat::Jpeg
+    let out = if format == ImageFormat::Jpeg {
+        let mut out = Vec::new();
+        small.write_to(&mut Cursor::new(&mut out), format).ok()?;
+        out
     } else {
-        ImageFormat::Png
+        encode_png(small.to_rgba8().as_raw(), nw, nh, CompressionType::Fast).ok()?
     };
-    small.write_to(&mut Cursor::new(&mut out), kept).ok()?;
     Some((out, u64::from(nw) * u64::from(nh)))
 }

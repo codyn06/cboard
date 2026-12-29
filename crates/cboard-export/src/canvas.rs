@@ -5,7 +5,7 @@ mod scene;
 
 pub use scene::{scene_layers, Built, Node};
 
-use crate::{content_bounds, Color, Item, Rect, Sheet, Text};
+use crate::{content_bounds, icons, Color, Item, Rect, Sheet, Text};
 use cboard_canvas::{Aabb, Point};
 use cboard_core::{component::CopyState, scene::SceneNodeKind};
 use serde_json::Value;
@@ -31,6 +31,8 @@ pub enum Shape {
     Rect,
     Ellipse,
     Text,
+    /// A `VectorPath` with `shape: "icon"` naming an icon there is.
+    Icon,
     Other,
 }
 
@@ -83,10 +85,17 @@ pub fn shape_of(kind: Option<SceneNodeKind>, meta: &Value) -> Shape {
         Some(SceneNodeKind::TextNode) => Shape::Text,
         Some(SceneNodeKind::VectorPath) => match meta.get("shape").and_then(Value::as_str) {
             Some("ellipse") => Shape::Ellipse,
+            // Another name, or none, draws as a box, as an older cboard draws every icon.
+            Some("icon") if icon_of(meta).is_some() => Shape::Icon,
             _ => Shape::Rect,
         },
         _ => Shape::Other,
     }
+}
+
+/// The icon `meta` names, if there is one of that name.
+pub fn icon_of(meta: &Value) -> Option<&'static str> {
+    icons::find(meta.get("icon")?.as_str()?)
 }
 
 /// The style of a layer: `meta` is what it shows, `own` what it stores itself.
@@ -117,7 +126,16 @@ pub fn style_of(meta: &Value, own: &Value, title: &str, shape: Shape) -> Style {
         radius: number("radius", 0.0, 0.0, MAX_RADIUS),
         fill: paint("fill"),
         stroke: paint("stroke"),
-        stroke_width: number("stroke_width", 1.0, 0.0, 64.0),
+        stroke_width: number(
+            "stroke_width",
+            if shape == Shape::Icon {
+                f64::from(icons::STROKE_WIDTH)
+            } else {
+                1.0
+            },
+            0.0,
+            64.0,
+        ),
         font_size: number("font_size", 16.0, 6.0, 256.0),
         frame_title,
     }
@@ -224,6 +242,7 @@ fn default_paint(shape: Shape) -> (Color, Option<Color>) {
         Shape::Frame => (Color::rgb(0xffffff), Some(Color::rgb(0x94a3b8))),
         Shape::Rect => (Color::rgb(0xbfdbfe), None),
         Shape::Ellipse => (Color::rgb(0xbbf7d0), None),
+        Shape::Icon => (Color([0, 0, 0, 0]), Some(INK)),
         Shape::Text | Shape::Other => (Color([0, 0, 0, 0]), None),
     }
 }
@@ -358,6 +377,17 @@ fn paint_layer(layer: &Layer, world: Aabb, titled: bool, out: &mut Vec<Item>) {
         }
         Shape::Ellipse => shape(fill, w.min(h) * 0.5),
         Shape::Text => shape(None, 0.0),
+        // Its line is drawn along its shape, not around its box.
+        Shape::Icon => {
+            if let (Some(name), Some((_, color))) = (icon_of(layer.meta), stroke) {
+                out.push(Item::Icon {
+                    rect,
+                    name: name.to_owned(),
+                    width: f64::from(style.stroke_width),
+                    color,
+                });
+            }
+        }
         Shape::Frame | Shape::Rect | Shape::Other => shape(fill, radius),
     }
 

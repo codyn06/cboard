@@ -67,7 +67,8 @@ icon_assets!(
         Diamond,
         LockOpen,
         Crosshair,
-        Download
+        Download,
+        Shapes
     ]
 );
 
