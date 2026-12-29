@@ -167,8 +167,17 @@ pub struct WriteOutcome {
     pub update: Vec<u8>,
 }
 
-fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
-    let row: Option<(Vec<u8>, i64)> = conn
+/// The stored bytes of a scene, copied out so that the import holds no connection.
+struct StoredBytes {
+    /// Snapshot and peer of `project_crdt_state`.
+    state: Option<(Vec<u8>, i64)>,
+    /// The oplog in order of `seq`.
+    oplog: Vec<(i64, Vec<u8>)>,
+}
+
+/// Two selects: `conn` is in a transaction, or is the writer, so that both see the same state.
+fn read_stored(conn: &Connection, project: &str) -> Result<StoredBytes, SceneError> {
+    let state: Option<(Vec<u8>, i64)> = conn
         .query_row(
             "SELECT snapshot, peer_id FROM project_crdt_state WHERE project_id = ?1",
             [project],
@@ -176,6 +185,21 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
         )
         .optional()
         .map_err(storage)?;
+    let mut st = conn
+        .prepare(
+            "SELECT seq, update_blob FROM project_crdt_oplog WHERE project_id = ?1 ORDER BY seq",
+        )
+        .map_err(storage)?;
+    let oplog = st
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(storage)?
+        .collect::<Result<_, _>>()
+        .map_err(storage)?;
+    Ok(StoredBytes { state, oplog })
+}
+
+fn load(stored: StoredBytes) -> Result<Loaded, SceneError> {
+    let StoredBytes { state: row, oplog } = stored;
     let doc = LoroDoc::new();
     let (peer, persisted) = match &row {
         Some((_, p)) => (*p as u64, true),
@@ -189,19 +213,8 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
             doc.import(snap).map_err(|e| storage(format!("{e:?}")))?;
         }
     }
-    let mut st = conn
-        .prepare(
-            "SELECT seq, update_blob FROM project_crdt_oplog WHERE project_id = ?1 ORDER BY seq",
-        )
-        .map_err(storage)?;
     let mut last_seq = 0;
-    let rows = st
-        .query_map([project], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })
-        .map_err(storage)?;
-    for row in rows {
-        let (seq, blob) = row.map_err(storage)?;
+    for (seq, blob) in oplog {
         doc.import(&blob).map_err(|e| storage(format!("{e:?}")))?;
         last_seq = seq;
     }
@@ -227,7 +240,7 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
 
 /// The stored scene of a project, read on `conn`; None when it has none.
 pub fn stored_doc(conn: &Connection, project: &str) -> Result<Option<LoroDoc>, SceneError> {
-    let loaded = load(conn, project)?;
+    let loaded = load(read_stored(conn, project)?)?;
     Ok((loaded.persisted || loaded.last_seq > 0).then_some(loaded.doc))
 }
 
@@ -513,12 +526,26 @@ impl SceneStore {
         project: &str,
     ) -> Result<&'a mut Loaded, SceneError> {
         if guard.is_none() {
-            let conn = self.db.writer();
-            *guard = Some(load(&conn, project)?);
+            // INV: every write of this project's stored scene holds its slot lock, as the caller
+            // does, so nothing can be stored between this read and the first edit.
+            *guard = Some(load(self.stored_bytes(project)?)?);
         }
         let loaded = guard.as_mut().expect("loaded above");
         loaded.last_used = Instant::now();
         Ok(loaded)
+    }
+
+    /// Read on a read-only connection, so that a load does not keep writes waiting.
+    fn stored_bytes(&self, project: &str) -> Result<StoredBytes, SceneError> {
+        match self.db.reader() {
+            Ok(conn) => {
+                let tx = conn.unchecked_transaction().map_err(storage)?;
+                read_stored(&tx, project)
+            }
+            // A database in memory has the writer only.
+            Err(DbError::Setup(_)) => read_stored(&self.db.writer(), project),
+            Err(e) => Err(storage(e)),
+        }
     }
 
     /// Drops the document of a deleted project: its id can come back with an imported file.
