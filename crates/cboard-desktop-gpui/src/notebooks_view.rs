@@ -2961,6 +2961,21 @@ pub fn take_painted_ink_for_test() -> Vec<PaintedInk> {
     PAINTED_INK.take()
 }
 
+#[cfg(any(test, feature = "test-seams"))]
+thread_local! {
+    #[allow(clippy::missing_const_for_thread_local)]
+    static BUILT_PATHS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many stroke paths this thread has built since the last call.
+#[cfg(any(test, feature = "test-seams"))]
+#[doc(hidden)]
+pub fn take_built_paths_for_test() -> usize {
+    BUILT_PATHS.take()
+}
+
+/// INV: what reaches the screen is the same whether a path is reused, built or skipped. A stroke is
+/// skipped only when its painted box (half the width included) is outside the content mask.
 fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintStroke], zoom: f32) {
     let at = |x: f32, y: f32| bounds.origin + point(px(x * zoom), px(y * zoom));
     for s in strokes {
@@ -2994,6 +3009,8 @@ fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintSt
         for &(x, y) in &s.pts[1..] {
             b.line_to(at(x, y));
         }
+        #[cfg(any(test, feature = "test-seams"))]
+        BUILT_PATHS.set(BUILT_PATHS.get() + 1);
         if let Ok(path) = b.build() {
             window.paint_path(path, c);
         }
@@ -7622,6 +7639,104 @@ mod tests {
             window.click("nb-retry", cx);
             window.render_frame(cx);
             assert!(window.try_find("nb-loading").is_some());
+        })
+        .unwrap();
+    }
+
+    /// An open notebook whose page has `n` strokes of 80 points spread down the sheet.
+    fn inked(
+        cx: &mut TestAppContext,
+        n: usize,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
+        let (window, view) = mount(cx, None);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("nb-empty-create", cx);
+            window.render_frame(cx);
+            view.update(cx, |v, cx| {
+                let page = &mut v.state.pages[0];
+                let (w, h) = (page.w, page.h);
+                page.strokes = (0..n)
+                    .map(|i| Stroke {
+                        id: format!("s{i}"),
+                        anchor: None,
+                        x: (i as f64 * 37.0) % (w - 120.0),
+                        y: (h - 70.0) * i as f64 / n as f64,
+                        w: 110.0,
+                        h: 57.0,
+                        stroke_width: 2.0,
+                        color: "#111111".into(),
+                        highlighter: false,
+                        samples: (0..80)
+                            .map(|p| Sample::new(f64::from(p) * 1.37, f64::from(p) * 0.71, 0.5))
+                            .collect(),
+                    })
+                    .collect();
+                cx.notify();
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        (window, view)
+    }
+
+    #[gpui_kit::test]
+    fn a_frame_that_changes_nothing_builds_no_ink_paths(cx: &mut TestAppContext) {
+        let (window, _view) = inked(cx, 60);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            take_built_paths_for_test();
+            window.render_frame(cx);
+            assert_eq!(take_built_paths_for_test(), 0);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn strokes_outside_the_window_are_not_built_while_scrolling(cx: &mut TestAppContext) {
+        let (window, view) = inked(cx, 60);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            take_built_paths_for_test();
+            view.update(cx, |v, cx| {
+                v.scroll.set_offset(point(px(0.0), px(-40.0)));
+                cx.notify();
+            });
+            window.render_frame(cx);
+            let built = take_built_paths_for_test();
+            assert!(built > 0 && built < 60, "built {built} of 60");
+        })
+        .unwrap();
+    }
+
+    /// `cargo test --release -p cboard-desktop-gpui --lib ink_frame_timing -- --ignored --nocapture`.
+    #[gpui_kit::test]
+    #[ignore = "timing report, run with --release --ignored --nocapture"]
+    fn ink_frame_timing(cx: &mut TestAppContext) {
+        let (window, view) = inked(cx, 1500);
+        cx.update_window(window.into(), |_, window, cx| {
+            let mut frames = |step: f32| {
+                let mut ms: Vec<f64> = (0..31)
+                    .map(|i| {
+                        view.update(cx, |v, cx| {
+                            v.scroll.set_offset(point(px(0.0), px(-step * i as f32)));
+                            cx.notify();
+                        });
+                        let t = Instant::now();
+                        window.render_frame(cx);
+                        take_painted_ink_for_test();
+                        t.elapsed().as_secs_f64() * 1e3
+                    })
+                    .skip(1)
+                    .collect();
+                ms.sort_by(f64::total_cmp);
+                (ms[15], ms[28])
+            };
+            let (scroll, still) = (frames(12.0), frames(0.0));
+            println!(
+                "RESULT ink strokes=1500 scroll_ms={:.1} scroll_p95={:.1} still_ms={:.1} still_p95={:.1}",
+                scroll.0, scroll.1, still.0, still.1
+            );
         })
         .unwrap();
     }

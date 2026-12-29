@@ -77,6 +77,15 @@ impl Plot {
             mode,
         }
     }
+    /// A layout for the shown nodes is being computed in the background.
+    ///
+    /// INV: `layout.ids`, edges and selection are current as soon as a sync returns; only positions
+    /// arrive later, matched by node id, and never move a node the user dragged meanwhile.
+    #[cfg(test)]
+    pub fn is_settling(&self) -> bool {
+        false
+    }
+
     #[cfg(test)]
     pub fn sync(
         &mut self,

@@ -754,6 +754,25 @@ impl ApiClient {
         self.send_get(&scene_read_path(project_id, root)).await
     }
 
+    /// What the canvas shows when a project opens: the page `wanted`, else the first design page,
+    /// else the first canvas, and which one that was. `None` and no rows without a canvas.
+    ///
+    /// INV: never reads rows of a page or notebook that is not shown (mains and what they sit in
+    /// excepted); `designs`, `canvases` and `design_pages` are always complete.
+    pub async fn fetch_open_scene(
+        &self,
+        project_id: &str,
+        wanted: Option<&str>,
+    ) -> Result<(Option<String>, SceneResponse), String> {
+        let resp = self.fetch_scene(project_id, None).await?;
+        let root = wanted
+            .filter(|id| resp.designs.iter().chain(&resp.canvases).any(|p| p == id))
+            .map(str::to_owned)
+            .or_else(|| resp.designs.first().cloned())
+            .or_else(|| resp.canvases.first().cloned());
+        Ok((root, resp))
+    }
+
     /// The Notebooks surface's scene read: the same endpoint as [`Self::fetch_scene`], parsed
     /// into `cboard_notes`' row type, which keeps each text row's `richtext` delta.
     pub async fn fetch_notes_scene(

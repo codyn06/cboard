@@ -2288,6 +2288,82 @@ mod tests {
     use gpui_kit::{base::Root, size, test::TestWindowExt, Focusable as _, TestAppContext};
     use serde_json::json;
 
+    /// A graph view over `n` linked nodes that has not laid them out yet.
+    fn unlaid(
+        cx: &mut TestAppContext,
+        n: usize,
+    ) -> (gpui_kit::WindowHandle<Root>, gpui_kit::Entity<GraphView>) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        graph.update(cx, |v, _| {
+            let node = |i: usize| json!({"id": format!("n{i}"), "title": "N", "type": "decision"});
+            let edge = |i: usize| {
+                json!({"id": format!("e{i}"), "type": "supports",
+                    "from": format!("n{}", i % n), "to": format!("n{}", (i * 7 + 1) % n)})
+            };
+            v.snapshot.nodes = serde_json::from_value((0..n).map(node).collect()).unwrap();
+            v.snapshot.edges = serde_json::from_value((0..n * 2).map(edge).collect()).unwrap();
+            v.loaded = true;
+        });
+        (window, graph)
+    }
+
+    #[gpui_kit::test]
+    fn a_layout_is_computed_off_the_ui_thread_and_shown_when_ready(cx: &mut TestAppContext) {
+        let (_window, graph) = unlaid(cx, 40);
+        let seeded = graph.update(cx, |v, cx| {
+            v.sync_with_layout(true, cx);
+            let plot = v.plot.read(cx);
+            assert_eq!(plot.layout.len(), 40, "the nodes are there at once");
+            assert!(plot.is_settling(), "the positions are still being computed");
+            plot.layout.pos.clone()
+        });
+        cx.run_until_parked();
+        graph.update(cx, |v, cx| {
+            let plot = v.plot.read(cx);
+            assert!(!plot.is_settling());
+            assert_ne!(plot.layout.pos, seeded, "the finished layout is shown");
+        });
+    }
+
+    /// `cargo test --release -p cboard-desktop-gpui --lib layout_block_timing -- --ignored --nocapture`.
+    #[gpui_kit::test]
+    #[ignore = "timing report, run with --release --ignored --nocapture"]
+    fn layout_block_timing(cx: &mut TestAppContext) {
+        let (_window, graph) = unlaid(cx, 1500);
+        let mut timed = |full: bool| {
+            let t = std::time::Instant::now();
+            graph.update(cx, |v, cx| v.sync_with_layout(full, cx));
+            let blocked = t.elapsed().as_secs_f64() * 1e3;
+            cx.run_until_parked();
+            let ready = t.elapsed().as_secs_f64() * 1e3;
+            graph.update(cx, |v, _| {
+                let mut one = v.snapshot.nodes[0].clone();
+                one.id = "added".into();
+                v.snapshot.nodes.push(one);
+                let mut link = v.snapshot.edges[0].clone();
+                (link.id, link.from, link.to) = ("added-e".into(), "added".into(), "n3".into());
+                v.snapshot.edges.push(link);
+            });
+            (blocked, ready)
+        };
+        let open = timed(true);
+        let add = timed(false);
+        println!(
+            "RESULT layout open_blocked_ms={:.1} open_ready_ms={:.1} add_blocked_ms={:.1} add_ready_ms={:.1}",
+            open.0, open.1, add.0, add.1
+        );
+    }
+
     #[gpui_kit::test]
     fn inspector_edge_and_search(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);

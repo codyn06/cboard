@@ -105,6 +105,21 @@ pub(crate) fn edge_candidates(
     )
 }
 
+/// [`graph_visibility`] for the edges whose ids are in the JSON array `:ids`.
+///
+/// INV: returns the rows of `graph_visibility` with the id filter, for every `:ctx`, `:inc` and
+/// `include_documents`; its cost follows the number of ids, not the edges of the project.
+pub(crate) fn edges_by_id(include_documents: bool) -> String {
+    let filter = |a: &str| format!("{a}.id IN (SELECT value FROM json_each(:ids))");
+    graph_visibility(
+        include_documents,
+        &filter("g"),
+        &edge_candidates(filter, "0", false),
+        "",
+        false,
+    )
+}
+
 /// Edge visibility CTEs for a filter over alias `g` (`edgeBase`).
 pub(crate) fn edge_base(
     include_documents: bool,
@@ -193,6 +208,70 @@ pub fn set_node_public(
         Err(e) => {
             let _ = conn.execute_batch("ROLLBACK");
             Err(e)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        graph::test_seed::{seed, seed_edges, seed_id, SeedEdge},
+        migrate::migrate,
+        Db,
+    };
+    use rusqlite::named_params;
+
+    const PID: &str = "00000000-0000-7000-8000-0000000000aa";
+
+    /// `n` nodes in a ring of `n` edges.
+    fn ring(n: usize) -> Db {
+        let db = Db::open_in_memory().unwrap();
+        migrate(&db).unwrap();
+        let edges: Vec<SeedEdge> = (0..n)
+            .map(|i| {
+                let ends = (seed_id(1, i), seed_id(1, (i + 1) % n));
+                (seed_id(2, i), ends.0, ends.1, "supports".into())
+            })
+            .collect();
+        db.write(|conn| {
+            conn.execute(
+                "INSERT INTO projects(id,title,visibility,owner_id) VALUES(?1,'P','private',?1)",
+                [PID],
+            )?;
+            seed(conn, PID, PID, n, 1)?;
+            seed_edges(conn, PID, PID, &edges)
+        })
+        .unwrap();
+        db
+    }
+
+    #[test]
+    fn edges_by_id_never_walks_the_edges_of_the_project() {
+        let db = ring(20);
+        let conn = db.writer();
+        for docs in [true, false] {
+            let sql = format!("EXPLAIN QUERY PLAN {}SELECT * FROM e", edges_by_id(docs));
+            let mut stmt = conn.prepare(&sql).unwrap();
+            let plan: Vec<String> = stmt
+                .query_map(
+                    named_params! {":pid": PID, ":ctx": true, ":inc": false, ":ids": "[]"},
+                    |r| r.get(3),
+                )
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            for step in &plan {
+                let edge_table = ["candidate", "g USING", "graph_edges"]
+                    .iter()
+                    .any(|t| step.contains(t));
+                assert!(
+                    !(edge_table
+                        && step.contains("graph_edges_")
+                        && step.ends_with("(project_id=?)")),
+                    "every edge of the project is read: {step}\n{plan:#?}"
+                );
+            }
         }
     }
 }

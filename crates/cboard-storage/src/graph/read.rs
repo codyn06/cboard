@@ -3,7 +3,7 @@
 //! visibility CTEs of `visibility.rs`. Results are the JSON objects the Node API returns.
 
 use super::search::{self, FtsQuery, Strict};
-use super::visibility::{edge_base, edge_candidates, graph_visibility};
+use super::visibility::{edge_base, edge_candidates, edges_by_id, graph_visibility};
 use super::*;
 use cboard_core::graph::registry::CLOSED_STATUSES;
 use serde_json::{json, Map};
@@ -634,9 +634,7 @@ impl<'a> Reader<'a> {
                 more = page.len() == EDGE_PAGE_SIZE;
                 let Some(last) = page.last().cloned() else { break };
                 scanned = Some(last);
-                let filter = |a: &str| format!("{a}.id IN (SELECT value FROM json_each(:ids))");
-                let sql = graph_visibility(has_docs(layers), &filter("g"), &edge_candidates(filter, "0", false), "", false)
-                    + "SELECT * FROM e ORDER BY id";
+                let sql = edges_by_id(has_docs(layers)) + "SELECT * FROM e ORDER BY id";
                 let found = s.rows(&sql, vec![(":ids", list(Some(&page)))], edge_json)?;
                 // Project before sizing, so the budget measures what is sent.
                 rows.extend(found.into_iter().map(|e| if skeleton { project(e, &SKELETON_EDGE_KEYS) } else { e }));
