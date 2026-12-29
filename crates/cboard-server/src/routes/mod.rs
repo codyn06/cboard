@@ -2,6 +2,7 @@
 //! did (id segments, then content type, then size, then JSON, then fields) and then call storage.
 
 mod account;
+mod archive;
 pub(crate) mod graph;
 mod pdf;
 mod picture;
@@ -29,6 +30,8 @@ pub enum Route<'a> {
     ActiveProjectSet,
     DisplayName,
     ProjectCreate,
+    ProjectExport(&'a str),
+    ProjectImport,
     ProjectArchive(&'a str),
     ProjectRestore(&'a str),
     ProjectRename(&'a str),
@@ -69,6 +72,8 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("POST", ["v1", "session", "active-project"]) => ActiveProjectSet,
         ("POST", ["v1", "account", "display-name"]) => DisplayName,
         ("POST", ["v1", "projects"]) => ProjectCreate,
+        ("GET", ["v1", "projects", p, "export"]) => ProjectExport(p),
+        ("POST", ["v1", "projects", "import"]) => ProjectImport,
         ("DELETE", ["v1", "projects", p]) => ProjectDelete(p),
         ("POST", ["v1", "projects", p, "archive"]) => ProjectArchive(p),
         ("POST", ["v1", "projects", p, "restore"]) => ProjectRestore(p),
@@ -109,6 +114,8 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         ActiveProjectSet => account::active_project_set(call).await,
         DisplayName => account::display_name(call).await,
         ProjectCreate => projects::create(call).await,
+        ProjectExport(p) => archive::export(call, p).await,
+        ProjectImport => archive::import(call).await,
         ProjectArchive(p) => projects::archive(call, p).await,
         ProjectRestore(p) => projects::restore(call, p).await,
         ProjectRename(p) => projects::rename(call, p).await,

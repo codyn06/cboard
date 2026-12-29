@@ -33,6 +33,7 @@ pub fn render_home(
     viewer: &str,
     last_active_project: Option<&str>,
     search_input: &Entity<InputState>,
+    importing: bool,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let live_query = search_input.read(cx).value().to_string();
@@ -63,6 +64,7 @@ pub fn render_home(
                     server_url,
                     refresh_spinning,
                     refresh_spin_gen,
+                    importing,
                     cx,
                 ))
                 .child(render_toolbar(
@@ -96,10 +98,12 @@ fn render_header(
     server_url: &str,
     refresh_spinning: bool,
     refresh_spin_gen: u64,
+    importing: bool,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     div()
         .flex()
+        .flex_wrap()
         .items_center()
         .justify_between()
         .gap(px(12.0))
@@ -143,6 +147,7 @@ fn render_header(
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(8.0))
                 .child(
@@ -191,6 +196,7 @@ fn render_header(
                                 .child("Refresh"),
                         ),
                 )
+                .child(crate::shell_view::import_button(importing, cx))
                 .child(
                     Button::new("join-project-btn")
                         .secondary()

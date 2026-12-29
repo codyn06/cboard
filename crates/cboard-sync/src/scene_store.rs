@@ -225,6 +225,12 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
     })
 }
 
+/// The stored scene of a project, read on `conn`; None when it has none.
+pub fn stored_doc(conn: &Connection, project: &str) -> Result<Option<LoroDoc>, SceneError> {
+    let loaded = load(conn, project)?;
+    Ok((loaded.persisted || loaded.last_seq > 0).then_some(loaded.doc))
+}
+
 /// One stored `scene_nodes` row, for diffing against the projection.
 struct Stored {
     parent_id: Option<String>,
@@ -492,6 +498,11 @@ impl SceneStore {
         let loaded = guard.as_mut().expect("loaded above");
         loaded.last_used = Instant::now();
         Ok(loaded)
+    }
+
+    /// Drops the document of a deleted project: its id can come back with an imported file.
+    pub fn forget(&self, project: &str) {
+        lock(&self.slots).remove(&project.to_ascii_lowercase());
     }
 
     /// Read access to the current document (under the project lock).

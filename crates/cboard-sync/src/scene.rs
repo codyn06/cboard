@@ -26,6 +26,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
 
 pub(crate) mod layout;
+pub mod portable;
 mod styles;
 use index::{Index, Seen};
 pub use styles::styles_of;

@@ -12,6 +12,9 @@ pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--project ID_OR_NAME] [--workspace PATH]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
+  cboard project export <ID_OR_NAME> [--out FILE] [--data-dir PATH]
+  cboard project import <FILE> [--data-dir PATH]
+                        one project as a .cboard file; an existing file is never replaced
   cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
                         sync this repository's code layer to the cboard graph
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
@@ -56,6 +59,7 @@ pub enum Command {
     Serve(ServeConfig),
     DbMigrate(MigrateConfig),
     DbImport(ImportConfig),
+    Project(crate::project::ProjectConfig),
     SyncShare(SyncShareConfig),
     SyncJoin(SyncJoinConfig),
     SyncStatus(SyncStatusConfig),
@@ -186,6 +190,7 @@ pub fn parse_args_with_env(
         "init" => parse_init(&args[1..], &env),
         "setup" => Ok(Command::Context(ContextCommand::Setup, args[1..].to_vec())),
         "db" => parse_db(&args[1..], &env),
+        "project" => crate::project::parse(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
         "connect" => Ok(Command::Context(
             ContextCommand::Connect,
@@ -312,7 +317,7 @@ pub fn normalize_loopback_host(host: &str) -> Result<String, String> {
 }
 
 /// `cboard mcp` takes only `--data-dir`. Returns `(resolved_dir, explicit_flag)`.
-fn parse_data_dir_only(
+pub(crate) fn parse_data_dir_only(
     args: &[String],
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<(PathBuf, bool), String> {

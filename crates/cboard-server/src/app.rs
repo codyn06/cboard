@@ -219,8 +219,8 @@ pub struct Reply {
     pub status: u16,
     pub body: Value,
     pub headers: Vec<(HeaderName, String)>,
-    /// A non-JSON body (content type, bytes) sent instead of `body` (PDF page PNGs).
-    pub raw: Option<(&'static str, Vec<u8>)>,
+    /// A non-JSON body (content type, bytes) sent instead of `body` (PDF page PNGs, project files).
+    pub raw: Option<(&'static str, Body)>,
 }
 
 impl Reply {
@@ -242,8 +242,13 @@ impl Reply {
 
     /// A 200 with a binary body of `content_type`.
     pub fn bytes(content_type: &'static str, data: Vec<u8>) -> Self {
+        Self::stream(content_type, Body::from(data))
+    }
+
+    /// A 200 with a body that is produced while it is sent.
+    pub fn stream(content_type: &'static str, body: Body) -> Self {
         Self {
-            raw: Some((content_type, data)),
+            raw: Some((content_type, body)),
             ..Self::ok(Value::Null)
         }
     }
@@ -257,7 +262,7 @@ impl Reply {
         let Some((content_type, data)) = self.raw else {
             return json_response(self.status, &self.body, &self.headers);
         };
-        let mut res = Response::new(Body::from(data));
+        let mut res = Response::new(data);
         *res.status_mut() = axum::http::StatusCode::from_u16(self.status)
             .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
         let h = res.headers_mut();
@@ -305,6 +310,11 @@ impl Call {
                     .map(|r| r.trim_start().to_owned())
             })
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(';'))
+    }
+
+    /// The body as it arrives, for one that is too large to hold.
+    pub(crate) fn take_body(&mut self) -> Body {
+        self.body.take().unwrap_or_else(Body::empty)
     }
 
     /// The whole body, refusing more than `limit` bytes (413) before buffering it.
