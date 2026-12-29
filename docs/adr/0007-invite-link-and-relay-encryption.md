@@ -45,7 +45,8 @@ milestone, and until then the relay stores projects unencrypted
   that this also holds after a restart.
 - It does not share the project again with new rooms, because it would upload an empty graph.
 - A link without `scene_room` or `project` offers everything only.
-- Joining still refuses to take over a local project that is not linked to the same room.
+- Joining still refuses to take over a local project that is not linked to the same room. The one
+  exception is the re-link of an encrypted link, under "Old relays, old apps and shared projects".
 
 Known limits: a later rename does not reach a notes-only device. Neither does archiving or
 restoring, which also travels in the graph room.
@@ -64,20 +65,52 @@ restoring, which also travels in the graph room.
   byte. The room id, kind and version are authenticated with it, and for a snapshot also the number
   it covers. A message cannot be moved to another room or kind.
 
-### What is missing
+### Position and catch-up
 
 The relay cannot compare versions. It numbers the stored messages of each room.
 
-1. A client asks for everything after the last number it stored.
+1. A client asks for everything after its position.
 2. It imports the messages. Importing one twice is harmless in Loro.
 3. It uploads what the relay does not have yet and gets the number back as a receipt.
 
-A client that lost its position starts from 0.
+- **Position.** The highest number N such that every message up to N is handled and saved, in the
+  same database transaction as the document. Handled means imported, or skipped as a bad message. A
+  client that lost its position starts from 0.
+- **A receipt only marks the client's own upload as done. It never moves the position.** If another
+  device's message 11 is lost with the connection and the client's own upload gets receipt 12, the
+  client must still ask for 11.
+- A message that Loro holds as pending is not handled. The position stays before it, and later
+  messages are still imported.
+- If a snapshot header shows changes that the client lacks, the client downloads that snapshot and
+  everything after it.
+
+**Relay restored from a backup.** Numbers can then be used again, so a number alone proves nothing.
+
+- The client keeps a hash of the sealed message at its position and sends it with the position. The
+  relay compares it with what it stored. For a merged range it keeps the hash of message S with the
+  snapshot.
+- If the hash does not match, or the relay does not know the number, the client drops its position
+  and receipts, reads from 0 and uploads whatever the relay's data lacks.
+- If the position lies inside a merged range, the relay sends the snapshot and everything after it.
+- A receipt above the position also keeps the hash of the upload. If catch-up does not return that
+  message at that number, and no snapshot holds it, the client uploads it again.
+
+**Bad messages.** The relay cannot test an update before it stores it.
+
+- A message that cannot be opened or imported is skipped, counts as handled and is shown to the user
+  once. A later snapshot may drop it. A newer format version is not a bad message: the client stops
+  there and asks to be updated.
+- A message may stay pending after the client has everything up to the newest number. The client
+  then reads once more from 0. If it is still pending, a snapshot may cover S and list such numbers
+  as exceptions. So one bad message cannot block merging for good, and a merely late one is not
+  merged away.
+- The relay keeps the exceptions and sends them at every catch-up. They count as handled, and a
+  client still imports them.
 
 ### Merging
 
-- A client that has imported everything up to number S, with nothing pending, may upload a
-  full-history snapshot that covers S.
+- A client that has handled every message up to number S, with nothing pending except the
+  exceptions it lists, may upload a full-history snapshot that covers S.
 - The relay accepts it only if S exists and no newer snapshot does, in one transaction.
 - The relay keeps the replaced messages until the next snapshot. This gives time to recover from a
   bad snapshot, but a second one removes them. It costs up to about twice the storage.
@@ -93,6 +126,8 @@ A client that lost its position starts from 0.
 
 - A file's name is HMAC-SHA256 of its SHA-256, so the relay learns neither content nor hash. The
   receiver checks the real SHA-256 after decrypting.
+- The relay stores the content type of each upload. In encrypted rooms the client always sends
+  `application/octet-stream` and puts the real type inside the sealed data.
 - The file size limit and room quota stay, with room for the few bytes that encryption adds. Update
   frames leave the same room.
 - Cursors, selections, live strokes and file notices are encrypted too. An encrypted room refuses
@@ -100,14 +135,16 @@ A client that lost its position starts from 0.
 
 ### What changes in the relay
 
-The relay knows which rooms are encrypted. For them it does not merge, does not check a file's name
-against its bytes, and forwards file notices without looking for the file.
+The relay knows which rooms are encrypted. For them it does not merge, no longer tests updates
+before storing them, does not check a file's name against its bytes, and forwards file notices
+without looking for the file. It limits the stored updates of a room, because today's 500 MB quota
+counts only files.
 
 ### What the relay still sees
 
 IP addresses, times, sizes, the number of connections, room ids, and probably which two rooms belong
 together. It can delete, hold back or replay old data. It cannot read a message, or forge or change
-one unnoticed. A client warns when the relay's numbers go backwards.
+one unnoticed.
 
 ### Known limits of encrypted rooms
 
@@ -115,13 +152,15 @@ one unnoticed. A client warns when the relay's numbers go backwards.
   lies about its snapshot is not caught.
 - The relay can hold back messages, above all the newest ones, from a device that joins. That device
   cannot tell.
-- A device can tell that the relay replays old data only when the numbers go backwards.
+- The relay makes the position check. It covers an honest restore from a backup, not a relay that
+  lies or replays old data on purpose.
 
 ### To settle when it is built
 
 - **Snapshots over HTTP.** Their size limit, and whether they count towards the room quota (500 MB
   today). Recommended: they count, with their own size limit, because the file limit of 50 MB may be
   too small.
+- **Stored updates.** The size of the limit per room.
 - **Local storage.** The relay position, the key and the notes-only choice need a database
   migration with its own sign-off. The notes-only choice is needed already for #485.
 
@@ -134,6 +173,13 @@ one unnoticed. A client warns when the relay's numbers go backwards.
   refuses it with "expected cboard://join?...".
 - The prefix alone marks a link as encrypted. A second rule, to refuse any `cboard://join?` link
   with a `key`, is not needed.
+- **Re-link.** Today joining refuses a project id that exists on the device, unless that project is
+  already linked to the same relay and graph room. So members could not use a new link. When a
+  `cboard://join-encrypted?` link names such a project, the app asks first, shows the new relay and
+  says that the local content will be sent there. Then it keeps the local document, links it to the
+  new rooms, starts from position 0 and uploads what they lack. Edits that never reached the old
+  rooms arrive this way. Deleting the project and joining again would lose them, so the app never
+  suggests it. Without confirmation nothing changes. A notes-only device sends only the scene.
 - A project that is already shared stays as it is until the owner chooses to share it again,
   encrypted: new rooms, a new key, an upload and the old rooms deleted. Everyone needs the new link.
   This is never automatic. What an old relay already stored in backups stays readable.
