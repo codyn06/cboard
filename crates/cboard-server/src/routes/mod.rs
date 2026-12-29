@@ -7,6 +7,7 @@ mod pdf;
 mod picture;
 mod projects;
 pub(crate) mod scene;
+pub(crate) mod search;
 mod sync;
 pub mod workspace;
 
@@ -38,6 +39,7 @@ pub enum Route<'a> {
     SceneGet(&'a str),
     SceneOps(&'a str),
     SceneNotebooks(&'a str),
+    Search(&'a str),
     PdfImport(&'a str),
     PdfPage(&'a str, &'a str, &'a str),
     ImageUpload(&'a str),
@@ -77,6 +79,7 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("GET", ["v1", "projects", p, "scene"]) => SceneGet(p),
         ("POST", ["v1", "projects", p, "scene", "ops"]) => SceneOps(p),
         ("GET", ["v1", "projects", p, "scene", "notebooks"]) => SceneNotebooks(p),
+        ("GET", ["v1", "projects", p, "search"]) => Search(p),
         ("POST", ["v1", "projects", p, "pdf"]) => PdfImport(p),
         ("GET", ["v1", "projects", p, "pdf", a, "page", n]) => PdfPage(p, a, n),
         ("POST", ["v1", "projects", p, "images"]) => ImageUpload(p),
@@ -116,6 +119,7 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         SceneGet(p) => scene::get(call, p).await,
         SceneOps(p) => scene::ops(call, p).await,
         SceneNotebooks(p) => scene::notebooks(call, p).await,
+        Search(p) => search::get(call, p).await,
         PdfImport(p) => pdf::import(call, p).await,
         PdfPage(p, a, n) => pdf::page(call, p, a, n).await,
         ImageUpload(p) => picture::upload(call, p).await,

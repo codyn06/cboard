@@ -174,6 +174,14 @@ pub struct InkSession {
 pub struct InkSessionChanged(pub InkSession);
 impl EventEmitter<InkSessionChanged> for NotebooksView {}
 
+struct Reveal {
+    notebook: String,
+    page: Option<String>,
+    block: Option<String>,
+    /// Frames spent waiting for the block to be painted.
+    frames: u8,
+}
+
 /// The open popover of a width dot: the slot it sets and its slider.
 struct WidthPopover {
     tool: Tool,
@@ -466,6 +474,8 @@ pub struct NotebooksView {
     scroll: ScrollHandle,
     scroll_anim: Option<ScrollAnim>,
     pending_scroll: Option<(String, bool)>,
+    /// The place asked for by `open_at`, until it is on screen.
+    reveal: Option<Reveal>,
     last_scroll_y: f32,
     paint_cache: HashMap<String, (u64, Arc<PagePaint>)>,
     /// The same, for the page strip's thumbnails (its own cache: no erased or dragged strokes).
@@ -752,6 +762,7 @@ impl NotebooksView {
             scroll: ScrollHandle::new(),
             scroll_anim: None,
             pending_scroll: None,
+            reveal: None,
             last_scroll_y: 0.0,
             paint_cache: HashMap::new(),
             thumb_cache: HashMap::new(),
@@ -958,6 +969,7 @@ impl NotebooksView {
                     .merge(&mut self.state.pages, local, self.pages_gen);
             }
         }
+        self.drop_missing_reveal();
         self.after_pages_applied();
     }
 
@@ -993,6 +1005,7 @@ impl NotebooksView {
                         Ok(resp) => {
                             view.state.apply_list(&resp);
                             view.error = None;
+                            view.drop_missing_reveal();
                             view.emit_selection(cx);
                             view.fetch_pages(cx);
                             if std::mem::take(&mut view.create_when_listed) {
@@ -1105,6 +1118,7 @@ impl NotebooksView {
             self.ed_rebase();
         }
         self.show_imported_page();
+        self.reveal_page();
         self.eraser.prune(&self.state.pages);
         if let Some(sel) = self.selection.as_mut() {
             let pages = &self.state.pages;
@@ -1528,7 +1542,122 @@ impl NotebooksView {
         self.save_description(cx);
     }
 
+    /// Opens a notebook or document at one of its pages or text blocks, once they are loaded.
+    pub fn open_at(
+        &mut self,
+        id: &str,
+        page: Option<String>,
+        block: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal = Some(Reveal {
+            notebook: id.to_owned(),
+            page,
+            block,
+            frames: 0,
+        });
+        self.select_notebook(id, cx);
+        // Deleted, or made since the list was read: only a new read can tell.
+        if !self.state.list.iter().any(|n| n.id == id) {
+            self.refresh(cx);
+        }
+        // Saving only delays the switch; text that cannot be saved prevents it.
+        if self.state.selection.notebook.as_deref() != Some(id) && self.ed.switch_to.is_none() {
+            self.reveal = None;
+        }
+        self.reveal_page();
+        self.emit_selection(cx);
+        cx.notify();
+    }
+
+    fn drop_missing_reveal(&mut self) {
+        let open = self.state.selection.notebook.as_deref();
+        let missing = |r: &Reveal| {
+            open != Some(r.notebook.as_str()) && !self.state.list.iter().any(|n| n.id == r.notebook)
+        };
+        if self.reveal.as_ref().is_some_and(missing) {
+            self.reveal = None;
+            let what = if self.documents {
+                "document"
+            } else {
+                "notebook"
+            };
+            self.error = Some(format!("That {what} is no longer here."));
+        }
+    }
+
+    /// Selects the page asked for; its text block follows when it has been painted.
+    fn reveal_page(&mut self) {
+        let Some(reveal) = &self.reveal else { return };
+        if self.state.selection.notebook.as_ref() != Some(&reveal.notebook)
+            || self.state.pages.is_empty()
+        {
+            return;
+        }
+        let has = |p: &&Page| {
+            p.blocks
+                .iter()
+                .any(|b| Some(&b.id) == reveal.block.as_ref())
+        };
+        let of_block = self.state.pages.iter().find(has).map(|p| p.id.clone());
+        let page = of_block.clone().or_else(|| reveal.page.clone());
+        if of_block.is_none() {
+            self.reveal = None;
+        }
+        if let Some(page) = page.filter(|id| self.page(id).is_some()) {
+            self.state.select_page(&page);
+            self.pending_scroll = Some((page, false));
+        }
+    }
+
+    fn block_to_reveal(&self) -> Option<String> {
+        let reveal = self.reveal.as_ref()?;
+        let open = self.state.selection.notebook.as_ref() == Some(&reveal.notebook);
+        if !open || self.state.pages.is_empty() {
+            return None;
+        }
+        reveal.block.clone()
+    }
+
+    /// Scrolls to the text block asked for, one frame after its page.
+    fn reveal_block(&mut self, window: &mut Window) {
+        let Some(block) = self.block_to_reveal() else {
+            return;
+        };
+        let paged = !self.documents && self.pending_scroll.is_some();
+        match self.block_top(&block).filter(|_| !paged) {
+            Some(top) => {
+                self.reveal = None;
+                self.scroll_into_view(top);
+            }
+            None => {
+                // One that never shows must not keep the window drawing.
+                self.reveal = self.reveal.take().filter(|r| r.frames < 120);
+                if let Some(reveal) = &mut self.reveal {
+                    reveal.frames += 1;
+                    window.request_animation_frame();
+                }
+            }
+        }
+    }
+
+    /// Where a painted text block starts, in window space.
+    fn block_top(&self, id: &str) -> Option<Pixels> {
+        if self.documents {
+            return self.block_rects.borrow().get(id).map(|r| r.top());
+        }
+        let page = self
+            .state
+            .pages
+            .iter()
+            .find(|p| p.blocks.iter().any(|b| b.id == id))?;
+        let y = page.blocks.iter().find(|b| b.id == id)?.y.unwrap_or(0.0);
+        let bounds = *self.page_bounds.borrow().get(&page.id)?;
+        Some(bounds.top() + px(y as f32 * self.zoom))
+    }
+
     pub fn select_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.reveal = self.reveal.take().filter(|r| r.notebook == id);
         self.commit_edit(cx);
         self.save_description(cx);
         self.commit_title(cx);
@@ -1561,6 +1690,7 @@ impl NotebooksView {
     /// Opens a page from the rail: scrolls the column to it.
     pub fn select_page(&mut self, id: &str, cx: &mut Context<Self>) {
         self.commit_edit(cx);
+        self.reveal = None;
         if self.state.select_page(id) {
             self.emit_selection(cx);
         }
@@ -2981,6 +3111,7 @@ impl Render for NotebooksView {
         };
         let p = palette(mode);
         self.scale = window.scale_factor();
+        self.reveal_block(window);
         self.ed.focused = self.documents && self.ed.focus.is_focused(window);
         // A pressed slider holds the focus, which would go with it. The last frame still has the
         // popover, so this tells that apart from a press that focused something else.
@@ -7231,8 +7362,13 @@ impl NotebooksView {
         let Some(rect) = self.block_rects.borrow().get(&hit.block).copied() else {
             return;
         };
+        self.scroll_into_view(rect.top());
+    }
+
+    /// Scrolls so that `top`, in window space, is in view.
+    fn scroll_into_view(&self, top: Pixels) {
         let view = self.scroll.bounds();
-        let top: f32 = (rect.top() - view.top()).into();
+        let top: f32 = (top - view.top()).into();
         let height: f32 = view.size.height.into();
         if top < 48.0 || top > height - 96.0 {
             let o = self.scroll.offset();
@@ -9019,5 +9155,94 @@ mod tests {
         );
         assert_eq!(reads, [list.clone(), pages.clone(), list, pages]);
         server.shutdown();
+    }
+    /// A link to a notebook that was deleted, or made after the list was read.
+    #[gpui_kit::test]
+    fn opening_a_notebook_that_is_not_listed_reads_the_list_again(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let data = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let api = Arc::new(ApiClient::new(server.base_url.clone()).unwrap());
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let make = |project: &str, title: &str| {
+            let ops = create_notebook_ops(title);
+            rt.block_on(api.write_scene_ops(project, ops)).unwrap();
+        };
+        let project = rt
+            .block_on(api.create_project("List", "private"))
+            .unwrap()
+            .id;
+        make(&project, "One");
+        // Its own client: a connection belongs to the runtime that opened it.
+        let shown = Arc::new(ApiClient::new(server.base_url.clone()).unwrap());
+        let mut view = None;
+        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+            let v = cx.new(|cx| {
+                let open = NotebookSelection::default();
+                NotebooksView::new(Some(shown), project.clone(), open, None, window, cx)
+            });
+            view = Some(v.clone());
+            Root::new(v, window, cx)
+        });
+        let view = view.expect("view built");
+        let settled = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            view.read_with(cx, |v, _| {
+                v.list_task.is_none() && v.pages_task.is_none() && !v.state.pages.is_empty()
+            })
+        };
+        let title = |cx: &TestAppContext| {
+            view.read_with(cx, |v, _| {
+                v.state.selected_notebook().map(|n| n.title.clone())
+            })
+        };
+        until(cx, "no notebook", settled);
+        make(&project, "Two");
+        let list = rt.block_on(api.fetch_notebook_list(&project)).unwrap();
+        let two = list.nodes.iter().find(|n| n.title == "Two").unwrap();
+        view.update(cx, |v, cx| v.open_at(&two.id, None, None, cx));
+        until(cx, "the new one did not open", settled);
+        assert_eq!(title(cx).as_deref(), Some("Two"));
+
+        view.update(cx, |v, cx| v.open_at("999@9", None, None, cx));
+        until(cx, "no notebook after a missing one", settled);
+        assert_eq!(title(cx).as_deref(), Some("One"));
+        let error = view.read_with(cx, |v, _| v.last_error());
+        assert_eq!(error.as_deref(), Some("That notebook is no longer here."));
+        server.shutdown();
+    }
+    #[gpui_kit::test]
+    fn a_place_waits_for_the_save_before_it_and_is_dropped_when_that_fails(
+        cx: &mut TestAppContext,
+    ) {
+        let mut t = Served::open(cx);
+        let ops = crate::notebooks_model::create_document_ops("Other");
+        t.rt.block_on(t.reader.write_scene_ops(&t.project, ops))
+            .unwrap();
+        t.edit(cx, |v, cx| v.refresh(cx));
+        until(cx, "the other one is not listed", |cx| {
+            t.view.read_with(cx, |v, _| v.state.list.len() == 2)
+        });
+        let other = t.view.read_with(cx, |v, _| {
+            let list = &v.state.list;
+            list.iter().find(|n| n.id != t.nb).unwrap().id.clone()
+        });
+        t.faults.plan(&[Fault::Refuse]);
+        t.save(cx, "One");
+        t.edit(cx, |v, cx| {
+            v.open_at(&other, None, Some("7@7".into()), cx);
+            assert!(v.ed.switch_to.is_some() && v.reveal.is_some());
+            assert_eq!(v.block_to_reveal(), None, "its document is not open yet");
+        });
+        t.wait_for_failure(cx, 1);
+        t.view.read_with(cx, |v, _| assert!(v.reveal.is_none()));
+        t.wait_for_save(cx);
+        assert_eq!(t.stored(), ["One"]);
+        t.server.shutdown();
     }
 }

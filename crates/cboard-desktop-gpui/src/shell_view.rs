@@ -2,6 +2,7 @@ mod export;
 
 use crate::runtime::{copies, CopyStatus};
 use crate::{
+    agent_docs_view::AgentDocsView,
     api::{is_loopback_base_url, ApiClient, SessionInfo, WsEvent},
     canvas_view::{
         render_canvas_surface, CanvasViewportEvent, CanvasViewportView, LeftRailEvent,
@@ -11,16 +12,16 @@ use crate::{
     color_picker::{ColorPickerEvent, ColorPickerView},
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
     graph_view::{
-        GraphDisplayChanged, GraphView, OpenBoardElement, OpenWorkspaceDoc, SavedGraphState,
-        StartGraphSidebarResize,
+        GraphDisplayChanged, GraphSeen, GraphView, OpenBoardElement, OpenWorkspaceDoc,
+        SavedGraphState, StartGraphSidebarResize,
     },
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
     lifecycle::{self, Place},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, is_refused_error, push_toast, remaining_spin_duration,
-        status_pill, step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
+        filter_commands, is_refused_error, push_toast, remaining_spin_duration, status_pill,
+        step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
     notebooks_model::{InkPresets, NotebookSelection},
@@ -133,7 +134,13 @@ actions!(
 
 mod canvas_features;
 mod components;
+mod css;
+mod docs_tabs;
+use docs_tabs::DocsTab;
 mod layout_glue;
+mod open;
+mod search;
+pub use open::Destination;
 mod present;
 pub use present::Presented;
 mod styles;
@@ -526,8 +533,9 @@ pub struct CboardApp {
     user_docs: Option<Entity<NotebooksView>>,
     /// Document views that were left with a write still running.
     leaving_docs: Vec<WeakEntity<NotebooksView>>,
-    /// Whether the Documents tab shows "My documents" rather than workspace files.
-    docs_mine: bool,
+    /// The list the Documents tab shows.
+    docs_tab: DocsTab,
+    agent_docs: Option<Entity<AgentDocsView>>,
     /// A notebook (false) or document (true) to create once its view exists.
     pending_create: Option<bool>,
     /// An export chosen in the palette, for its tab once that can read what is exported.
@@ -570,6 +578,8 @@ pub struct CboardApp {
     pending_ws_refetch: bool,
     /// A main component to select once the page it is on has loaded.
     pending_main: Option<String>,
+    /// The note to open once its view exists (the next render).
+    pending_note: Option<Destination>,
     next_client_seq: u64,
     canvas_clipboard: Option<CanvasClipboard>,
     conn: ConnState,
@@ -586,6 +596,7 @@ pub struct CboardApp {
     palette_scroll: ScrollHandle,
     palette_query: String,
     palette_index: usize,
+    palette_search: search::PaletteSearch,
     saved_graph_state: Option<SavedGraphState>,
 
     modal: Option<AppModal>,
@@ -688,6 +699,7 @@ impl CboardApp {
                         this.palette_query = input.read(cx).value().to_string();
                         this.palette_index = 0;
                         this.palette_scroll.scroll_to_item(0);
+                        this.search_palette(cx);
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } if this.palette_open => {
@@ -745,6 +757,13 @@ impl CboardApp {
         let sub_appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme_pref == ThemePreference::System {
                 this.apply_resolved_theme(Some(window), cx);
+            }
+        });
+
+        // Alt let go in another window is never reported here.
+        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.viewport.update(cx, |vp, cx| vp.set_alt(false, cx));
             }
         });
 
@@ -878,6 +897,12 @@ impl CboardApp {
             InspectorEvent::Component(action) => {
                 this.run_component_action(action.clone(), cx);
             }
+            InspectorEvent::CopyCss => {
+                this.copy_layer_css(cx);
+            }
+            InspectorEvent::ToggleColumns { node_id } => {
+                this.toggle_frame_columns(node_id, cx);
+            }
             InspectorEvent::ToggleGrid { node_id } => {
                 this.toggle_frame_grid(node_id, cx);
             }
@@ -955,7 +980,8 @@ impl CboardApp {
             user_docs: None,
             leaving_docs: Vec::new(),
             // Documents opens on the user's own documents; the Workspace tab is one click away.
-            docs_mine: true,
+            docs_tab: DocsTab::Mine,
+            agent_docs: None,
             pending_create: None,
             pending_export: None,
             user_doc_selection: NotebookSelection::default(),
@@ -990,6 +1016,7 @@ impl CboardApp {
             next_write_id: 0,
             pending_ws_refetch: false,
             pending_main: None,
+            pending_note: None,
             next_client_seq: 0,
             canvas_clipboard: None,
             conn: if connect_live {
@@ -1008,6 +1035,7 @@ impl CboardApp {
             palette_scroll: ScrollHandle::new(),
             palette_query: String::new(),
             palette_index: 0,
+            palette_search: Default::default(),
             saved_graph_state: None,
             modal: None,
             modal_input,
@@ -1052,6 +1080,7 @@ impl CboardApp {
                 sub_share_admin,
                 sub_appearance,
                 sub_bounds,
+                sub_active,
                 sub_rail,
                 sub_viewport,
                 sub_inspector,
@@ -1305,6 +1334,8 @@ impl CboardApp {
                         LeaveTo::Home => app.switch_surface_now(Surface::Home, None, cx),
                         LeaveTo::Page(id) => app.switch_page_now(id, cx),
                     }
+                } else {
+                    app.pending_main = None;
                 }
             });
         })
@@ -1416,7 +1447,7 @@ impl CboardApp {
     /// Whether the Documents tab shows the user's own documents (the default) and not the
     /// workspace files.
     pub fn docs_mine(&self) -> bool {
-        self.docs_mine
+        self.docs_tab == DocsTab::Mine
     }
 
     pub fn user_docs_view(&self) -> Option<&Entity<NotebooksView>> {
@@ -1686,6 +1717,7 @@ impl CboardApp {
                         );
                     }
                     Err(err) => {
+                        self.pending_main = None;
                         self.viewport.update(cx, |vp, cx| {
                             vp.set_loading(false, cx);
                             vp.set_error(Some(err), cx);
@@ -2245,11 +2277,14 @@ impl CboardApp {
         self.flush_pending_canvas_edits(cx);
         self.pending_create = None;
         self.pending_export = None;
+        self.pending_main = None;
+        self.pending_note = None;
         self.graph = None;
         self.saved_graph_state = None;
         self.docs = None;
         self.notebooks = None;
         self.user_docs = None;
+        self.agent_docs = None;
         self.user_doc_selection = NotebookSelection::default();
         self.notebook_selection = NotebookSelection::default();
         self.notebooks_seed = None;
@@ -2365,6 +2400,8 @@ impl CboardApp {
                 if scene_arc.get(&main).is_some() {
                     self.select_layers(vec![main.clone()], true, cx);
                     self.zoom_to_layer_from_rail(&main, cx);
+                } else {
+                    self.toast(ToastKind::Info, open::LAYER_GONE, cx);
                 }
             }
         } else {
@@ -3143,7 +3180,7 @@ impl CboardApp {
         }
         // A new document shows in My documents; a new notebook leaves the Documents tab alone.
         if document {
-            self.docs_mine = true;
+            self.docs_tab = DocsTab::Mine;
         }
         self.pending_create = Some(document);
         self.switch_surface(
@@ -4951,10 +4988,15 @@ impl CboardApp {
 
     // ---- Command Palette -----------------------------------------------------------------------
 
+    pub fn palette_index_for_test(&self) -> usize {
+        self.palette_index
+    }
+
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_index = 0;
+        self.reset_palette_search();
         self.palette_scroll.scroll_to_item(0);
         self.palette_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
@@ -4972,14 +5014,9 @@ impl CboardApp {
     }
 
     fn step_palette_index(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
-        let count = filter_commands(&all, &self.palette_query).len();
+        let count = self.palette_row_count();
         self.palette_index = step_selection(self.palette_index, count, forward);
-        self.palette_scroll.scroll_to_item(self.palette_index);
+        self.scroll_to_palette_row();
         self.palette_input.update(cx, |state, cx| {
             state.focus(window, cx);
         });
@@ -4987,20 +5024,14 @@ impl CboardApp {
     }
 
     fn activate_selected_palette_command(&mut self, cx: &mut Context<Self>) {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
+        let all = self.palette_commands();
         let shown = filter_commands(&all, &self.palette_query);
-        if shown.is_empty() {
-            return;
-        }
-        let idx = self.palette_index.min(shown.len() - 1);
-        self.palette_index = idx;
-        if let Some(cmd) = shown.get(idx) {
-            let kind = cmd.kind.clone();
-            self.execute_command_with_window(kind, None, cx);
+        match shown.get(self.palette_index) {
+            Some(cmd) => {
+                let kind = cmd.kind.clone();
+                self.execute_command_with_window(kind, None, cx);
+            }
+            None => self.activate_search_hit(cx),
         }
     }
 
@@ -5047,6 +5078,7 @@ impl CboardApp {
             CommandKind::Undo => self.trigger_undo(cx),
             CommandKind::Group => self.canvas_group(cx),
             CommandKind::WrapStack => self.canvas_wrap_stack(cx),
+            CommandKind::CopyCss => self.copy_layer_css(cx),
             CommandKind::Ungroup => self.canvas_ungroup(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
@@ -5280,27 +5312,22 @@ impl CboardApp {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_open {
-            let all = build_commands(
-                &self.projects,
-                self.active_project_id.is_some(),
-                self.theme_mode.is_dark(),
-            );
-            let count = filter_commands(&all, &self.palette_query).len();
+            let count = self.palette_row_count();
             match ev.keystroke.key.as_str() {
                 "down" => {
                     self.palette_index = step_selection(self.palette_index, count, true);
-                    self.palette_scroll.scroll_to_item(self.palette_index);
+                    self.scroll_to_palette_row();
                     cx.notify();
                 }
                 "up" => {
                     self.palette_index = step_selection(self.palette_index, count, false);
-                    self.palette_scroll.scroll_to_item(self.palette_index);
+                    self.scroll_to_palette_row();
                     cx.notify();
                 }
                 "tab" => {
                     let forward = !ev.keystroke.modifiers.shift;
                     self.palette_index = step_selection(self.palette_index, count, forward);
-                    self.palette_scroll.scroll_to_item(self.palette_index);
+                    self.scroll_to_palette_row();
                     self.palette_input.update(cx, |state, cx| {
                         state.focus(window, cx);
                     });
@@ -5445,10 +5472,10 @@ impl Render for CboardApp {
                 self.saved_graph_state = Some(graph.read(cx).save_state(cx));
             }
         }
-        if self.surface != Surface::Documents {
+        if self.surface != Surface::Documents || self.docs_tab == DocsTab::Agents {
             self.docs = None;
             self.leave_user_docs(cx);
-        } else if self.docs_mine {
+        } else if self.docs_mine() {
             self.docs = None;
             if let Some(project) = self.active_project_id.clone() {
                 if self.user_docs.is_none() {
@@ -5474,18 +5501,7 @@ impl Render for CboardApp {
                     .detach();
                     // A cite chip: a repo doc opens in Workspace docs, a graph node in the graph.
                     cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
-                        match crate::doc_text::parse_target(&ev.0) {
-                            crate::doc_text::CiteTarget::Workspace(path) => {
-                                this.open_doc_path = Some(path);
-                                this.docs_mine = false;
-                                this.switch_surface(Surface::Documents, None, cx);
-                            }
-                            crate::doc_text::CiteTarget::Graph(id) => {
-                                this.jump = Some(id);
-                                this.switch_surface(Surface::Graph, None, cx);
-                            }
-                            crate::doc_text::CiteTarget::Document(_) => {}
-                        }
+                        this.open_cite(&ev.0, cx)
                     })
                     .detach();
                     self.user_docs = Some(view);
@@ -5526,18 +5542,7 @@ impl Render for CboardApp {
                 })
                 .detach();
                 cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
-                    match crate::doc_text::parse_target(&ev.0) {
-                        crate::doc_text::CiteTarget::Workspace(path) => {
-                            this.open_doc_path = Some(path);
-                            this.docs_mine = false;
-                            this.switch_surface(Surface::Documents, None, cx);
-                        }
-                        crate::doc_text::CiteTarget::Graph(id) => {
-                            this.jump = Some(id);
-                            this.switch_surface(Surface::Graph, None, cx);
-                        }
-                        crate::doc_text::CiteTarget::Document(_) => {}
-                    }
+                    this.open_cite(&ev.0, cx)
                 })
                 .detach();
                 self.notebooks = Some(view);
@@ -5569,9 +5574,11 @@ impl Render for CboardApp {
                     let graph = self.graph.get_or_insert_with(|| {
                         let saved = self.saved_graph_state.take();
                         let display = self.prefs.graph_display;
+                        let seen = self.prefs.graph_seen(&project);
                         let view = cx.new(|cx| {
                             let mut v = GraphView::new(api, project, self.theme_mode, window, cx);
                             v.set_display(display, window, cx);
+                            v.set_seen(seen);
                             if let Some(st) = saved {
                                 v.restore_state(st, window, cx);
                             }
@@ -5582,11 +5589,14 @@ impl Render for CboardApp {
                             this.persist_prefs();
                         })
                         .detach();
+                        cx.subscribe(&view, |this, _, ev: &GraphSeen, _| {
+                            let ids = this.projects.iter().map(|p| p.id.as_str());
+                            this.prefs.see_graph(&ev.project, ev.revision, ids);
+                            this.persist_prefs();
+                        })
+                        .detach();
                         cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
-                            this.open_doc_path = Some(ev.0.clone());
-                            // A repo file is a workspace doc, not one of the user's documents.
-                            this.docs_mine = false;
-                            this.switch_surface(Surface::Documents, None, cx);
+                            this.open_destination(Destination::Workspace(ev.0.clone()), cx);
                         })
                         .detach();
                         cx.subscribe(&view, |this, _, ev: &OpenBoardElement, cx| {
@@ -5609,12 +5619,11 @@ impl Render for CboardApp {
                 }
                 // Only for the Workspace tab: made while My documents shows, it would be dropped and
                 // made again on every frame.
-                Surface::Documents if !self.docs_mine => {
+                Surface::Documents if self.docs_tab == DocsTab::Workspace => {
                     if self.docs.is_none() {
                         let docs = cx.new(|cx| DocsView::new(api, project, cx));
                         cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
-                            this.jump = Some(ev.0.clone());
-                            this.switch_surface(Surface::Graph, None, cx);
+                            this.open_destination(Destination::Node(ev.0.clone()), cx);
                         })
                         .detach();
                         cx.subscribe(&docs, |this, _, ev: &StartDocsSidebarResize, cx| {
@@ -5647,6 +5656,8 @@ impl Render for CboardApp {
                 view.update(cx, |n, cx| n.create_notebook(cx));
             }
         }
+        self.sync_agent_docs(cx);
+        self.open_pending_note(cx);
         self.run_pending_export(cx);
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
@@ -5724,10 +5735,10 @@ impl Render for CboardApp {
                         .into_any_element()
                 }),
             Surface::Documents => {
-                let content = if self.docs_mine {
-                    self.user_docs.clone().map(|v| v.into_any_element())
-                } else {
-                    self.docs.clone().map(|v| v.into_any_element())
+                let content = match self.docs_tab {
+                    DocsTab::Mine => self.user_docs.clone().map(|v| v.into_any_element()),
+                    DocsTab::Workspace => self.docs.clone().map(|v| v.into_any_element()),
+                    DocsTab::Agents => self.agent_docs.clone().map(|v| v.into_any_element()),
                 }
                 .unwrap_or_else(|| {
                     div()
@@ -5785,7 +5796,7 @@ impl Render for CboardApp {
                 }
                 // Ctrl+K is Link while a document block is open (a binding without a context
                 // outranks one with it, so the redirect lives here). Escape then Ctrl+K opens the palette.
-                if this.surface == Surface::Documents && !this.palette_open {
+                if this.surface == Surface::Documents && this.docs_mine() && !this.palette_open {
                     if let Some(docs) = this.user_docs.clone() {
                         if docs.read(cx).is_editing_block() || docs.read(cx).doc_all() {
                             docs.update(cx, |n, cx| {
@@ -5805,6 +5816,7 @@ impl Render for CboardApp {
                 // Ctrl+\ is Clear formatting while a document block is open (this binding has no
                 // context, so it outranks the Documents view's own).
                 if this.surface == Surface::Documents
+                    && this.docs_mine()
                     && !this.palette_open
                     && this.modal.is_none()
                     && this.share.is_none()
@@ -5917,7 +5929,7 @@ impl Render for CboardApp {
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
                     nb.update(cx, |n, cx| n.undo(cx));
                 } else if let (Surface::Documents, true, Some(nb)) =
-                    (this.surface, this.docs_mine, &this.user_docs)
+                    (this.surface, this.docs_mine(), &this.user_docs)
                 {
                     nb.update(cx, |n, cx| n.undo(cx));
                 } else {
@@ -5932,7 +5944,7 @@ impl Render for CboardApp {
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
                     nb.update(cx, |n, cx| n.redo(cx));
                 } else if let (Surface::Documents, true, Some(nb)) =
-                    (this.surface, this.docs_mine, &this.user_docs)
+                    (this.surface, this.docs_mine(), &this.user_docs)
                 {
                     nb.update(cx, |n, cx| n.redo(cx));
                 } else {
@@ -6154,6 +6166,10 @@ impl Render for CboardApp {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
+            .on_modifiers_changed(cx.listener(|this, ev: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                this.viewport
+                    .update(cx, |vp, cx| vp.set_alt(ev.modifiers.alt, cx));
+            }))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,
@@ -6251,13 +6267,12 @@ impl Render for CboardApp {
             .when(self.palette_open, |this| {
                 this.child(render_palette(
                     p,
-                    &self.projects,
-                    self.active_project_id.is_some(),
-                    self.theme_mode.is_dark(),
+                    self.palette_commands(),
                     &self.palette_input,
                     &self.palette_scroll,
                     &self.palette_query,
                     self.palette_index,
+                    self.palette_results(),
                     cx,
                 ))
             })
@@ -6277,55 +6292,6 @@ impl Render for CboardApp {
 }
 
 impl CboardApp {
-    /// The two lists of the Documents tab: the workspace's files and the user's own documents.
-    fn render_docs_tabs(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("docs-tabs")
-            .test_support()
-            .h(px(36.0))
-            .flex_none()
-            .px(px(12.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .bg(p.surface)
-            .border_b_1()
-            .border_color(p.border)
-            .children(
-                [
-                    (false, "Workspace", "docs-tab-workspace"),
-                    (true, "My documents", "docs-tab-mine"),
-                ]
-                .map(|(mine, label, id)| {
-                    let active = self.docs_mine == mine;
-                    div()
-                        .id(id)
-                        .test_support()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .font_weight(if active {
-                            gpui_kit::FontWeight::MEDIUM
-                        } else {
-                            gpui_kit::FontWeight::NORMAL
-                        })
-                        .text_color(if active { p.accent_text } else { p.text_2 })
-                        .bg(if active { p.accent_soft } else { p.surface })
-                        .hover(|st| if active { st } else { st.bg(p.surface_2) })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.docs_mine != mine {
-                                this.docs_mine = mine;
-                                cx.notify();
-                            }
-                        }))
-                        .child(label)
-                }),
-            )
-            .into_any_element()
-    }
-
     fn render_toasts(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
         div()
             .id("toasts")

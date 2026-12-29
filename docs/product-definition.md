@@ -42,8 +42,6 @@ itself never calls an AI model.
 
 - Offering newer versions to installs of v0.3.0 and older.
 - Pen pressure, palm rejection and touch gestures. The app's UI library does not report them on desktop.
-- A screen for reading document pages (section 5). Agents read them through MCP. The app's Documents
-  tab holds typed scene documents and the repository's own Markdown files.
 - A screen for marking a graph node public.
 
 ## 3. Scene
@@ -163,6 +161,9 @@ in their own layer, so they are reviewed and versioned like the rest of the grap
 - A page becomes **stale** when a node it cites changes after the page was written. `graph_health` lists
   stale pages so that agents can refresh them.
 - `render_view` returns a document as Markdown with its citations as footnotes.
+- People read the pages in the app, under **From agents** in the Documents tab, beside their own typed
+  documents and the repository's Markdown files. Citations open the graph node, stale pages are marked
+  and name what changed, and nothing there can be edited.
 
 Agents follow the [document convention](agents/document-convention.md), which `graph_guide` also serves.
 

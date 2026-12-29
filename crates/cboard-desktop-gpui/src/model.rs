@@ -457,6 +457,7 @@ pub enum CommandKind {
     Group,
     Ungroup,
     WrapStack,
+    CopyCss,
     RefreshProjects,
     Quit,
 }
@@ -468,6 +469,17 @@ pub struct PaletteCommand {
     pub title: String,
     pub hint: &'static str,
     pub kind: CommandKind,
+}
+
+/// Offered beside [`build_commands`] while one layer is selected on the canvas.
+pub fn copy_css_command() -> PaletteCommand {
+    PaletteCommand {
+        id: "edit:copy-css".into(),
+        group: "Canvas",
+        title: "Copy as CSS".into(),
+        hint: "",
+        kind: CommandKind::CopyCss,
+    }
 }
 
 pub fn build_commands(

@@ -12,6 +12,7 @@
 
 mod spacing;
 
+use crate::columns::Columns;
 use crate::design::{Handle, LocalNode};
 use crate::{Aabb, Point, SceneIndex};
 use std::collections::{HashMap, HashSet};
@@ -69,6 +70,8 @@ pub struct SnapConfig {
     pub grid: Option<f64>,
     /// A point the grid lines run through.
     pub grid_origin: Point,
+    /// Column guides, taken before the grid where no target is in range.
+    pub columns: Option<Columns>,
 }
 
 impl SnapConfig {
@@ -79,6 +82,7 @@ impl SnapConfig {
             zoom,
             grid: None,
             grid_origin: Point::new(0.0, 0.0),
+            columns: None,
         }
     }
 
@@ -182,6 +186,11 @@ fn best_delta(sources: &[f64], targets: &[Aabb], axis: Axis, thr: f64) -> Option
         }
     }
     best
+}
+
+/// Columns stand upright, so only x snaps to them.
+fn column_shift(edges: &[f64], cfg: &SnapConfig, axis: Axis, thr: f64) -> Option<f64> {
+    cfg.columns.filter(|_| axis == Axis::X)?.shift(edges, thr)
 }
 
 /// The grid line nearest `v` when it is within `thr`.
@@ -288,6 +297,8 @@ pub fn snap_move_spaced(
                 _ => (h.line - w, h.line),
             };
             by_target[i] = true;
+        } else if let Some(d) = column_shift(&[lo, hi], cfg, axis, thr) {
+            span[i] = (lo + d, hi + d);
         } else if let Some(line) = grid_line(lo, cfg, axis, thr) {
             span[i] = (line, line + w);
         }
@@ -373,7 +384,11 @@ pub fn snap_resize_spaced(
         let gap = spacing::resize_shift(&raw, neighbours, axis, low, thr)
             .filter(|d| hit.is_none_or(|h| d.abs() < h.delta.abs()));
         let snap = gap.map(|d| v + d).or_else(|| hit.map(|h| h.line));
-        let Some(moved) = snap.or_else(|| grid_line(v, cfg, axis, thr)) else {
+        let column = || column_shift(&[v], cfg, axis, thr).map(|d| v + d);
+        let Some(moved) = snap
+            .or_else(column)
+            .or_else(|| grid_line(v, cfg, axis, thr))
+        else {
             continue;
         };
         let ok = match (axis, low) {

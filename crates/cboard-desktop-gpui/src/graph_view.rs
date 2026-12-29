@@ -1,4 +1,6 @@
+mod changes;
 mod plot;
+pub(crate) use self::changes::GraphSeen;
 use self::plot::{Pick, Plot};
 use crate::{
     api::{AbortOnDrop, ApiClient},
@@ -105,6 +107,7 @@ pub(crate) struct GraphView {
     pages: [usize; 2],
     inspector_open: bool,
     inspector_width: f32,
+    changes: changes::Changes,
 }
 
 impl GraphView {
@@ -286,6 +289,7 @@ impl GraphView {
             pages: [0; 2],
             inspector_open: true,
             inspector_width: 320.0,
+            changes: Default::default(),
         }
     }
 
@@ -479,6 +483,9 @@ impl GraphView {
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.close_changes(cx) {
+            return true;
+        }
         if self.selected.is_none() {
             return false;
         }
@@ -562,6 +569,7 @@ impl GraphView {
                         Err(e) => v.error = Some(e),
                     }
                 }
+                v.sync_changes(cx);
                 if std::mem::take(&mut v.pending) {
                     v.refresh(cx);
                 }
@@ -2222,6 +2230,7 @@ impl Render for GraphView {
             crate::narrow::backdrop("graph-drawer-backdrop", 0.0, 0.0, close)
         });
         let stage_overlay = self.render_stage_overlay(p, cx);
+        let changes = self.render_changes(narrow, p, cx);
         div()
             .size_full()
             .min_h_0()
@@ -2241,7 +2250,8 @@ impl Render for GraphView {
                     .when_some(stage_overlay, |this, overlay| this.child(overlay))
                     .child(self.render_rev_pill(p, cx))
                     .children(drawer_shade)
-                    .child(self.render_settings_drawer(mode, p, cx)),
+                    .child(self.render_settings_drawer(mode, p, cx))
+                    .children(changes),
             )
             .when(self.inspector_open && !narrow, |this| {
                 this.child(

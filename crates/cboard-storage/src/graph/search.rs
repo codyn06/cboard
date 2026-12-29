@@ -1,6 +1,10 @@
 //! Full-text query builder and ranked search statement (search.md sections 3-4).
 //! Everything from the user goes through bound parameters; terms are always quoted FTS5 strings.
 
+use super::{read, visibility::public_visible, GResult, Params};
+use rusqlite::types::Value as Sql;
+use std::collections::HashSet;
+
 const STOPWORDS: &[&str] = &[
     "i",
     "me",
@@ -400,6 +404,134 @@ pub(crate) fn ranked_sql(base: &str, fts: &FtsQuery, has_cursor: bool, demoted: 
     format!(
         "{base}{ctes}, pool AS ({pool}){cur} SELECT * FROM pool {cond} ORDER BY tier, demoted, score DESC, id LIMIT :lim"
     )
+}
+
+/// One hit of [`read::Reader::search_text`].
+pub struct TextHit {
+    pub id: String,
+    pub ty: String,
+    pub title: String,
+    pub body: String,
+}
+
+/// Matches of a common word ranked at first; see [`read::Reader::search_text`].
+const CANDIDATES: i64 = 2000;
+
+/// The expressions for text typed into a search box: no quotes or leading `-` operators.
+fn build_literal(text: &str) -> FtsQuery {
+    let words: Vec<&str> = text
+        .split(|c: char| c.is_whitespace() || c == '"')
+        .map(|w| w.trim_start_matches('-'))
+        .collect();
+    let mut fts = FtsQuery {
+        tri: build(text).tri,
+        ..build(&words.join(" "))
+    };
+    // Too short for the trigram index: match the start of a word instead of reading every body.
+    if text.chars().count() < 3 {
+        let words = subwords(text);
+        fts.strict = match words.is_empty() {
+            true => Strict::Nothing,
+            false => Strict::Expr(format!("{}*", quoted(&words))),
+        };
+        fts.any = None;
+    }
+    fts
+}
+
+/// The statement of [`read::Reader::search_text`]: rows matched by the FTS expression or, when
+/// `substring` is set, by the text itself; rows that hold the text in their title first. At most
+/// `:cap` rows of each index are ranked, so matches in this project's current titles come from a
+/// set of their own: they go first however common the word is.
+fn text_sql(substring: bool) -> String {
+    let (more, matched) = if substring {
+        (
+            "UNION SELECT row_id FROM (SELECT rowid AS row_id FROM graph_nodes_tri WHERE graph_nodes_tri MATCH :triq ORDER BY rowid DESC LIMIT :cap)",
+            "(f.row_id IS NOT NULL OR n.row_id IS NOT NULL OR instr(lower(g.title||' '||g.body), lower(:text))>0)",
+        )
+    } else {
+        ("", "1")
+    };
+    format!(
+        "WITH f AS MATERIALIZED (SELECT rowid AS row_id, bm25(graph_nodes_fts) AS b FROM graph_nodes_fts WHERE graph_nodes_fts MATCH :wq ORDER BY rank LIMIT :cap),
+         n AS MATERIALIZED (SELECT g.row_id, bm25(graph_nodes_fts) AS b FROM graph_nodes_fts
+             CROSS JOIN graph_nodes g ON g.row_id=graph_nodes_fts.rowid
+             CROSS JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+             WHERE graph_nodes_fts MATCH :nq AND g.project_id=:pid
+             ORDER BY instr(lower(g.title), lower(:text))>0 DESC, b LIMIT :cap),
+         c AS (SELECT row_id FROM f UNION SELECT row_id FROM n {more})
+         SELECT g.id, g.type, g.title, g.body FROM c
+         CROSS JOIN graph_nodes g ON g.row_id=c.row_id
+         CROSS JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+         JOIN graph_node_types t ON t.type=g.type
+         LEFT JOIN f ON f.row_id=g.row_id
+         LEFT JOIN n ON n.row_id=g.row_id
+         WHERE g.project_id=:pid AND t.layer NOT IN ('project_context','documents') AND g.lifecycle='active'
+           AND (:ctx OR {visible}) AND {matched}
+         ORDER BY {demoted}, instr(lower(g.title), lower(:text))>0 DESC, coalesce(f.b,n.b,0), g.id
+         LIMIT :lim",
+        visible = public_visible("g", "t"),
+        demoted = read::demoted("g", true),
+    )
+}
+
+impl read::Reader<'_> {
+    /// Search for literal `text` over current nodes, without code and document pages: the words,
+    /// substring and any-word tiers of the ranked query, without its fuzzy title match, which
+    /// reads every title. A common word ranks its best [`CANDIDATES`] matches, and all of them only
+    /// when those do not fill `limit`.
+    pub fn search_text(&self, text: &str, limit: i64) -> GResult<Vec<TextHit>> {
+        let fts = build_literal(text);
+        let opt = |v: Option<&str>| v.map_or(Sql::Null, |v| Sql::Text(v.to_owned()));
+        let strict = match &fts.strict {
+            Strict::Expr(e) => Some(e.as_str()),
+            _ => None,
+        };
+        self.read(false, |s| {
+            let run = |wq: Option<&str>, tri: Option<&str>| {
+                let sql = text_sql(tri.is_some());
+                // An empty phrase matches nothing.
+                let words = wq.unwrap_or("\"\"");
+                let title = format!("{{title}} : ({words})");
+                let mut hits = Vec::new();
+                // A negative LIMIT is no limit.
+                for cap in [CANDIDATES, -1] {
+                    let params: Params = vec![
+                        (":text", opt(Some(text))),
+                        (":wq", opt(Some(words))),
+                        (":nq", opt(Some(&title))),
+                        (":triq", opt(tri)),
+                        (":cap", Sql::Integer(cap)),
+                        (":lim", Sql::Integer(limit)),
+                    ];
+                    hits = s.rows(&sql, params, |r| {
+                        Ok(TextHit {
+                            id: r.get(0)?,
+                            ty: r.get(1)?,
+                            title: r.get(2)?,
+                            body: r.get(3)?,
+                        })
+                    })?;
+                    if hits.len() as i64 >= limit {
+                        break;
+                    }
+                }
+                Ok::<_, super::GraphError>(hits)
+            };
+            let mut hits = run(strict, fts.tri.as_deref())?;
+            // Few matches: add nodes that hold any one of the words.
+            if let (true, Some(any)) = (hits.len() < 5, fts.any.as_deref()) {
+                let seen: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
+                hits.extend(
+                    run(Some(any), None)?
+                        .into_iter()
+                        .filter(|h| !seen.contains(&h.id)),
+                );
+                hits.truncate(limit as usize);
+            }
+            Ok(hits)
+        })
+    }
 }
 
 #[cfg(test)]

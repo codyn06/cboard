@@ -122,6 +122,9 @@ pub struct AppPrefs {
     pub annotate_ink_presets: InkPresets,
     #[serde(default)]
     pub graph_display: GraphDisplay,
+    /// By project, the graph revision last seen in "Changes"; the latest looked at is last.
+    #[serde(default, deserialize_with = "deserialize_graph_seen")]
+    pub graph_seen: Vec<(String, i64)>,
     /// Ask at start and once a day whether a newer release exists.
     #[serde(
         default = "default_true",
@@ -134,6 +137,22 @@ pub struct AppPrefs {
     /// The `cboard` command the user asked the app to keep up to date.
     #[serde(default, deserialize_with = "deserialize_optional_path")]
     pub cli_tool: Option<PathBuf>,
+}
+
+const GRAPH_SEEN_CAP: usize = 100;
+
+/// A damaged entry is dropped, and costs nothing else in the file.
+fn deserialize_graph_seen<'de, D: serde::Deserializer<'de>>(
+    de: D,
+) -> Result<Vec<(String, i64)>, D::Error> {
+    let entries = match Value::deserialize(de)? {
+        Value::Array(entries) => entries,
+        _ => Vec::new(),
+    };
+    Ok(entries
+        .into_iter()
+        .filter_map(|e| serde_json::from_value(e).ok())
+        .collect())
 }
 
 fn default_true() -> bool {
@@ -200,6 +219,7 @@ impl Default for AppPrefs {
             ink_presets: InkPresets::default(),
             annotate_ink_presets: InkPresets::default(),
             graph_display: GraphDisplay::default(),
+            graph_seen: Vec::new(),
             check_for_updates: true,
             draw_with_finger: false,
             cli_tool: None,
@@ -236,6 +256,26 @@ impl AppPrefs {
             .as_deref()
             .and_then(sanitize_relay_url);
         self
+    }
+
+    pub fn graph_seen(&self, project: &str) -> Option<i64> {
+        let found = self.graph_seen.iter().find(|(p, _)| p == project);
+        found.map(|(_, revision)| *revision)
+    }
+
+    /// Saves what was seen. `projects` are those that exist; an empty list is not known yet.
+    pub fn see_graph<'a>(
+        &mut self,
+        project: &str,
+        revision: i64,
+        projects: impl Iterator<Item = &'a str>,
+    ) {
+        let known: Vec<&str> = projects.collect();
+        self.graph_seen
+            .retain(|(p, _)| p != project && (known.is_empty() || known.contains(&p.as_str())));
+        self.graph_seen.push((project.to_owned(), revision));
+        let over = self.graph_seen.len().saturating_sub(GRAPH_SEEN_CAP);
+        self.graph_seen.drain(..over);
     }
 
     pub fn sidebar_state(&self) -> SidebarState {
@@ -333,6 +373,7 @@ mod tests {
             ink_presets: InkPresets::default(),
             annotate_ink_presets: InkPresets::default(),
             graph_display: GraphDisplay::default(),
+            graph_seen: vec![("p".into(), 3)],
             check_for_updates: true,
             draw_with_finger: false,
             cli_tool: None,
@@ -351,6 +392,28 @@ mod tests {
         );
         assert_eq!(loaded.window_width, Some(1440.0));
         assert_eq!(loaded.window_height, Some(480.0));
+    }
+
+    #[test]
+    fn graph_seen_is_capped_and_forgets_projects_that_are_gone() {
+        let mut p = AppPrefs::default();
+        for i in 0..GRAPH_SEEN_CAP + 2 {
+            p.see_graph(&format!("p{i}"), i as i64, std::iter::empty());
+        }
+        assert_eq!(p.graph_seen.len(), GRAPH_SEEN_CAP);
+        assert_eq!((p.graph_seen("p1"), p.graph_seen("p2")), (None, Some(2)));
+        // Looked at again: it is now the last to go.
+        p.see_graph("p2", 9, std::iter::empty());
+        p.see_graph("new", 1, std::iter::empty());
+        assert_eq!((p.graph_seen("p2"), p.graph_seen("p3")), (Some(9), None));
+        p.see_graph("new", 4, ["p2", "new"].into_iter());
+        assert_eq!(p.graph_seen, [("p2".into(), 9), ("new".into(), 4)]);
+
+        let damaged: AppPrefs =
+            serde_json::from_str(r#"{"graph_seen": [["a", 3], 7, ["b", "x"]]}"#).unwrap();
+        assert_eq!(damaged.graph_seen, [("a".into(), 3)]);
+        let old: AppPrefs = serde_json::from_str("{}").unwrap();
+        assert!(old.graph_seen.is_empty());
     }
 
     #[test]

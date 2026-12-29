@@ -1,7 +1,7 @@
-//! Writes for the canvas device sizes, layer flags and frame grids.
+//! Writes for the canvas device sizes, layer flags, frame grids and columns.
 
 use super::CboardApp;
-use crate::scene::{preset_frame_ops, DevicePreset, Flag};
+use crate::scene::{preset_frame_ops, DevicePreset, Flag, COLUMNS_SHOWN};
 use cboard_canvas::Point;
 use gpui_kit::Context;
 
@@ -63,5 +63,14 @@ impl CboardApp {
         };
         self.flush_pending_canvas_edits(cx);
         self.submit_scene_ops(scene.grid_toggle_ops(id), false, false, false, cx);
+    }
+
+    pub(super) fn toggle_frame_columns(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene.clone() else {
+            return;
+        };
+        self.flush_pending_canvas_edits(cx);
+        let ops = scene.frame_toggle_ops(id, COLUMNS_SHOWN);
+        self.submit_scene_ops(ops, false, false, false, cx);
     }
 }
