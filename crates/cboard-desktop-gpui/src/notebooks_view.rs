@@ -7,6 +7,7 @@
 mod doc_edit;
 mod export;
 mod images;
+mod ink_pictures;
 mod narrow;
 mod pdf;
 mod pictures;
@@ -364,7 +365,9 @@ fn ink_box(pts: &[(f32, f32)]) -> Option<InkBox> {
 
 /// The strokes of one layer of a page, with what painting them again can reuse.
 struct InkLayer {
-    strokes: Vec<PaintStroke>,
+    strokes: Arc<[PaintStroke]>,
+    /// Filled for the layer that has a picture.
+    marks: std::cell::OnceCell<Arc<[u64]>>,
     boxes: Vec<Option<InkBox>>,
     built: RefCell<BuiltInk>,
 }
@@ -382,7 +385,8 @@ impl InkLayer {
     fn new(strokes: Vec<PaintStroke>) -> Self {
         Self {
             boxes: strokes.iter().map(|s| ink_box(&s.pts)).collect(),
-            strokes,
+            strokes: strokes.into(),
+            marks: Default::default(),
             built: RefCell::default(),
         }
     }
@@ -451,14 +455,24 @@ fn build_paint(page: &Page, hidden: &HashSet<String>) -> PagePaint {
     paint
 }
 
+/// Everything [build_paint] reads, so that no change to it leaves old ink on screen. Runs for every
+/// page on every render, so the samples are mixed by hand: a hasher call for each costs far more.
 fn paint_signature(page: &Page, hidden: &HashSet<String>) -> u64 {
     let mut h = DefaultHasher::new();
     page.template.as_str().hash(&mut h);
+    page.pdf.is_some().hash(&mut h);
+    (page.w.to_bits(), page.h.to_bits()).hash(&mut h);
     for s in page.strokes.iter().filter(|s| !hidden.contains(&s.id)) {
         s.id.hash(&mut h);
-        // A moved stroke keeps its id: its place is part of what was painted.
-        s.x.to_bits().hash(&mut h);
-        s.y.to_bits().hash(&mut h);
+        (s.x.to_bits(), s.y.to_bits(), s.stroke_width.to_bits()).hash(&mut h);
+        (&s.color, s.highlighter, s.samples.len()).hash(&mut h);
+        let mix = |m: u64, v: u64| (m.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        h.write_u64(s.samples.iter().fold(0, |m, p| {
+            mix(
+                mix(mix(m, p.x.to_bits()), p.y.to_bits()),
+                p.p.to_bits().into(),
+            )
+        }));
     }
     h.finish()
 }
@@ -524,6 +538,7 @@ pub struct NotebooksView {
     paint_cache: HashMap<String, (u64, Rc<PagePaint>)>,
     /// The same, for the page strip's thumbnails (its own cache: no erased or dragged strokes).
     thumb_cache: HashMap<String, (u64, Rc<PagePaint>)>,
+    ink_pictures: ink_pictures::Pictures,
     /// Whether the page thumbnail strip is open (the « toggle collapses it).
     strip_open: bool,
     narrow_strip: crate::narrow::Parked,
@@ -810,6 +825,7 @@ impl NotebooksView {
             last_scroll_y: 0.0,
             paint_cache: HashMap::new(),
             thumb_cache: HashMap::new(),
+            ink_pictures: Default::default(),
             strip_open: true,
             narrow_strip: Default::default(),
             touch: Default::default(),
@@ -877,6 +893,9 @@ impl NotebooksView {
         }
         view.pending_scroll = view.state.selection.page.clone().map(|p| (p, false));
         cx.on_release(|view, cx| {
+            for image in view.ink_pictures.borrow_mut().drain() {
+                cx.drop_image(image, None);
+            }
             for image in view.pdf.cache.drain() {
                 cx.drop_image(image, None);
             }
@@ -3117,7 +3136,14 @@ fn reuse_key(origin: Point<Pixels>, zoom: f32, scale: f32) -> [u32; 4] {
 
 /// The strokes of a page, reusing the paths built at the same origin and zoom.
 /// `eps` is in device px: see [simplify].
-fn paint_layer(bounds: Bounds<Pixels>, window: &mut Window, layer: &InkLayer, zoom: f32, eps: f32) {
+fn paint_layer(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    layer: &InkLayer,
+    from: usize,
+    zoom: f32,
+    eps: f32,
+) {
     // In page units, as the points are.
     let off = eps / (zoom * window.scale_factor());
     let at = reuse_key(bounds.origin, zoom, window.scale_factor());
@@ -3127,7 +3153,8 @@ fn paint_layer(bounds: Bounds<Pixels>, window: &mut Window, layer: &InkLayer, zo
         built.paths.clear();
         built.paths.resize_with(layer.strokes.len(), || None);
     }
-    for ((s, &area), slot) in layer.strokes.iter().zip(&layer.boxes).zip(&mut built.paths) {
+    let strokes = layer.strokes.iter().zip(&layer.boxes).zip(&mut built.paths);
+    for ((s, &area), slot) in strokes.skip(from) {
         paint_ink(bounds, window, s, area, zoom, off, slot);
     }
 }
@@ -3285,7 +3312,7 @@ fn paint_paper(
         }
         PageTemplate::Blank | PageTemplate::Doc => {}
     }
-    paint_layer(bounds, window, &paint.highlights, zoom, eps);
+    paint_layer(bounds, window, &paint.highlights, 0, zoom, eps);
 }
 
 /// The selection frame (page px) and the lasso being drawn, over the ink.
@@ -3408,6 +3435,13 @@ impl Render for NotebooksView {
         }
         self.run_pending_export(cx);
         for old in self.pdf.cache.begin() {
+            cx.drop_image(old, Some(window));
+        }
+        let old = self
+            .ink_pictures
+            .borrow_mut()
+            .begin(&self.state.pages, self.strip_open);
+        for old in old {
             cx.drop_image(old, Some(window));
         }
         self.want_pictures();
@@ -3682,16 +3716,30 @@ impl NotebooksView {
                             }))
                             .relative()
                             .children(self.render_thumbnail_image(page))
-                            .child(
+                            .child({
+                                let (pictures, view) =
+                                    (Rc::clone(&self.ink_pictures), cx.entity().downgrade());
+                                let (id, size) = (page.id.clone(), (page.w, page.h));
                                 canvas(
                                     |_, _, _| {},
-                                    move |bounds, _, window, _| {
+                                    move |bounds, _, window, cx| {
                                         paint_paper(bounds, window, &paint, tz, look, THUMB_EPS);
-                                        paint_layer(bounds, window, &paint.pens, tz, THUMB_EPS);
+                                        ink_pictures::paint(
+                                            &pictures,
+                                            &view,
+                                            (id, true),
+                                            size,
+                                            bounds,
+                                            window,
+                                            cx,
+                                            &paint.pens,
+                                            tz,
+                                            THUMB_EPS,
+                                        );
                                     },
                                 )
-                                .size_full(),
-                            ),
+                                .size_full()
+                            }),
                     )
                     .child(
                         div()
@@ -6491,11 +6539,24 @@ impl NotebooksView {
             }) if gp == &page.id => Some(live_stroke(samples, *highlighter, c, *width)),
             _ => None,
         };
+        let (pictures, view) = (Rc::clone(&self.ink_pictures), cx.entity().downgrade());
+        let id = page.id.clone();
         card = card.child(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| {
-                    paint_layer(bounds, window, &paint.pens, zoom, 0.0);
+                move |bounds, _, window, cx| {
+                    ink_pictures::paint(
+                        &pictures,
+                        &view,
+                        (id, false),
+                        (w, h),
+                        bounds,
+                        window,
+                        cx,
+                        &paint.pens,
+                        zoom,
+                        0.0,
+                    );
                     if let Some(l) = &live {
                         paint_strokes(bounds, window, std::slice::from_ref(l), zoom);
                     }
@@ -7773,7 +7834,7 @@ impl NotebooksView {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         api::faults::{Fault, Faults},
@@ -7787,9 +7848,17 @@ mod tests {
         cx: &mut TestAppContext,
         api: Option<Arc<ApiClient>>,
     ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
+        mount_sized(cx, api, (960.0, 640.0))
+    }
+
+    fn mount_sized(
+        cx: &mut TestAppContext,
+        api: Option<Arc<ApiClient>>,
+        (w, h): (f32, f32),
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
         cx.update(gpui_kit::init);
         let mut view = None;
-        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let window = cx.open_window(size(px(w), px(h)), |window, cx| {
             let v = cx.new(|cx| {
                 NotebooksView::new(
                     api,
@@ -7855,11 +7924,19 @@ mod tests {
     }
 
     /// An open notebook whose page has `n` strokes of 80 points spread down the sheet.
-    fn inked(
+    pub(in crate::notebooks_view) fn inked(
         cx: &mut TestAppContext,
         n: usize,
     ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
-        let (window, view) = mount(cx, None);
+        inked_sized(cx, n, (960.0, 640.0))
+    }
+
+    fn inked_sized(
+        cx: &mut TestAppContext,
+        n: usize,
+        window_size: (f32, f32),
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
+        let (window, view) = mount_sized(cx, None, window_size);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("nb-empty-create", cx);
@@ -7945,7 +8022,12 @@ mod tests {
         .unwrap();
     }
 
-    fn line(id: &str, pts: &[(f64, f64)], width: f64, highlighter: bool) -> Stroke {
+    pub(in crate::notebooks_view) fn line(
+        id: &str,
+        pts: &[(f64, f64)],
+        width: f64,
+        highlighter: bool,
+    ) -> Stroke {
         Stroke {
             id: id.into(),
             anchor: None,
@@ -8111,8 +8193,9 @@ mod tests {
     fn inked_notebook(
         cx: &mut TestAppContext,
         strokes: [usize; 5],
+        window_size: (f32, f32),
     ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
-        let (window, view) = inked(cx, 0);
+        let (window, view) = inked_sized(cx, 0, window_size);
         cx.update_window(window.into(), |_, window, cx| {
             view.update(cx, |v, cx| {
                 let first = v.state.pages[0].clone();
@@ -8136,19 +8219,10 @@ mod tests {
                                 stroke_width: 2.0,
                                 color: "#111111".into(),
                                 highlighter: false,
-                                samples: if std::env::var_os("CBOARD_BENCH_CURVED").is_some() {
-                                    wave(i)
-                                        .iter()
-                                        .map(|&(x, y)| Sample::new(x, y, 0.5))
-                                        .collect()
-                                } else {
-                                    (0..60)
-                                        .map(|p| {
-                                            let p = f64::from(p);
-                                            Sample::new(p * 1.37, p * 0.71, 0.5)
-                                        })
-                                        .collect()
-                                },
+                                samples: wave(i)
+                                    .iter()
+                                    .map(|&(x, y)| Sample::new(x, y, 0.5))
+                                    .collect(),
                             })
                             .collect();
                         page
@@ -8172,29 +8246,37 @@ mod tests {
     /// One warmup frame and 30 frames, scrolling `step` px each: the time of each in ms and what
     /// the probe saw in it.
     fn timed_frames(
-        window: &mut Window,
-        cx: &mut gpui_kit::App,
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
         view: &Entity<NotebooksView>,
         step: f32,
         timing: bool,
     ) -> Vec<(f64, probe::Probe)> {
-        let thumb_zoom = (THUMB_W / (view.read(cx).state.pages[0].w as f32).max(1.0)).to_bits();
+        let thumb_zoom =
+            cx.update(|cx| (THUMB_W / (view.read(cx).state.pages[0].w as f32).max(1.0)).to_bits());
         (0..31)
             .map(|i| {
-                view.update(cx, |v, cx| {
-                    v.scroll.set_offset(point(px(0.0), px(-step * i as f32)));
-                    cx.notify();
-                });
-                probe::PROBE.set(probe::Probe {
-                    quiet: true,
-                    timing,
-                    thumb_zoom,
-                    ..Default::default()
-                });
-                let t = Instant::now();
-                window.render_frame(cx);
-                let ms = t.elapsed().as_secs_f64() * 1e3;
-                (ms, probe::PROBE.get())
+                let frame = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.scroll.set_offset(point(px(0.0), px(-step * i as f32)));
+                            cx.notify();
+                        });
+                        probe::PROBE.set(probe::Probe {
+                            quiet: true,
+                            timing,
+                            thumb_zoom,
+                            ..Default::default()
+                        });
+                        let t = Instant::now();
+                        window.render_frame(cx);
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        (ms, probe::PROBE.get())
+                    })
+                    .unwrap();
+                // Work off the UI thread happens between frames and is not part of one.
+                cx.run_until_parked();
+                frame
             })
             .skip(1)
             .collect()
@@ -8212,77 +8294,74 @@ mod tests {
             ("strip_closed_still", PAGE_STROKES, false, 0.0),
             ("empty_strip_open_still", [0; 5], true, 0.0),
         ];
-        for (name, strokes, open, step) in cases {
-            let (window, view) = inked_notebook(cx, strokes);
-            cx.update_window(window.into(), |_, window, cx| {
-                view.update(cx, |v, cx| {
-                    v.strip_open = open;
-                    cx.notify();
-                });
-                probe::PROBE.set(probe::Probe {
-                    thumb_zoom: (THUMB_W / view.read(cx).state.pages[0].w as f32).to_bits(),
-                    ..Default::default()
-                });
-                view.update(cx, |v, cx| {
-                    v.thumb_cache.clear();
-                    cx.notify();
-                });
-                window.render_frame(cx);
-                let t = probe::PROBE.get().thumb;
-                let thumb_points = t.points as f64 / t.built.max(1) as f64;
+        for window_size in [(960.0, 640.0), (1600.0, 1000.0)] {
+            for (name, strokes, open, step) in cases {
+                let (window, view) = inked_notebook(cx, strokes, window_size);
+                cx.update_window(window.into(), |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.strip_open = open;
+                        cx.notify();
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                // Stand still long enough for every picture to be made.
+                for _ in 0..12 {
+                    cx.executor()
+                        .advance_clock(std::time::Duration::from_millis(450));
+                    cx.run_until_parked();
+                    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+                let held = cx.update(|cx| view.read(cx).ink_pictures.borrow().bytes());
+                println!(
+                    "HELD {name}@{} mb={:.1}",
+                    window_size.0,
+                    held as f64 / (1 << 20) as f64
+                );
                 // Frame times come from a run that reads no clock inside the frame.
-                let plain = timed_frames(window, cx, &view, step, false);
-                let split = timed_frames(window, cx, &view, step, true);
+                let plain = timed_frames(cx, window, &view, step, false);
+                let split = timed_frames(cx, window, &view, step, true);
                 let (ms, p95) = spread(plain.iter().map(|f| f.0).collect());
                 let per = |f: fn(&probe::Probe) -> u64| {
                     plain.iter().map(|x| f(&x.1)).sum::<u64>() as f64 / 30.0
                 };
-                let size = window.viewport_size();
-                let area = window.find("nb-page-scroll").bounds().size;
-                println!(
-                    "RESULT {name} ms={ms:.2} p95={p95:.2} main_painted={:.1} main_built={:.1} \
-                     thumb_painted={:.1} thumb_built={:.1} viewport={}x{} page_area={}x{} \
-                     scale={} zoom={:.3} main_points={:.1} thumb_points={:.1}",
-                    per(|p| p.main.painted),
-                    per(|p| p.main.built),
-                    per(|p| p.thumb.painted),
-                    per(|p| p.thumb.built),
-                    f32::from(size.width),
-                    f32::from(size.height),
-                    f32::from(area.width),
-                    f32::from(area.height),
-                    window.scale_factor(),
-                    view.read(cx).zoom,
-                    per(|p| p.main.points) / per(|p| p.main.built).max(1.0),
-                    thumb_points,
-                );
+                cx.update_window(window.into(), |_, window, cx| {
+                    let size = window.viewport_size();
+                    println!(
+                        "RESULT {name}@{} ms={ms:.2} p95={p95:.2} main_painted={:.1} \
+                         main_built={:.1} thumb_painted={:.1} thumb_built={:.1} scale={} \
+                         zoom={:.3}",
+                        f32::from(size.width),
+                        per(|p| p.main.painted),
+                        per(|p| p.main.built),
+                        per(|p| p.thumb.painted),
+                        per(|p| p.thumb.built),
+                        window.scale_factor(),
+                        view.read(cx).zoom,
+                    );
+                })
+                .unwrap();
                 let med = |f: &dyn Fn(f64, &probe::Probe) -> f64| {
                     spread(split.iter().map(|x| f(x.0, &x.1)).collect()).0
                 };
                 let ns = |f: fn(&probe::Probe) -> u64| med(&|_, p| f(p) as f64 / 1e6);
                 println!(
-                    "SPLIT {name} frame={:.2} main[build={:.2} copy={:.2} paint_path={:.2} \
-                     other_ink={:.2}] thumb[build={:.2} copy={:.2} paint_path={:.2} \
-                     other_ink={:.2}] rest={:.2}",
+                    "SPLIT {name}@{} frame={:.2} main_ink={:.2} thumb_ink={:.2} rest={:.2}",
+                    window_size.0,
                     med(&|ms, _| ms),
-                    ns(|p| p.main.build),
-                    ns(|p| p.main.copy),
-                    ns(|p| p.main.bin),
-                    ns(|p| p.main.ink - p.main.build - p.main.copy - p.main.bin),
-                    ns(|p| p.thumb.build),
-                    ns(|p| p.thumb.copy),
-                    ns(|p| p.thumb.bin),
-                    ns(|p| p.thumb.ink - p.thumb.build - p.thumb.copy - p.thumb.bin),
+                    ns(|p| p.main.ink),
+                    ns(|p| p.thumb.ink),
                     med(&|ms, p| ms - (p.main.ink + p.thumb.ink) as f64 / 1e6),
                 );
                 probe::PROBE.set(probe::Probe::default());
-            })
-            .unwrap();
+            }
         }
     }
 
     /// A stroke of 60 points along a gentle wave, as handwriting is: nowhere straight.
-    fn wave(n: usize) -> Vec<(f64, f64)> {
+    pub(in crate::notebooks_view) fn wave(n: usize) -> Vec<(f64, f64)> {
         (0..60)
             .map(|p| {
                 let p = f64::from(p);
