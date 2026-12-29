@@ -14,6 +14,8 @@ const MANY: usize = 200;
 /// A larger picture (a page zoomed far in) is not made: the layer stays paths.
 const MAX_PICTURE: usize = 32 << 20;
 const BUDGET: usize = 96 << 20;
+/// Device px. A longer picture may not fit in one GPU texture.
+const MAX_SIDE: f32 = 8192.0;
 
 /// Page id, and whether it is the thumbnail.
 type Slot = (String, bool);
@@ -72,6 +74,9 @@ pub(super) struct InkPictures {
     timer: Option<Instant>,
     #[cfg(test)]
     pub(super) panic_next: bool,
+    /// Every upload of a picture fails.
+    #[cfg(test)]
+    pub(super) fail_uploads: bool,
 }
 
 pub(super) type Pictures = Rc<RefCell<InkPictures>>;
@@ -238,7 +243,7 @@ pub(super) fn paint(
     let scale = window.scale_factor();
     let side = |v: f64| {
         let px = (v as f32 * zoom * scale).ceil();
-        (px >= 1.0 && px <= MAX_PICTURE as f32).then_some(px as u32)
+        (1.0..=MAX_SIDE).contains(&px).then_some(px as u32)
     };
     let (Some(w), Some(h)) = (side(page.0), side(page.1)) else {
         return paint_layer(bounds, window, layer, 0, zoom, eps);
@@ -370,10 +375,21 @@ pub(super) fn paint(
             point(snap(bounds.origin.x), snap(bounds.origin.y)),
             gpui_kit::size(px(w as f32 / scale), px(h as f32 / scale)),
         );
-        if window
-            .paint_image(place, place, Default::default(), image, 0, false)
-            .is_err()
+        #[cfg(test)]
+        let refused = pictures.borrow().fail_uploads;
+        #[cfg(not(test))]
+        let refused = false;
+        if refused
+            || window
+                .paint_image(place, place, Default::default(), image.clone(), 0, false)
+                .is_err()
         {
+            // Let go of it, and do not make it again for the same wish.
+            if let Some(e) = pictures.borrow_mut().slots.get_mut(&slot) {
+                e.picture = None;
+                e.failed = Some(wish);
+            }
+            cx.drop_image(image, Some(window));
             return paint_layer(bounds, window, layer, 0, zoom, eps);
         }
         #[cfg(test)]

@@ -380,3 +380,37 @@ fn the_paint_signature_follows_everything_a_stroke_paints(cx: &mut TestAppContex
         .collect();
     assert_eq!(same, Vec::<&str>::new());
 }
+
+#[gpui_kit::test]
+fn a_picture_longer_than_a_texture_is_not_made(cx: &mut TestAppContext) {
+    let page = Page1::new(cx, 3);
+    // 400 x 17000 device px: within the byte limit. The thumbnail would be within both.
+    page.change(cx, |v| {
+        v.strip_open = false;
+        let px = v.zoom * 2.0;
+        (v.state.pages[0].w, v.state.pages[0].h) = (f64::from(399.5 / px), f64::from(16999.5 / px));
+    });
+    page.frame(cx);
+    cx.executor().advance_clock(Duration::from_millis(450));
+    // A raster would start with this frame and not yet have run.
+    assert_eq!(page.frame(cx), paths(3));
+    assert!(!cx.update(|cx| page.view.read(cx).ink_pictures.borrow().running));
+}
+
+#[gpui_kit::test]
+fn a_failed_upload_leaves_paths_and_is_not_tried_again(cx: &mut TestAppContext) {
+    let page = Page1::new(cx, 3);
+    let fail = |cx: &mut TestAppContext, on| {
+        cx.update(|cx| page.view.read(cx).ink_pictures.borrow_mut().fail_uploads = on)
+    };
+    fail(cx, true);
+    assert_eq!(page.settle(cx), paths(3));
+    assert_eq!(page.bytes(cx), 0);
+    fail(cx, false);
+    cx.executor().advance_clock(Duration::from_millis(450));
+    assert_eq!(page.frame(cx), paths(3));
+    assert!(!cx.update(|cx| page.view.read(cx).ink_pictures.borrow().running));
+    assert_eq!(page.settle(cx), paths(3), "the same wish");
+    page.change(cx, |v| v.state.pages[0].strokes = strokes(4));
+    assert_eq!(page.settle(cx), all(4));
+}
