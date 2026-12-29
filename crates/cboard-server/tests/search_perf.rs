@@ -121,7 +121,7 @@ async fn search_timings() {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)",
             )?;
             for (i, (id, parent, kind, depth, title, text, meta)) in scene.iter().enumerate() {
-                insert.execute((&p, id, parent, kind, i, depth, title, text, meta))?;
+                insert.execute((&p, id, parent, kind, i as i64, *depth as i64, title, text, meta))?;
             }
             test_seed::seed_rows(c, &p, &user, &nodes)?;
             Ok::<_, cboard_storage::DbError>(())
