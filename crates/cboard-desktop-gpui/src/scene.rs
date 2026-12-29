@@ -153,6 +153,11 @@ pub struct SceneOpsReply {
     pub applied: usize,
     #[serde(default)]
     pub created: Vec<CreatedSceneNode>,
+    /// The scene's number after this write and right before it (#453); an older server sends none.
+    #[serde(default)]
+    pub revision: Option<u64>,
+    #[serde(default, rename = "previousRevision")]
+    pub previous_revision: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -165,6 +170,8 @@ pub struct SceneResponse {
     pub design_pages: Vec<DesignPage>,
     /// Named styles of the project by name.
     pub styles: Styles,
+    /// The number of stored writes this read has seen (#453); see [`SceneOpsReply::revision`].
+    pub revision: Option<u64>,
 }
 
 const NEW_PAGE_CLIENT_ID: &str = "new-page";
@@ -411,6 +418,14 @@ impl SceneClip {
     }
 }
 
+// How many scenes this thread has built.
+#[cfg(test)]
+thread_local! {
+    // Clippy misreads the const block on this toolchain.
+    #[allow(clippy::missing_const_for_thread_local)]
+    pub(crate) static BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 #[derive(Debug, Clone)]
 pub struct DesignScene {
     pub root: String,
@@ -553,6 +568,8 @@ impl DesignScene {
         source_nodes: &[SceneNode],
         styles: Styles,
     ) -> Self {
+        #[cfg(test)]
+        BUILDS.with(|n| n.set(n.get() + 1));
         // Before the copies are built, so the layers inside them follow the styles too.
         let source_nodes = &*styles::shown(source_nodes, &styles);
         let (expansion, on_page) = expand_copies(root, source_nodes);
@@ -1943,6 +1960,7 @@ mod tests {
                 title: "Page 1".into(),
             }],
             styles: Default::default(),
+            revision: None,
         };
 
         let scene = DesignScene::new(&resp, "root");
@@ -2011,6 +2029,7 @@ mod tests {
                 client_id: Some("new-page".into()),
                 node_id: "12@34".into(),
             }],
+            ..Default::default()
         };
         assert_eq!(created_page_id(&reply).as_deref(), Some("12@34"));
 
@@ -2058,6 +2077,7 @@ mod tests {
                 title: "Page 1".into(),
             }],
             styles: Default::default(),
+            revision: None,
         };
         let mut scene = DesignScene::new(&empty_resp, "page-1");
         assert!(scene.node("page-1").is_some());
@@ -2185,6 +2205,7 @@ mod tests {
             designs: vec!["root".into()],
             design_pages: vec![],
             styles: Default::default(),
+            revision: None,
         };
         let scene = DesignScene::new(&resp, "root");
         assert!(scene.has_children("f1"));
@@ -2307,6 +2328,7 @@ mod tests {
             designs: vec!["root".into()],
             design_pages: vec![],
             styles: Default::default(),
+            revision: None,
         };
         let scene = DesignScene::new(&resp, "root");
         let outer = scene.get("outer").unwrap();
@@ -2366,6 +2388,7 @@ mod tests {
             designs: vec!["root".into()],
             design_pages: vec![],
             styles: Default::default(),
+            revision: None,
         };
         let scene = DesignScene::new(&resp, "root");
         let untitled = scene.get("text-untitled").unwrap();

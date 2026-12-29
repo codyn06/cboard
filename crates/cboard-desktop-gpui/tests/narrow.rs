@@ -37,6 +37,7 @@ fn scene() -> SceneResponse {
             id: "page-1".into(),
             title: "One".into(),
         }],
+        revision: None,
     }
 }
 

@@ -125,6 +125,7 @@ fn seed_canvas(
             },
         ],
         styles: Default::default(),
+        revision: None,
     };
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {

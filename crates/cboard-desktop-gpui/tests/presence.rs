@@ -46,6 +46,7 @@ fn scene() -> SceneResponse {
         designs: vec!["page-1".into(), "page-2".into()],
         design_pages: vec![page("page-1", "One"), page("page-2", "Two")],
         styles: Default::default(),
+        revision: None,
     }
 }
 
