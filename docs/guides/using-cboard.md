@@ -224,6 +224,25 @@ component takes it off the page and its copies keep working; undo brings it back
 **Go to main** on one of its copies. A copy whose component is gone shows as **Missing component**.
 Older versions of cboard do not draw copies.
 
+**A picture for agents.** An agent that reads a frame with `inspect_ui_frame` can ask for a picture of
+it as well (`picture: true`). It shows what the app draws and exports: pictures, copies of components,
+shared styles, design tokens in the mode asked for, and no hidden layers. The longest side is at most
+1568 pixels. One thing differs: the canvas and its exports do not know design tokens yet, and draw a
+layer whose colour is a token in the default colour. When there is no picture, because the node is hidden, empty or too large, the reply says
+why.
+
+**Icons.** The **UI kit** list under **Components** also holds about 140 icons from
+[Lucide](https://lucide.dev) (ISC licence). Search by name or by what it shows, then click one to put
+it in view or drag it onto the canvas. With an icon selected, the inspector changes which icon it is,
+its colour and its line width (2 is Lucide's own, on a box of 24). An icon put on the page itself, not
+in a frame, has no colour of its own and follows the theme. An icon keeps its shape square in
+the middle of its box, and its lines grow with it. **Copy as CSS** gives the box, colour and line
+width, and names the icon; CSS itself cannot draw it. An older version of cboard shows a box in
+place of each icon and keeps the icon when it saves.
+
+Agents write an icon with `write_scene_ops` as a `VectorPath` whose meta has `shape: "icon"` and
+`icon: "<Lucide name>"`. A name cboard does not have is refused.
+
 ## Narrow windows
 
 The window can be made as small as 640 by 480. Below 960 wide, the side panels (layers and
@@ -294,6 +313,32 @@ its pages from the page list removes the whole PDF and what was written on it, a
 
 In a shared project the PDF file is sent to the other computers too. Until it arrives, they show a
 notice in place of its pages, with the ink and text on them.
+
+## Move or back up one project
+
+A project can be saved as one `.cboard` file and imported again, on this computer or another.
+
+- **Export:** in the project's settings, choose **Export…**. Only the owner can. Archived projects
+  can be exported too.
+- **Import:** on Home, choose **Import project…**. The imported project is private and yours. If the
+  project is already there, you get a second, separate one; nothing is overwritten.
+
+```sh
+cboard project export "My project" --out my-project.cboard   # never replaces a file
+cboard project import my-project.cboard
+```
+
+Both work while the app runs.
+
+**The file is not encrypted.** It holds the canvases, documents and notebooks, the knowledge graph
+with its history, older whiteboards and journals, and every stored file, including pictures and
+PDFs you no longer use. It does not hold access tokens, invite links, members, names or email
+addresses of users, or folder paths. Text and layers you deleted are removed from it; text you
+deleted can still be in the rows of older whiteboards and journals.
+
+The file is a normal zip with readable text inside. Its format is described in
+[the format document](../adr/0005-project-export-file.md), and later versions of cboard keep reading
+it.
 
 ## Share a project
 
@@ -383,9 +428,38 @@ Uninstalling the app leaves the command there. Delete it yourself if you do not 
 The app writes errors and crashes to `logs/cboard.log` in its data folder; the file stays on your
 computer. **Settings > General > Open log folder** opens the folder.
 
+### Database copies
+
 cboard copies the database into `backups` in the data folder, once a day while the app or `cboard serve`
-runs and before an update changes its layout, and keeps the last 7 daily and the last 2 update copies, at
-most 5 GB together. A copy on the same disk does not protect you against a failed disk.
+runs, before an update changes its layout and before a restore. It keeps the last 7 daily, 2 update and
+2 restore copies, at most 5 GB together. A copy on the same disk does not protect you against a failed
+disk.
+
+**Restoring a copy** replaces the whole database, so every project, with that copy. In the app, open
+**Settings > General**, press **Restore a copy…** beside **Database copies**, choose one and confirm.
+cboard closes (asking about unsaved changes, as always), starts again and restores it. From a terminal:
+
+```
+cboard db copies
+cboard db restore <NAME>
+```
+
+`cboard db restore` asks first; `--yes` skips the question. Both commands take `--data-dir PATH`. There is
+no HTTP or MCP way to restore, so agents cannot do it.
+
+- **Nothing else may have the database open.** Quit the app (for the command), stop `cboard serve` and
+  close agents that use `cboard mcp`. Otherwise the restore is refused.
+- **The database is copied first**, so restoring that copy undoes a restore. A restore also needs free
+  disk space for one more copy.
+- **A restore happens completely or not at all.** A damaged copy, a file that is not a cboard database,
+  a copy from a newer version of cboard, a full disk or a crash leaves your database as it was.
+- **When your database is damaged**, it cannot become a copy to go back to. cboard says so and asks again.
+  If you agree, it keeps the damaged files, as they are, in a `damaged-…` folder in `backups`, and restores
+  the copy. It never deletes that folder; delete it yourself when you no longer need it. If the app cannot
+  start because of the damage, it offers the newest copy.
+- **Shared projects** then catch up with what the relay has, so changes others received come back.
+  A project shared after the copy was made is no longer shared, and one you stopped sharing since then
+  is linked to its old room again.
 
 ## Moving from v0.3.0
 

@@ -161,7 +161,7 @@ impl PendingRestart {
 
 /// The arguments to open the app with again: a relative data folder is resolved from here, because
 /// the new process may start in another folder.
-fn restart_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
+pub(crate) fn restart_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
     let mut folder = false;
     args.map(|arg| {
         let resolved = folder.then(|| std::path::absolute(&arg).ok()).flatten();
@@ -1100,7 +1100,10 @@ mod tests {
             embedded_server: true,
             ..asking(&releases.url)
         };
-        cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(config, false, || true, cx);
+        });
         wait_until(cx, "the first request", |_| releases.hits() == 1);
         let window = |cx: &mut TestAppContext| cx.windows()[0];
         let first = window(cx);
@@ -1255,7 +1258,10 @@ mod tests {
                 embedded_server: true,
                 ..self.config()
             };
-            cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+            cx.update(|cx| {
+                lifecycle::listen(rx, cx);
+                lifecycle::start(config, false, || true, cx);
+            });
             std::mem::forget(requests);
             cx.run_until_parked();
             cx.windows()[0]

@@ -132,6 +132,8 @@ actions!(
     ]
 );
 
+mod archive;
+pub(crate) use archive::{export_row, import_button};
 mod canvas_features;
 mod components;
 mod css;
@@ -142,6 +144,7 @@ mod open;
 mod search;
 pub use open::Destination;
 mod present;
+mod restore;
 pub use present::Presented;
 mod styles;
 
@@ -339,6 +342,8 @@ pub struct LaunchConfig {
     pub cli_tool: Option<cli_tool::Places>,
     /// How the daily database copy of the embedded server is doing.
     pub copies: Option<CopyStatus>,
+    /// Said when the window opens after a copy of the database was restored.
+    pub restored: Option<String>,
 }
 
 impl Default for LaunchConfig {
@@ -359,6 +364,7 @@ impl Default for LaunchConfig {
             self_update: None,
             cli_tool: None,
             copies: None,
+            restored: None,
         }
     }
 }
@@ -523,6 +529,8 @@ pub struct CboardApp {
     projects_loading: bool,
     projects_spin_started: Option<Instant>,
     projects_spin_gen: u64,
+    /// A project file is being imported.
+    importing: bool,
     projects_spin_stop_task: Option<Task<()>>,
     projects_error: Option<String>,
     project_scope: ProjectScope,
@@ -600,6 +608,7 @@ pub struct CboardApp {
     saved_graph_state: Option<SavedGraphState>,
 
     modal: Option<AppModal>,
+    restore_dialog: Option<restore::RestoreDialog>,
     modal_input: Entity<InputState>,
     modal_busy: bool,
     modal_error: Option<String>,
@@ -971,6 +980,7 @@ impl CboardApp {
             projects_loading: false,
             projects_spin_started: None,
             projects_spin_gen: 0,
+            importing: false,
             projects_spin_stop_task: None,
             projects_error: None,
             project_scope: ProjectScope::All,
@@ -1038,6 +1048,7 @@ impl CboardApp {
             palette_search: Default::default(),
             saved_graph_state: None,
             modal: None,
+            restore_dialog: None,
             modal_input,
             modal_busy: false,
             modal_error: None,
@@ -1092,6 +1103,9 @@ impl CboardApp {
         // It may have finished while there was no window.
         app.remember_cli_tool(cx);
         app.watch_copies(cx);
+        if let Some(message) = config.restored {
+            app.toast(ToastKind::Success, message, cx);
+        }
 
         if connect_live {
             if app.api.is_none() {
@@ -5672,6 +5686,7 @@ impl Render for CboardApp {
                 &self.session_principal,
                 self.prefs.last_active_project.as_deref(),
                 &self.search_input,
+                self.importing,
                 cx,
             ),
             Surface::Canvas => render_canvas_surface(
@@ -5857,6 +5872,8 @@ impl Render for CboardApp {
                     this.close_share(cx);
                 } else if this.modal.is_some() {
                     this.close_modal(Some(window), cx);
+                } else if this.restore_dialog.is_some() {
+                    this.close_restore_dialog(window, cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
                 } else if this.viewport.read(cx).is_eyedropper_armed() {
@@ -6276,6 +6293,9 @@ impl Render for CboardApp {
                     cx,
                 ))
             })
+            .when_some(self.restore_dialog.as_ref(), |this, dialog| {
+                this.child(restore::render(p, dialog, cx))
+            })
             .when_some(self.modal.as_ref(), |this, modal| {
                 this.child(render_modal(
                     p,
@@ -6326,6 +6346,7 @@ impl CboardApp {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(12.5))
                             .text_color(fg)
                             .child(t.message.clone()),
@@ -7010,7 +7031,10 @@ mod tests {
             server_url: "http://127.0.0.1:1".into(),
             ..LaunchConfig::default()
         };
-        cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(config, false, || true, cx);
+        });
         cx.run_until_parked();
         let window = cx.windows()[0].downcast::<Root>().unwrap();
         let app = window
@@ -7687,7 +7711,10 @@ mod tests {
         let (window, app) = test_app(cx);
         let (_tx, rx) = mpsc::unbounded_channel();
         // Only for its tray: this test's own window is `window`.
-        cx.update(|cx| lifecycle::start(LaunchConfig::default(), false, || true, rx, cx));
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(LaunchConfig::default(), false, || true, cx);
+        });
         app.update(cx, |a, cx| {
             a.embedded_server = true;
             a.switch_surface(Surface::Settings, None, cx);

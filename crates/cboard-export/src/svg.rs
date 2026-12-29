@@ -2,7 +2,8 @@
 //! not real are left out, and text is escaped.
 
 use crate::{
-    fonts, wrap, Color, Item, Options, Rect, Sheet, Text, MAX_COORD, MAX_ITEMS, MAX_TEXT_BYTES,
+    fonts, icons, wrap, Color, Item, Options, Rect, Sheet, Text, MAX_COORD, MAX_ITEMS,
+    MAX_TEXT_BYTES,
 };
 use base64::Engine as _;
 use std::{collections::HashMap, fmt::Write as _, sync::Arc};
@@ -45,6 +46,7 @@ pub fn drawable(item: &Item) -> bool {
             !points.is_empty() && real(*width) && points.iter().all(|p| real(p.0) && real(p.1))
         }
         Item::Image { rect, radius, .. } => real_rect(rect) && real(*radius),
+        Item::Icon { rect, width, .. } => real_rect(rect) && real(*width),
     }
 }
 
@@ -276,6 +278,11 @@ pub fn parser() -> impl Fn(&str) -> Result<usvg::Tree, String> {
     let options = usvg::Options {
         fontdb: fonts::database(),
         font_resolver: fonts::resolver(),
+        // Only the data written here is a picture: nothing is read from a path.
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..usvg::ImageHrefResolver::default()
+        },
         ..usvg::Options::default()
     };
     move |svg| {
@@ -412,6 +419,29 @@ pub fn write(
                 if t.clip.is_some() {
                     out.push_str("</g>");
                 }
+            }
+            Item::Icon {
+                rect,
+                name,
+                width,
+                color,
+            } => {
+                let side = rect.w.min(rect.h);
+                if side <= 0.0 || *width <= 0.0 {
+                    continue;
+                }
+                let at = (
+                    rect.x + (rect.w - side) / 2.0,
+                    rect.y + (rect.h - side) / 2.0,
+                    side,
+                );
+                // The group's opacity, so that lines crossing each other do not darken.
+                let [r, g, b, a] = color.0;
+                let mut ink = format!(r##" stroke="#{r:02x}{g:02x}{b:02x}""##);
+                if a < 255 {
+                    let _ = write!(ink, r#" opacity="{}""#, f64::from(a) / 255.0);
+                }
+                icons::group(&mut out, name, at, *width, &ink);
             }
             Item::Image {
                 rect,

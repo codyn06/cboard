@@ -18,6 +18,11 @@ pub fn show(error: &str, data_dir: &Path) {
     dialog(&text);
 }
 
+/// The same dialog for something else the user has to know.
+pub(crate) fn notify(text: &str) {
+    dialog(text);
+}
+
 #[cfg(windows)]
 fn dialog(text: &str) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{

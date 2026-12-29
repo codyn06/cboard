@@ -1,12 +1,14 @@
 //! Connection policy (spec section 3): one writer connection behind a mutex, WAL, foreign keys
 //! on, `busy_timeout=5000`; readers are separate `query_only` connections.
 
+use crate::in_use;
 use cboard_core::{
     error::DbCode,
     text::{norm_title, similarity},
 };
 use rusqlite::{functions::FunctionFlags, Connection, OpenFlags};
 use std::{
+    fs::File,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -27,6 +29,9 @@ pub enum DbError {
     Sqlite(rusqlite::Error),
     #[error("{0}")]
     Setup(String),
+    /// The database file itself is broken.
+    #[error("the database is damaged: {0}")]
+    Damaged(String),
 }
 
 impl DbError {
@@ -58,6 +63,8 @@ pub struct Db {
     // Declared before `writer` so idle readers close before the writer closes.
     readers: Mutex<Vec<Connection>>,
     writer: Mutex<Connection>,
+    /// Keeps a restore out. Last, so it is let go after the connections close.
+    _in_use: Option<File>,
 }
 
 impl Drop for Db {
@@ -119,12 +126,16 @@ impl Db {
     /// Opens (creating if absent) the database file. The caller makes sure the directory exists.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, DbError> {
         let path = path.into();
+        let in_use = in_use::shared(&path)?;
+        crate::restore::settle_log(&path)
+            .map_err(|e| DbError::Setup(format!("cannot put a WAL file back: {e}")))?;
         let conn = Connection::open(&path)?;
         Self::setup(&conn, true)?;
         Ok(Self {
             path: Some(path),
             readers: Mutex::new(Vec::new()),
             writer: Mutex::new(conn),
+            _in_use: in_use,
         })
     }
 
@@ -135,6 +146,7 @@ impl Db {
             path: None,
             readers: Mutex::new(Vec::new()),
             writer: Mutex::new(conn),
+            _in_use: None,
         })
     }
 
@@ -199,6 +211,20 @@ impl Db {
         Self::register_functions(conn)?;
         conn.pragma_update(None, "query_only", "ON")?;
         Ok(())
+    }
+
+    /// A second connection for rows whose references are checked later (see `staged`). The caller
+    /// also holds `writer` while it writes, and checkpoints itself.
+    pub(crate) fn staging_connection(&self) -> Result<Connection, DbError> {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| DbError::Setup("a project cannot be staged in memory".into()))?;
+        let conn = Connection::open(path)?;
+        Self::setup(&conn, true)?;
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        Ok(conn)
     }
 
     /// The database file; None in memory.

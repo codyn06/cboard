@@ -73,8 +73,16 @@ fn stroke(stroke: Option<&usvg::Stroke>) -> Option<Stroke> {
         paint: color(stroke.paint())?,
         width: stroke.width().get(),
         miter_limit: stroke.miterlimit().get(),
-        line_cap: LineCap::Butt,
-        line_join: LineJoin::Miter,
+        line_cap: match stroke.linecap() {
+            usvg::LineCap::Butt => LineCap::Butt,
+            usvg::LineCap::Round => LineCap::Round,
+            usvg::LineCap::Square => LineCap::Square,
+        },
+        line_join: match stroke.linejoin() {
+            usvg::LineJoin::Miter | usvg::LineJoin::MiterClip => LineJoin::Miter,
+            usvg::LineJoin::Round => LineJoin::Round,
+            usvg::LineJoin::Bevel => LineJoin::Bevel,
+        },
         opacity: opacity(stroke.opacity()),
         dash: None,
     })

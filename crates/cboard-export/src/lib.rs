@@ -1,7 +1,9 @@
 //! A page of shapes, text and ink, written as SVG, PNG or PDF. The caller decides what is on the
 //! page and how it looks; PNG and PDF are both made from the SVG, so the three agree.
 
+pub mod canvas;
 mod fonts;
+pub mod icons;
 mod pdf;
 mod svg;
 #[cfg(test)]
@@ -86,6 +88,14 @@ pub enum Item {
         opacity: f32,
         asset: String,
     },
+    /// The icon `name` of [`icons`], square in the middle of `rect`. `width` is the line width
+    /// in the icon's 24 x 24 box.
+    Icon {
+        rect: Rect,
+        name: String,
+        width: f64,
+        color: Color,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -163,7 +173,7 @@ fn bounds_of(item: &Item) -> Option<Rect> {
     }
     let grown = |r: Rect, by: f64| Rect::new(r.x - by, r.y - by, r.w + 2.0 * by, r.h + 2.0 * by);
     Some(match item {
-        Item::Rect { rect, .. } | Item::Image { rect, .. } => *rect,
+        Item::Rect { rect, .. } | Item::Image { rect, .. } | Item::Icon { rect, .. } => *rect,
         Item::Ellipse { rect, stroke, .. } => grown(*rect, stroke.map_or(0.0, |s| s.0 / 2.0)),
         // Unclipped text has no measured width: count its first character cell per line.
         Item::Text(t) => t.clip.unwrap_or_else(|| {
@@ -236,6 +246,53 @@ pub fn to_png(sheet: &Sheet, options: &Options) -> Result<Output, String> {
         bytes: pixmap.encode_png().map_err(|e| e.to_string())?,
         missing: missing(&tree),
     })
+}
+
+/// Writes straight RGBA pixels of the given width and height as a PNG.
+pub type EncodePng<'a> = &'a dyn Fn(&[u8], u32, u32) -> Result<Vec<u8>, String>;
+
+/// The sheet as a PNG at `scale` pixels per page px, scaled down further until `encode` makes at
+/// most `max_bytes` of it. Returns the file and its size in pixels.
+pub fn to_png_within(
+    sheet: &Sheet,
+    options: &Options,
+    mut scale: f64,
+    max_bytes: usize,
+    encode: EncodePng,
+) -> Result<(Vec<u8>, u32, u32), String> {
+    let parse = svg::parser();
+    let tree = parse(&svg::write(sheet, options, &parse)?)?;
+    let (w, h) = (sheet.view.w, sheet.view.h);
+    for _ in 0..8 {
+        // Rounding up must not add a pixel to a side that fits exactly.
+        let side = |v: f64| ((v * scale - 1e-6).ceil() as u32).max(1);
+        let (pw, ph) = (side(w), side(h));
+        if f64::from(pw) * f64::from(ph) > MAX_PNG_PIXELS {
+            break;
+        }
+        let mut pixmap =
+            resvg::tiny_skia::Pixmap::new(pw, ph).ok_or("not enough memory for the PNG")?;
+        let by = scale as f32;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_scale(by, by),
+            &mut pixmap.as_mut(),
+        );
+        let straight: Vec<u8> = pixmap
+            .pixels()
+            .iter()
+            .flat_map(|p| {
+                let c = p.demultiply();
+                [c.red(), c.green(), c.blue(), c.alpha()]
+            })
+            .collect();
+        let bytes = encode(&straight, pw, ph)?;
+        if bytes.len() <= max_bytes {
+            return Ok((bytes, pw, ph));
+        }
+        scale *= (max_bytes as f64 / bytes.len() as f64).sqrt() * 0.9;
+    }
+    Err("the page is too detailed for a picture".to_owned())
 }
 
 /// A PDF with one page per sheet, in order.

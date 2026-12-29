@@ -6,6 +6,7 @@ use crate::narrow::MIN_WINDOW;
 use crate::{
     model::Surface,
     prefs::AppPrefs,
+    restore,
     shell_view::{CboardApp, LaunchConfig},
     startup_error,
     tray::TrayAction,
@@ -63,12 +64,21 @@ struct Lifecycle {
 
 impl Global for Lifecycle {}
 
-/// Opens the window and handles `requests` from then on. `connect_live` is false in tests.
+/// Handles `requests` from now on, also while a copy is being restored before [`start`].
+pub fn listen(mut requests: mpsc::UnboundedReceiver<Request>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(request) = requests.recv().await {
+            cx.update(|cx| handle(request, cx));
+        }
+    })
+    .detach();
+}
+
+/// Opens the window. `connect_live` is false in tests.
 pub fn start(
     config: LaunchConfig,
     connect_live: bool,
     tray_shown: impl Fn() -> bool + 'static,
-    mut requests: mpsc::UnboundedReceiver<Request>,
     cx: &mut App,
 ) {
     cx.set_global(Lifecycle {
@@ -82,12 +92,6 @@ pub fn start(
         ended: false,
     });
     cx.on_window_closed(|cx, _| window_closed(cx)).detach();
-    cx.spawn(async move |cx| {
-        while let Some(request) = requests.recv().await {
-            cx.update(|cx| handle(request, cx));
-        }
-    })
-    .detach();
     show(cx);
 }
 
@@ -128,6 +132,9 @@ pub fn show_for_launch(requests: &mpsc::UnboundedSender<Request>, wait: Duration
 /// Brings the window to the front, or opens it where the user left it. False when the app or its
 /// window is going away, so the window will not stay.
 pub fn show(cx: &mut App) -> bool {
+    if !cx.has_global::<Lifecycle>() {
+        return restore::show(cx);
+    }
     let life = cx.global_mut::<Lifecycle>();
     let quitting = life.quitting;
     if let Some((window, app)) = life.window.clone() {
@@ -181,6 +188,8 @@ fn open_failed(error: &str, cx: &mut App) {
 /// The launch config that brings a window back to `place`.
 fn reopen_config(first: &LaunchConfig, place: Place) -> LaunchConfig {
     let mut config = first.clone();
+    // Said once, in the first window.
+    config.restored = None;
     config.initial_prefs = place.prefs;
     config.initial_project = None;
     if place.project.is_some() {
@@ -266,12 +275,14 @@ pub fn quit_cancelled(cx: &mut App) {
         cx.global_mut::<Lifecycle>().quitting = false;
     }
     update::restart_cancelled(cx);
+    restore::cancelled(cx);
 }
 
 fn end(cx: &mut App) {
     cx.global_mut::<Lifecycle>().ended = true;
     // Only here: the system ending the app is not the user asking to restart.
     update::restart_confirmed(cx);
+    restore::confirmed(cx);
     cx.quit();
 }
 
@@ -319,7 +330,8 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_keybindings(cx);
-            start(config, false, move || shown.get(), rx, cx);
+            listen(rx, cx);
+            start(config, false, move || shown.get(), cx);
         });
         cx.run_until_parked();
         Running { requests, tray }
@@ -447,6 +459,29 @@ mod tests {
         cx.dispatch_action(window, Quit);
         cx.run_until_parked();
         assert!(ended(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_restore_restarts_only_when_the_app_really_ends(cx: &mut TestAppContext) {
+        let _running = run(cx, embedded());
+        let dir = std::path::PathBuf::from("data");
+        cx.update(|cx| restore::ask(dir.clone(), "a copy".into(), cx));
+        cx.run_until_parked();
+        assert!(ended(cx) && cx.windows().is_empty(), "the app quits");
+        let asked = cx.update(restore::take_confirmed);
+        assert_eq!(asked, Some((dir, "a copy".to_owned())));
+        assert_eq!(cx.update(restore::take_confirmed), None);
+    }
+
+    #[gpui_kit::test]
+    fn a_restore_is_dropped_when_the_user_keeps_the_app_open(cx: &mut TestAppContext) {
+        let _running = run(cx, embedded());
+        cx.update(|cx| {
+            restore::ask("data".into(), "a copy".into(), cx);
+            quit_cancelled(cx);
+            assert_eq!(restore::pending(cx), None);
+            assert_eq!(restore::take_confirmed(cx), None);
+        });
     }
 
     #[gpui_kit::test]

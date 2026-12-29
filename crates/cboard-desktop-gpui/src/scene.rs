@@ -1,3 +1,4 @@
+use crate::color_picker::rgba_of;
 pub use crate::color_picker::{parse_css_color, parse_css_color_or_none, ParsedCssColor};
 use cboard_canvas::design::{world_boxes, LocalNode};
 use cboard_canvas::flags::{hidden_ids, locked_ids, HIDDEN, LOCKED};
@@ -8,6 +9,7 @@ use cboard_core::{
     style::Styles,
     undo::{CreatedNode, MarkRun, NodeState, SceneSnapshot},
 };
+use cboard_export::canvas::{self, shape_of};
 #[cfg(test)]
 use gpui_kit::rgba;
 use gpui_kit::Rgba;
@@ -16,7 +18,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 mod flags;
-pub use components::{Component, ComponentRefusal};
+pub use components::{Component, ComponentRefusal, ICON_PREFIX};
 pub use flags::Flag;
 mod columns;
 mod components;
@@ -46,7 +48,7 @@ pub const ZOOM_TO_FRAME_PAD: f64 = 72.0;
 pub const MIN_SIZE: f64 = 4.0;
 pub const DEFAULT_SIZE: (f64, f64) = (160.0, 100.0);
 pub const DEFAULT_TEXT_SIZE: (f64, f64) = (180.0, 36.0);
-pub const MAX_RADIUS: f64 = 4096.0;
+pub use cboard_export::canvas::MAX_RADIUS;
 const GRID_CELL: f64 = 256.0;
 
 fn round_clean(v: f64) -> f64 {
@@ -243,14 +245,7 @@ pub fn next_page_after_delete(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Shape {
-    Frame,
-    Rect,
-    Ellipse,
-    Text,
-    Other,
-}
+pub use cboard_export::canvas::Shape;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PaintColor {
@@ -299,6 +294,7 @@ impl Layer {
             Shape::Rect => "Rectangle",
             Shape::Ellipse => "Ellipse",
             Shape::Text => "Text",
+            Shape::Icon => "Icon",
             Shape::Other => self.node.kind.as_str(),
         }
     }
@@ -324,6 +320,10 @@ impl Layer {
                 }
             } else if self.shape == Shape::Text {
                 self.node.text.chars().take(24).collect()
+            } else if self.shape == Shape::Icon {
+                canvas::icon_of(&self.node.meta)
+                    .unwrap_or_default()
+                    .to_owned()
             } else {
                 String::new()
             }
@@ -346,76 +346,27 @@ impl Layer {
 }
 
 pub fn parse_paint_str(raw: &str) -> PaintColor {
-    match parse_css_color_or_none(raw) {
-        Some(ParsedCssColor::None) => PaintColor::None,
-        Some(ParsedCssColor::Rgba(c)) => PaintColor::Fixed(c),
-        None => PaintColor::Default,
-    }
+    paint_color(canvas::parse_paint(raw))
 }
 
-fn parse_paint_color(meta: &Value, key: &str) -> PaintColor {
-    meta.get(key)
-        .and_then(Value::as_str)
-        .map_or(PaintColor::Default, parse_paint_str)
+fn paint_color(paint: canvas::Paint) -> PaintColor {
+    match paint {
+        canvas::Paint::Default => PaintColor::Default,
+        canvas::Paint::None => PaintColor::None,
+        canvas::Paint::Fixed(c) => PaintColor::Fixed(rgba_of(c)),
+    }
 }
 
 fn build_layer_style(n: &SceneNode, meta: &Value, shape: Shape) -> LayerStyle {
-    let opacity = meta
-        .get("opacity")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-        .unwrap_or(1.0)
-        .clamp(0.0, 1.0) as f32;
-    let radius = meta
-        .get("radius")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-        .unwrap_or(0.0)
-        .clamp(0.0, MAX_RADIUS) as f32;
-    let fill = parse_paint_color(meta, "fill");
-    let stroke = parse_paint_color(meta, "stroke");
-    let stroke_width = meta
-        .get("stroke_width")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-        .unwrap_or(1.0)
-        .clamp(0.0, 64.0) as f32;
-    let font_size = meta
-        .get("font_size")
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite())
-        .unwrap_or(16.0)
-        .clamp(6.0, 256.0) as f32;
-    let frame_title = if shape == Shape::Frame {
-        n.meta
-            .get("title")
-            .and_then(Value::as_str)
-            .filter(|t| !t.is_empty())
-            .unwrap_or(n.title.as_str())
-            .replace(['\r', '\n'], " ")
-    } else {
-        String::new()
-    };
+    let style = canvas::style_of(meta, &n.meta, &n.title, shape);
     LayerStyle {
-        opacity,
-        radius,
-        fill,
-        stroke,
-        stroke_width,
-        font_size,
-        frame_title,
-    }
-}
-
-fn shape_of(kind: Option<SceneNodeKind>, meta: &Value) -> Shape {
-    match kind {
-        Some(SceneNodeKind::Frame) => Shape::Frame,
-        Some(SceneNodeKind::TextNode) => Shape::Text,
-        Some(SceneNodeKind::VectorPath) => match meta.get("shape").and_then(Value::as_str) {
-            Some("ellipse") => Shape::Ellipse,
-            _ => Shape::Rect,
-        },
-        _ => Shape::Other,
+        opacity: style.opacity,
+        radius: style.radius,
+        fill: paint_color(style.fill),
+        stroke: paint_color(style.stroke),
+        stroke_width: style.stroke_width,
+        font_size: style.font_size,
+        frame_title: style.frame_title,
     }
 }
 
@@ -1650,7 +1601,11 @@ pub fn field_value(layer: &Layer, key: &str) -> String {
             .meta
             .get("stroke")
             .and_then(Value::as_str)
-            .unwrap_or("none")
+            .unwrap_or(if layer.shape == Shape::Icon {
+                "default"
+            } else {
+                "none"
+            })
             .to_owned(),
         "radius" => fmt_num(Some(f64::from(layer.style.radius))),
         "opacity" => {

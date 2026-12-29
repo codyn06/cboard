@@ -31,6 +31,7 @@ pub mod prefs;
 pub mod presence;
 pub mod presence_view;
 pub mod repo_md;
+pub mod restore;
 pub mod runtime;
 pub mod scene;
 pub mod settings_view;

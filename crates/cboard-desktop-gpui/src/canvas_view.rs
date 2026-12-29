@@ -3,6 +3,7 @@ mod components;
 pub use components::{ComponentAction, ComponentDrag};
 pub(crate) mod export;
 mod grid;
+pub(crate) mod icons;
 mod layer_flags;
 mod links;
 mod measure;
@@ -34,6 +35,10 @@ use cboard_canvas::snap::{
 };
 use cboard_canvas::{Aabb, Camera, Point};
 use cboard_core::scene::SceneOp;
+pub(crate) use cboard_export::canvas::{
+    quantize_font_px, should_cull_tiny_shape, should_use_ellipse_path, FRAME_TITLE_MIN_WIDTH_PX,
+    TEXT_LOD_MIN_PX,
+};
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
     anchored,
@@ -62,10 +67,7 @@ use std::{
     sync::Arc,
 };
 
-const TEXT_LOD_MIN_PX: f32 = 5.5;
 const TEXT_BAR_MIN_DIM_PX: f32 = 2.0;
-const FRAME_TITLE_MIN_WIDTH_PX: f32 = 28.0;
-const ELLIPSE_PATH_MIN_PX: f32 = 24.0;
 const TEXT_CACHE_MAX_ENTRIES: usize = 4096;
 const MAX_DOT_GRID_COUNT: i64 = 1_200;
 const EYEDROPPER_CHIP_W: f32 = 96.0;
@@ -96,15 +98,6 @@ pub fn pinch_zoom_factor(delta: f32) -> Option<f64> {
     Some((1.0 + d).clamp(0.5, 2.0))
 }
 
-pub(crate) fn quantize_font_px(raw_px: f32) -> f32 {
-    let clamped = raw_px.clamp(TEXT_LOD_MIN_PX, 96.0);
-    if clamped < 16.0 {
-        (clamped * 2.0).round() * 0.5
-    } else {
-        clamped.round()
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TextLod {
     Skip,
@@ -125,14 +118,6 @@ pub(crate) fn classify_text_lod(raw_font_px: f32, box_w: f32, box_h: f32) -> Tex
             quantized_half_px: (q * 2.0).round() as u16,
         }
     }
-}
-
-pub(crate) fn should_cull_tiny_shape(raw_w: f32, raw_h: f32) -> bool {
-    raw_w < 1.0 && raw_h < 1.0
-}
-
-pub(crate) fn should_use_ellipse_path(sw: f32, sh: f32) -> bool {
-    sw >= ELLIPSE_PATH_MIN_PX && sh >= ELLIPSE_PATH_MIN_PX
 }
 
 pub(crate) fn dot_grid_world_step(zoom: f64) -> Option<f64> {
@@ -260,6 +245,7 @@ pub struct LeftRailView {
     editable: bool,
     renders: Rc<Cell<usize>>,
     components_open: bool,
+    licence_open: bool,
     component_search: Option<Entity<InputState>>,
 }
 
@@ -282,6 +268,7 @@ impl LeftRailView {
             editable: true,
             renders,
             components_open: false,
+            licence_open: false,
             component_search: None,
         }
     }
@@ -3441,6 +3428,7 @@ pub(crate) fn shape_icon(shape: Shape, color: Hsla) -> AnyElement {
         Shape::Rect => IconName::Square.path(),
         Shape::Ellipse => gpui_kit::assets::IconName::Circle.path(),
         Shape::Text => gpui_kit::assets::IconName::Type.path(),
+        Shape::Icon => gpui_kit::assets::IconName::Shapes.path(),
         Shape::Other => gpui_kit::assets::IconName::Layers.path(),
     };
     svg()
@@ -3632,7 +3620,25 @@ fn default_shape_paint(shape: Shape, is_dark: bool) -> (Hsla, Option<Hsla>) {
         ),
         Shape::Rect => (rgba(0xbfdb_feff).into(), None),
         Shape::Ellipse => (rgba(0xbbf7_d0ff).into(), None),
-        Shape::Text | Shape::Other => (rgba(0x0000_0000).into(), None),
+        Shape::Icon | Shape::Text | Shape::Other => (rgba(0x0000_0000).into(), None),
+    }
+}
+
+/// The colour of an icon's lines; `None` when it draws none.
+fn icon_ink(
+    layer: &Layer,
+    stroke: PaintColor,
+    in_frame: bool,
+    is_dark: bool,
+    palette: Palette,
+) -> Option<Rgba> {
+    if layer.style.stroke_width <= 0.0 {
+        return None;
+    }
+    match stroke {
+        PaintColor::None => None,
+        PaintColor::Fixed(c) => Some(c),
+        PaintColor::Default => Some(default_text_ink(is_dark, in_frame, palette).into()),
     }
 }
 
@@ -3690,6 +3696,10 @@ fn layer_color_at(
         c.a *= opacity;
         c
     };
+    // Like text, an icon gives its ink anywhere in its box.
+    if layer.shape == Shape::Icon {
+        return icon_ink(layer, layer.style.stroke, in_frame, is_dark, palette).map(with_opacity);
+    }
     let (default_fill, default_stroke) = default_shape_paint(layer.shape, is_dark);
     // Strokes paint at least 1 screen px wide.
     let stroke_width = if layer.style.stroke_width > 0.0 {
@@ -3907,6 +3917,14 @@ fn paint_layer(
     };
 
     match layer.shape {
+        Shape::Icon => {
+            let ink = icon_ink(layer, effective_stroke, in_frame, is_dark, palette);
+            if let (Some(name), Some(c)) = (cboard_export::canvas::icon_of(&layer.node.meta), ink) {
+                let mut c = Hsla::from(c);
+                c.a *= opacity;
+                icons::paint(name, node_bounds, c, layer.style.stroke_width, window, cx);
+            }
+        }
         Shape::Ellipse => {
             if should_use_ellipse_path(sw, sh) {
                 paint_ellipse(node_bounds, fill_color, stroke_color, stroke_px, window);

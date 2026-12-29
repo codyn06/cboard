@@ -12,6 +12,12 @@ pub const USAGE: &str = "usage:
   cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--project ID_OR_NAME] [--workspace PATH]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
+  cboard db copies [--data-dir PATH]
+  cboard db restore <NAME> [--yes] [--data-dir PATH]
+                        replace the whole database with one of its copies; asks first
+  cboard project export <ID_OR_NAME> [--out FILE] [--data-dir PATH]
+  cboard project import <FILE> [--data-dir PATH]
+                        one project as a .cboard file; an existing file is never replaced
   cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
                         sync this repository's code layer to the cboard graph
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
@@ -56,6 +62,9 @@ pub enum Command {
     Serve(ServeConfig),
     DbMigrate(MigrateConfig),
     DbImport(ImportConfig),
+    DbCopies(MigrateConfig),
+    DbRestore(RestoreConfig),
+    Project(crate::project::ProjectConfig),
     SyncShare(SyncShareConfig),
     SyncJoin(SyncJoinConfig),
     SyncStatus(SyncStatusConfig),
@@ -127,6 +136,14 @@ pub struct MigrateConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreConfig {
+    /// The copy's file name, as `db copies` lists it.
+    pub name: String,
+    pub yes: bool,
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportConfig {
     pub input_path: PathBuf,
     pub data_dir: PathBuf,
@@ -186,6 +203,7 @@ pub fn parse_args_with_env(
         "init" => parse_init(&args[1..], &env),
         "setup" => Ok(Command::Context(ContextCommand::Setup, args[1..].to_vec())),
         "db" => parse_db(&args[1..], &env),
+        "project" => crate::project::parse(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
         "connect" => Ok(Command::Context(
             ContextCommand::Connect,
@@ -312,7 +330,7 @@ pub fn normalize_loopback_host(host: &str) -> Result<String, String> {
 }
 
 /// `cboard mcp` takes only `--data-dir`. Returns `(resolved_dir, explicit_flag)`.
-fn parse_data_dir_only(
+pub(crate) fn parse_data_dir_only(
     args: &[String],
     env: &impl Fn(&str) -> Option<String>,
 ) -> Result<(PathBuf, bool), String> {
@@ -381,7 +399,9 @@ fn parse_init(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<
 
 fn parse_db(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
     let Some(sub) = args.first().map(String::as_str) else {
-        return Err("missing db subcommand (expected `migrate` or `import`)".into());
+        return Err(
+            "missing db subcommand (expected `migrate`, `import`, `copies` or `restore`)".into(),
+        );
     };
     if sub == "-h" || sub == "--help" {
         return Ok(Command::Help);
@@ -389,6 +409,9 @@ fn parse_db(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Co
     match sub {
         "migrate" => parse_db_migrate(&args[1..], env),
         "import" => parse_db_import(&args[1..], env),
+        "copies" => parse_data_dir_only(&args[1..], env)
+            .map(|(data_dir, _)| Command::DbCopies(MigrateConfig { data_dir })),
+        "restore" => parse_db_restore(&args[1..], env),
         _ => Err(format!("unknown db subcommand {sub}")),
     }
 }
@@ -426,6 +449,34 @@ fn parse_db_migrate(
     }
 
     Ok(Command::DbMigrate(MigrateConfig {
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_db_restore(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let (mut name, mut yes, mut data_dir_flag) = (None, false, None);
+    let mut i = 0;
+    while i < args.len() {
+        let (flag, inline_val) = split_flag(&args[i]);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--yes" if inline_val.is_none() => yes = true,
+            "--data-dir" => {
+                data_dir_flag = Some(PathBuf::from(flag_value(args, &mut i, flag, inline_val)?));
+            }
+            other if other.starts_with('-') => return Err(format!("unknown option {other}")),
+            _ if name.is_none() => name = Some(args[i].clone()),
+            _ => return Err(format!("unexpected argument {}", args[i])),
+        }
+        i += 1;
+    }
+    let name = name.ok_or("db restore requires the name of a copy (see `cboard db copies`)")?;
+    Ok(Command::DbRestore(RestoreConfig {
+        name,
+        yes,
         data_dir: resolve_data_dir(data_dir_flag, env),
     }))
 }

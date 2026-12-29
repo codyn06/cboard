@@ -32,12 +32,15 @@ pub enum Kind {
     Daily,
     /// Made before a migration; holds the highest version applied then.
     Migration(i64),
+    /// Made before a restore, so that it can be undone.
+    Restore,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub daily: usize,
     pub migration: usize,
+    pub restore: usize,
     pub total_bytes: u64,
     /// Free space needed on top of the size of the database.
     pub spare_bytes: u64,
@@ -48,6 +51,7 @@ impl Default for Limits {
         Self {
             daily: 7,
             migration: 2,
+            restore: 2,
             total_bytes: 5 << 30,
             spare_bytes: 1 << 30,
         }
@@ -109,6 +113,7 @@ pub(crate) fn lock(db_path: &Path) -> Result<File, DbError> {
             file.lock()?;
             Ok(file)
         })
+        .inspect(|_| _ = crate::restore::clear_up(db_path))
         .map_err(|e| failed(format!("cannot use the folder {}: {e}", dir.display())))
 }
 
@@ -116,30 +121,9 @@ pub(crate) fn lock(db_path: &Path) -> Result<File, DbError> {
 pub(crate) fn copy_locked(db_path: &Path, kind: Kind, env: &Env<'_>) -> Result<PathBuf, DbError> {
     let dir = dir_for(db_path);
     remove_partials(&dir);
-
-    let wal = db_path.with_file_name(format!(
-        "{}-wal",
-        db_path.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let size =
-        fs::metadata(db_path).map_or(0, |m| m.len()) + fs::metadata(wal).map_or(0, |m| m.len());
-    let need = size.saturating_add(env.limits.spare_bytes);
-    let free =
-        (env.free_space)(&dir).map_err(|e| failed(format!("cannot read the free space: {e}")))?;
-    if free < need {
-        return Err(failed(format!(
-            "not enough free space: {} MB needed, {} MB free",
-            need.div_ceil(1 << 20),
-            free >> 20
-        )));
-    }
-
-    let mut at = env.now;
-    while dir.join(file_name(at, kind)).exists() {
-        at = Timestamp::from_unix_ms(at.unix_ms() + 1);
-    }
-    let name = file_name(at, kind);
-    let made = dir.join(&name);
+    need_space(&dir, size_of(db_path), env)?;
+    let made = free_name(&dir, env.now, kind);
+    let name = made.file_name().unwrap_or_default().to_string_lossy();
     let partial = dir.join(format!(
         "{}.{}.partial",
         name.trim_end_matches(".db"),
@@ -152,8 +136,40 @@ pub(crate) fn copy_locked(db_path: &Path, kind: Kind, env: &Env<'_>) -> Result<P
         remove_partials(&dir);
         return Err(e);
     }
-    rotate(&dir, env, &made);
+    rotate(&dir, env, &made, &[]);
     Ok(made)
+}
+
+/// Where a copy made at `at` goes; a later millisecond when the name is taken.
+pub(crate) fn free_name(dir: &Path, mut at: Timestamp, kind: Kind) -> PathBuf {
+    while dir.join(file_name(at, kind)).exists() {
+        at = Timestamp::from_unix_ms(at.unix_ms() + 1);
+    }
+    dir.join(file_name(at, kind))
+}
+
+/// Bytes of the database and what is still in its WAL.
+pub(crate) fn size_of(db_path: &Path) -> u64 {
+    let wal = db_path.with_file_name(format!(
+        "{}-wal",
+        db_path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    fs::metadata(db_path).map_or(0, |m| m.len()) + fs::metadata(wal).map_or(0, |m| m.len())
+}
+
+/// Fails unless `bytes` and the spare room can still be written in `dir`.
+pub(crate) fn need_space(dir: &Path, bytes: u64, env: &Env<'_>) -> Result<(), DbError> {
+    let need = bytes.saturating_add(env.limits.spare_bytes);
+    let free =
+        (env.free_space)(dir).map_err(|e| failed(format!("cannot read the free space: {e}")))?;
+    if free < need {
+        return Err(failed(format!(
+            "not enough free space: {} MB needed, {} MB free",
+            need.div_ceil(1 << 20),
+            free >> 20
+        )));
+    }
+    Ok(())
 }
 
 /// SQLite's online backup from its own connection: writers go on, the WAL is included and rowids,
@@ -182,7 +198,7 @@ fn write_copy(db_path: &Path, partial: &Path) -> Result<(), DbError> {
     Ok(())
 }
 
-fn failed(why: String) -> DbError {
+pub(crate) fn failed(why: String) -> DbError {
     DbError::Setup(why)
 }
 
@@ -215,18 +231,20 @@ fn file_name(at: Timestamp, kind: Kind) -> String {
     match kind {
         Kind::Daily => format!("cboard-{at}-daily.db"),
         Kind::Migration(version) => format!("cboard-{at}-v{version}-migration.db"),
+        Kind::Restore => format!("cboard-{at}-before-restore.db"),
     }
 }
 
 /// None for any name this module does not make.
-fn parse_name(name: &str) -> Option<(Timestamp, Kind)> {
+pub(crate) fn parse_name(name: &str) -> Option<(Timestamp, Kind)> {
     let body = name.strip_prefix("cboard-")?;
-    let (stamp, kind) = match body.strip_suffix("-daily.db") {
-        Some(stamp) => (stamp, Kind::Daily),
-        None => {
-            let (stamp, version) = body.strip_suffix("-migration.db")?.rsplit_once("-v")?;
-            (stamp, Kind::Migration(version.parse().ok()?))
-        }
+    let (stamp, kind) = if let Some(stamp) = body.strip_suffix("-daily.db") {
+        (stamp, Kind::Daily)
+    } else if let Some(stamp) = body.strip_suffix("-before-restore.db") {
+        (stamp, Kind::Restore)
+    } else {
+        let (stamp, version) = body.strip_suffix("-migration.db")?.rsplit_once("-v")?;
+        (stamp, Kind::Migration(version.parse().ok()?))
     };
     let (date, time) = stamp.split_once('T')?;
     let at = Timestamp::parse(&format!("{date}T{}", time.replace('-', ":"))).ok()?;
@@ -247,7 +265,7 @@ fn is_partial(name: &str) -> bool {
 }
 
 /// Under the lock no copy is being written, so each partial file was left by a crash.
-fn remove_partials(dir: &Path) {
+pub(crate) fn remove_partials(dir: &Path) {
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         if entry.file_name().to_str().is_some_and(is_partial) {
             let _ = fs::remove_file(entry.path());
@@ -255,14 +273,29 @@ fn remove_partials(dir: &Path) {
     }
 }
 
-struct Copy {
-    at: Timestamp,
-    kind: Kind,
-    bytes: u64,
-    path: PathBuf,
+#[derive(Debug, Clone)]
+pub struct CopyInfo {
+    pub at: Timestamp,
+    pub kind: Kind,
+    pub bytes: u64,
+    pub path: PathBuf,
 }
 
-fn list(dir: &Path) -> Vec<Copy> {
+impl CopyInfo {
+    /// What a restore is asked for by.
+    pub fn name(&self) -> String {
+        file_name(self.at, self.kind)
+    }
+}
+
+/// The copies of the database at `db_path`, the newest first.
+pub fn copies_of(db_path: &Path) -> Vec<CopyInfo> {
+    let mut copies = list(&dir_for(db_path));
+    copies.sort_by_key(|c| std::cmp::Reverse(c.at));
+    copies
+}
+
+fn list(dir: &Path) -> Vec<CopyInfo> {
     fs::read_dir(dir)
         .into_iter()
         .flatten()
@@ -270,7 +303,7 @@ fn list(dir: &Path) -> Vec<Copy> {
         .filter_map(|entry| {
             let (at, kind) = parse_name(entry.file_name().to_str()?)?;
             let meta = entry.metadata().ok().filter(|m| m.is_file())?;
-            Some(Copy {
+            Some(CopyInfo {
                 at,
                 kind,
                 bytes: meta.len(),
@@ -288,12 +321,14 @@ fn newest(dir: &Path, now: Timestamp) -> Option<Timestamp> {
         .max_by_key(|&at| (at <= now, at))
 }
 
-/// Keeps the last copies of each kind, then stays under the size limit. `made` is never removed.
-fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
+/// Keeps the last copies of each kind, then stays under the size limit. `made` and `keep` are
+/// never removed.
+pub(crate) fn rotate(dir: &Path, env: &Env<'_>, made: &Path, keep: &[&Path]) {
     let mut copies = list(dir);
     // Oldest first. A time ahead of the clock was written before the clock was set back.
     copies.sort_by_key(|c| (c.path == made, c.at <= env.now, c.at));
-    let remove = |c: &Copy| match fs::remove_file(&c.path) {
+    let kept = |c: &CopyInfo| c.path == made || keep.contains(&c.path.as_path());
+    let remove = |c: &CopyInfo| match fs::remove_file(&c.path) {
         Ok(()) => true,
         Err(e) => {
             cboard_core::log_error!("cboard: cannot remove {}: {e}", c.path.display());
@@ -307,20 +342,26 @@ fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
         if let Kind::Migration(version) = copies[i].kind {
             if !versions.contains(&version) {
                 versions.push(version);
-            } else if remove(&copies[i]) {
+            } else if !kept(&copies[i]) && remove(&copies[i]) {
                 copies.remove(i);
             }
         }
     }
-    let migration = |c: &Copy| matches!(c.kind, Kind::Migration(_));
-    for (kind, keep) in [(false, env.limits.daily), (true, env.limits.migration)] {
+    // Past the size limit they go in this order.
+    let class = |c: &CopyInfo| match c.kind {
+        Kind::Daily => 0,
+        Kind::Restore => 1,
+        Kind::Migration(_) => 2,
+    };
+    let limits = [env.limits.daily, env.limits.restore, env.limits.migration];
+    for (kind, limit) in limits.into_iter().enumerate() {
         let mut extra = copies
             .iter()
-            .filter(|c| migration(c) == kind)
+            .filter(|c| class(c) == kind)
             .count()
-            .saturating_sub(keep);
+            .saturating_sub(limit);
         copies.retain(|c| {
-            if extra == 0 || migration(c) != kind || c.path == made {
+            if extra == 0 || class(c) != kind || kept(c) {
                 return true;
             }
             extra -= 1;
@@ -328,13 +369,13 @@ fn rotate(dir: &Path, env: &Env<'_>, made: &Path) {
         });
     }
     let mut total: u64 = copies.iter().map(|c| c.bytes).sum();
-    // Daily copies go before migration copies, the oldest first in each.
-    copies.sort_by_key(migration);
+    // The oldest first in each.
+    copies.sort_by_key(class);
     for c in &copies {
         if total <= env.limits.total_bytes {
             break;
         }
-        if c.path != made && remove(c) {
+        if !kept(c) && remove(c) {
             total -= c.bytes;
         }
     }

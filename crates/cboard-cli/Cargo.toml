@@ -22,6 +22,4 @@ cboard-context = { path = "../cboard-context" }
 serde_json.workspace = true
 tokio.workspace = true
 getrandom.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

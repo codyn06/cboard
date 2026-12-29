@@ -454,13 +454,28 @@ fn render_copies_row(
                 ),
         )
         .child(
-            div().flex_none().child(
-                Button::new("settings-open-copies")
-                    .secondary()
-                    .small()
-                    .label("Open copies folder")
-                    .on_click(cx.listener(|this, _, _, cx| this.open_copies_folder(cx))),
-            ),
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(6.0))
+                .child(
+                    Button::new("settings-restore-copy")
+                        .secondary()
+                        .small()
+                        .label("Restore a copy…")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_restore_dialog(window, cx)),
+                        ),
+                )
+                .child(
+                    Button::new("settings-open-copies")
+                        .secondary()
+                        .small()
+                        .label("Open copies folder")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_copies_folder(cx))),
+                ),
         )
         .into_any_element()
 }

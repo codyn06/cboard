@@ -258,3 +258,51 @@ fn serve_refuses_non_loopback_host() {
         );
     }
 }
+
+#[test]
+fn a_project_is_exported_and_imported_and_no_file_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("data");
+    let dir = dir.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(bin())
+            .args(args)
+            .args(["--data-dir", dir])
+            .current_dir(tmp.path())
+            .output()
+            .unwrap();
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        (out.status.success(), text)
+    };
+    let (ok, text) = run(&["project", "export", "Alpha"]);
+    assert!(!ok && text.contains("no database"), "{text}");
+    assert!(run(&["init", "--name", "Alpha"]).0);
+
+    let (ok, text) = run(&["project", "export", "alpha"]);
+    assert!(ok, "{text}");
+    let file = tmp.path().join("Alpha.cboard");
+    let first = std::fs::read(&file).unwrap();
+    let (ok, text) = run(&["project", "export", "Alpha"]);
+    assert!(!ok && text.contains("already exists"), "{text}");
+    assert_eq!(std::fs::read(&file).unwrap(), first);
+
+    let (ok, text) = run(&["project", "import", "Alpha.cboard"]);
+    assert!(ok && text.contains("Imported \"Alpha\""), "{text}");
+    // Two of that name now: the id is asked for.
+    let (ok, text) = run(&["project", "export", "Alpha", "--out", "b.cboard"]);
+    assert!(!ok && text.contains("ambiguous"), "{text}");
+    assert!(!tmp.path().join("b.cboard").exists());
+    std::fs::write(tmp.path().join("bad.cboard"), b"no").unwrap();
+    let (ok, text) = run(&["project", "import", "bad.cboard"]);
+    assert!(!ok && text.contains("not a cboard project file"), "{text}");
+    let left: Vec<_> = std::fs::read_dir(tmp.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.starts_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}

@@ -5,4 +5,5 @@
 *.png binary
 *.jpg binary
 *.pdf binary
+*.cboard binary
 *.parquet binary

@@ -861,7 +861,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
     let mut seeds_truncated = false;
     let mut demoted_ids = HashSet::new();
     let mut rows: Vec<Value> = s.rows(&sql, p, |r| {
-        if r.as_ref().column_names().contains(&"seeds_truncated") {
+        if r.as_ref().column_names().any(|c| c == "seeds_truncated") {
             seeds_truncated |= r.get::<_, i64>("seeds_truncated")? != 0;
         }
         let node = node_json(r)?;

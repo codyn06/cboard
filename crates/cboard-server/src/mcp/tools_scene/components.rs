@@ -8,7 +8,7 @@ use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
 /// Reads the mains that `nodes` copy, directly or through others.
-fn mains(
+pub(super) fn mains(
     node_json: &impl Fn(&str) -> Result<Value, SceneError>,
     nodes: &mut Vec<Value>,
 ) -> Result<(), SceneError> {
