@@ -368,22 +368,24 @@ impl DesignScene {
         }]
     }
 
-    /// A new icon layer with its corner at `at`. The box around it is all an older cboard
-    /// shows, so it is stored with a line colour and no fill.
+    /// A new icon layer with its corner at `at`. In a frame, which is light, it is dark, and an
+    /// older cboard shows an outlined box. On the page it has no colour of its own, so it follows
+    /// the theme.
     fn icon_ops(&self, icon: &str, at: Point, client_id: &str) -> Vec<SceneOp> {
         let (parent, origin) = self.parent_at(at);
         let index = self.insert_index(&parent, at);
-        let meta = [
+        let mut meta = vec![
             ("shape", json!("icon")),
             ("icon", json!(icon)),
             ("x", json!((at.x - origin.x).round())),
             ("y", json!((at.y - origin.y).round())),
             ("w", json!(ICON_SIDE)),
             ("h", json!(ICON_SIDE)),
-            ("fill", json!("none")),
-            ("stroke", json!(ICON_INK)),
             ("stroke_width", json!(cboard_export::icons::STROKE_WIDTH)),
         ];
+        if parent != self.root {
+            meta.extend([("fill", json!("none")), ("stroke", json!(ICON_INK))]);
+        }
         vec![SceneOp::Create {
             kind: SceneNodeKind::VectorPath,
             parent: Some(parent),

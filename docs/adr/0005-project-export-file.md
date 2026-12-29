@@ -67,6 +67,9 @@ older whiteboard and journal rows hold, also if the scene copy was deleted later
 
 A file is treated as written by a stranger. No entry name is used as a path. Sizes and counts are
 bounded by what is actually read, not by what the zip says: 200,000 entries, 64 KB manifest, 8 MB a
-line, 2 GB of text, 5 million rows a table, 128 MB scene, 50 MB a file, 8 GB of files. A stored file
-must match its hash, size and declared type. A scene that is damaged, shallow, not a scene or nested
-too deeply is refused.
+line, 2 GB of text, 5 million rows a table, 128 MB scene, 50 MB a file, 7 GB of files. History events
+can never be deleted from a database, so there are at most 10,000 of them, in 4 MB. A stored file must
+match its hash and size and start as its declared type does; a picture too large to show is kept, as
+shared projects can hold one. A scene that is damaged, shallow, not a scene or nested too deeply is
+refused. An export keeps to the same limits and fails rather than writing a file that cannot be
+imported.

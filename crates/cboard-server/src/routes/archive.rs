@@ -27,6 +27,7 @@ fn archive_error(e: ArchiveError) -> ApiError {
     let message = e.to_string();
     match e {
         ArchiveError::Refused(_) => ApiError::new(422, "IMPORT_REFUSED", message),
+        ArchiveError::NotExported(_) => ApiError::new(422, "EXPORT_REFUSED", message),
         ArchiveError::NewerVersion => ApiError::new(422, "IMPORT_NEWER", message),
         ArchiveError::TooManyProjects => ApiError::new(409, "CONFLICT", message),
         ArchiveError::NotFound => ApiError::not_found(message),

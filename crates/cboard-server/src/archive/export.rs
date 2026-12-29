@@ -64,6 +64,31 @@ fn people(conn: &Connection, project: &str) -> Result<HashMap<String, String>, A
     Ok(ids)
 }
 
+fn too_large(what: &str) -> ArchiveError {
+    ArchiveError::NotExported(format!("{what} larger than a file can hold"))
+}
+
+/// Counts what goes through, and stops at `left`.
+struct Counted<W> {
+    out: W,
+    left: u64,
+}
+
+impl<W: Write> Write for Counted<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() as u64 > self.left {
+            return Err(std::io::ErrorKind::FileTooLarge.into());
+        }
+        let n = self.out.write(bytes)?;
+        self.left -= n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
 fn text_options() -> SimpleFileOptions {
     SimpleFileOptions::default().compression_method(CompressionMethod::Deflated)
 }
@@ -97,10 +122,17 @@ fn write_file(
     });
     serde_json::to_writer_pretty(&mut zip, &manifest).map_err(internal)?;
 
+    let mut left = MAX_TEXT;
     for table in TABLES {
         zip.start_file(table.file, text_options())
             .map_err(internal)?;
-        write_table(conn, id, table, &people, &mut BufWriter::new(&mut zip))?;
+        let most = left.min(limits(table).1);
+        let mut out = Counted {
+            out: BufWriter::new(&mut zip),
+            left: most,
+        };
+        write_table(conn, id, table, &people, &mut out)?;
+        left -= most - out.left;
     }
     write_scene(conn, id, &people, &mut zip)?;
     write_assets(conn, id, &mut zip)?;
@@ -129,7 +161,12 @@ fn write_table(
         table.rows
     ))?;
     let mut rows = st.query([id])?;
+    let mut count = 0;
     while let Some(row) = rows.next()? {
+        count += 1;
+        if count > limits(table).0 {
+            return Err(too_large(&format!("{} is", table.file)));
+        }
         let mut line = Map::new();
         for (i, (name, kind)) in table.columns.iter().enumerate() {
             let value = match row.get_ref(i)? {
@@ -155,8 +192,15 @@ fn write_table(
                 line.insert((*name).to_owned(), AGENT.into());
             }
         }
-        serde_json::to_writer(&mut *out, &line).map_err(internal)?;
-        out.write_all(b"\n")?;
+        let mut line = serde_json::to_vec(&line).map_err(internal)?;
+        line.push(b'\n');
+        if line.len() as u64 > MAX_LINE {
+            return Err(too_large(&format!("a row of {} is", table.file)));
+        }
+        out.write_all(&line).map_err(|e| match e.kind() {
+            std::io::ErrorKind::FileTooLarge => too_large(&format!("{} is", table.file)),
+            _ => e.into(),
+        })?;
     }
     out.flush()?;
     Ok(())
@@ -176,7 +220,14 @@ fn write_scene<W: Write + Seek>(
     })
     .map_err(internal)?;
     drop(doc);
+    let clean = import::on_deep_stack(move || {
+        import::check_scene(&clean).map_err(|e| ArchiveError::NotExported(e.to_string()))?;
+        Ok(clean)
+    })?;
     let snapshot = clean.export(loro::ExportMode::Snapshot).map_err(internal)?;
+    if snapshot.len() as u64 > MAX_SCENE {
+        return Err(too_large("the scene is"));
+    }
     zip.start_file(SCENE, text_options()).map_err(internal)?;
     zip.write_all(&snapshot)?;
     drop(snapshot);
@@ -198,6 +249,7 @@ fn write_assets<W: Write + Seek>(
     zip: &mut ZipWriter<W>,
 ) -> Result<(), ArchiveError> {
     let mut written = HashSet::new();
+    let mut left = MAX_ASSETS;
     for select in [
         "SELECT sha256, mime, data FROM project_assets WHERE project_id = ?1 ORDER BY sha256",
         "SELECT f.sha256, f.mime, f.data FROM whiteboard_files f
@@ -212,8 +264,15 @@ fn write_assets<W: Write + Seek>(
             }
             let name = asset_name(&sha256, &mime)
                 .ok_or_else(|| internal(format!("unknown file type {mime}")))?;
+            let data = row.get_ref(2)?.as_blob().map_err(internal)?;
+            let size = data.len() as u64;
+            // Some entries are not files.
+            if size > MAX_ASSET || size > left || written.len() as u64 + 100 > MAX_ENTRIES {
+                return Err(too_large("its files are"));
+            }
+            left -= size;
             zip.start_file(name, file_options()).map_err(internal)?;
-            zip.write_all(row.get_ref(2)?.as_blob().map_err(internal)?)?;
+            zip.write_all(data)?;
         }
     }
     Ok(())

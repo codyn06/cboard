@@ -456,6 +456,7 @@ fn a_restore_that_fails_half_way_leaves_the_database_whole() {
         (true, Step::Kept),
         (false, Step::Checked),
         (false, Step::Kept),
+        (false, Step::LogAside),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let (path, name) = old_and_new(dir.path());
@@ -538,6 +539,152 @@ fn a_crash_half_way_leaves_the_old_or_the_new_database_whole() {
         restore(&path, &name, &env(NOON + 3 * DAY), NOW, Damaged::Refuse).unwrap();
         assert_eq!(titles(&path), ["old"]);
     }
+}
+
+/// A virus scanner may take the prepared copy away at any moment.
+#[test]
+fn nothing_is_lost_when_the_prepared_copy_disappears() {
+    for healthy in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, name) = old_and_new(dir.path());
+        let was = (!healthy).then(|| damage(dir.path(), &path, Harm::OnePage));
+        let last = if healthy { Step::Kept } else { Step::LogAside };
+        let staged = copies::dir_for(&path).join("restore.staged");
+        let why = refused(restore_with_step(
+            &path,
+            &name,
+            &env(NOON + DAY),
+            NOW,
+            Damaged::SetAside,
+            &mut |step| {
+                if step == last {
+                    fs::remove_file(&staged).unwrap();
+                }
+                Ok(())
+            },
+        ));
+        assert!(why.contains("Nothing was changed"), "{why}");
+        match was {
+            Some(was) => assert_eq!(files(dir.path()), was),
+            None => assert_eq!(titles(&path), ["new", "old"]),
+        }
+        // No second name of the database in use is left as a copy.
+        assert_eq!(names(&path), [name]);
+    }
+}
+
+/// Between the two renames the damaged database lies there without its WAL.
+#[test]
+fn a_crash_while_a_damaged_database_is_set_aside_loses_nothing_of_it() {
+    const DIR: &str = "CBOARD_TEST_CRASH_DAMAGED_IN";
+    if let Ok(dir) = std::env::var(DIR) {
+        let path = PathBuf::from(dir).join("cboard.db");
+        let name = copies::copies_of(&path)[0].name();
+        let _ = restore_with_step(
+            &path,
+            &name,
+            &env(NOON + DAY),
+            NOW,
+            Damaged::SetAside,
+            &mut |step| match step == Step::LogAside {
+                true => std::process::abort(),
+                false => Ok(()),
+            },
+        );
+        return;
+    }
+    let crashed = || {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, name) = old_and_new(dir.path());
+        let was = damage(dir.path(), &path, Harm::OnePage);
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "a_crash_while_a_damaged_database_is_set_aside_loses_nothing_of_it",
+            ])
+            .env(DIR, dir.path())
+            .output()
+            .unwrap();
+        assert!(!child.status.success(), "the step was not reached");
+        assert!(!dir.path().join("cboard.db-wal").exists());
+        (dir, path, name, was)
+    };
+
+    // The next start opens it with everything that was committed.
+    let (_dir, path, ..) = crashed();
+    let db = Db::open(&path).unwrap();
+    let late: bool = db
+        .writer()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'late')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(late, "what was only in the WAL is gone");
+    drop(db);
+
+    // Another restore finds the files as they were.
+    let (dir, path, name, was) = crashed();
+    let e = restore(&path, &name, &env(NOON + 2 * DAY), NOW, Damaged::Refuse).unwrap_err();
+    assert!(matches!(e, DbError::Damaged(_)), "{e}");
+    assert_eq!(files(dir.path()), was);
+    let done = restore(&path, &name, &env(NOON + 2 * DAY), NOW, Damaged::SetAside).unwrap();
+    assert_eq!(files(&done.set_aside.unwrap()), was);
+    assert_eq!(titles(&path), ["old"]);
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.contains("-wal"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// The only copy of the old database could not get its name yet.
+#[test]
+fn a_restore_waits_until_the_one_before_has_ended() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, name) = old_and_new(dir.path());
+    let done = restore(&path, &name, &env(NOON + DAY), NOW, Damaged::Refuse).unwrap();
+    let before = done.before.unwrap();
+    let kept = before.with_file_name(format!("{}.kept", file_name(&before)));
+    fs::rename(&before, &kept).unwrap();
+    // Nothing can be renamed over a folder that holds something.
+    fs::create_dir(&before).unwrap();
+    fs::write(before.join("x"), "x").unwrap();
+
+    let why = refused(restore(
+        &path,
+        &name,
+        &env(NOON + 2 * DAY),
+        NOW,
+        Damaged::Refuse,
+    ));
+    assert!(why.contains("earlier restore"), "{why}");
+    assert_eq!(titles(&kept), ["new", "old"]);
+
+    fs::remove_dir_all(&before).unwrap();
+    restore(&path, &name, &env(NOON + 2 * DAY), NOW, Damaged::Refuse).unwrap();
+    assert_eq!(titles(&before), ["new", "old"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_database_that_is_a_link_is_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, name) = old_and_new(dir.path());
+    let real = dir.path().join("elsewhere.db");
+    fs::rename(&path, &real).unwrap();
+    std::os::unix::fs::symlink(&real, &path).unwrap();
+    let why = refused(restore(
+        &path,
+        &name,
+        &env(NOON + DAY),
+        NOW,
+        Damaged::Refuse,
+    ));
+    assert!(why.contains("link"), "{why}");
+    assert_eq!(titles(&real), ["new", "old"]);
 }
 
 #[test]

@@ -21,8 +21,8 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         Sizable as _,
     },
-    div, px, size, App, AppContext as _, AsyncApp, Bounds, Context, Entity, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render,
+    div, px, size, AnyWindowHandle, App, AppContext as _, AsyncApp, Bounds, Context, Entity,
+    Global, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, WindowBounds,
     WindowOptions,
 };
@@ -304,6 +304,23 @@ fn damaged_question(job: &Job) -> String {
     )
 }
 
+/// Set while a restore runs before the app opens; the window it runs behind, once that is there.
+struct Running(Option<AnyWindowHandle>);
+
+impl Global for Running {}
+
+/// Brings the window of a running restore to the front. False when there is none and none will be:
+/// after a restore the app opens by itself.
+pub fn show(cx: &mut App) -> bool {
+    let Some(Running(window)) = cx.try_global::<Running>() else {
+        return false;
+    };
+    if let Some(window) = *window {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+    true
+}
+
 /// Restores off the UI thread behind a small window, asks before a damaged database is set aside,
 /// tells the user when it failed, then `then` with what to say in the app. Returns the window's
 /// view.
@@ -328,6 +345,7 @@ pub fn run_behind_window(
         asked: None,
     });
     let shown = view.clone();
+    cx.set_global(Running(None));
     let window = gpui_kit::open_window(options, cx, {
         let view = view.clone();
         move |window, cx| {
@@ -339,7 +357,8 @@ pub fn run_behind_window(
         }
     });
     cx.spawn(async move |cx| {
-        let window = window.await.ok();
+        let window = window.await.ok().map(|(window, _)| window);
+        cx.update(|cx| cx.set_global(Running(window)));
         let name = match &job {
             Job::Asked(name) => name.clone(),
             Job::Offered(copy) => copy.name(),
@@ -354,13 +373,22 @@ pub fn run_behind_window(
             Job::Offered(_) => Outcome::Damaged,
         };
         // Without a window there is no one to ask.
-        if outcome == Outcome::Damaged && window.is_some() {
+        if outcome == Outcome::Damaged {
             let text = damaged_question(&job);
-            let answered = cx.update(|cx| view.update(cx, |view, cx| view.ask(text, cx)));
-            // The window alone keeps the view, so closing it drops the question.
-            drop(view);
-            if answered.await.unwrap_or(false) {
-                outcome = restore(Damaged::SetAside, cx).await;
+            let answered = cx.update(|cx| {
+                // From here on the window alone keeps the view, so closing it drops the question.
+                // The user may have closed it before.
+                window?
+                    .update(cx, |_, _, cx| {
+                        view.update(cx, |view, cx| view.ask(text, cx))
+                    })
+                    .ok()
+            });
+            cx.update(|_| drop(view));
+            if let Some(answered) = answered {
+                if answered.await.unwrap_or(false) {
+                    outcome = restore(Damaged::SetAside, cx).await;
+                }
             }
         }
         if let Outcome::Failed(why) = &outcome {
@@ -370,7 +398,8 @@ pub fn run_behind_window(
                 .await;
         }
         cx.update(|cx| {
-            if let Some((window, _)) = window {
+            cx.remove_global::<Running>();
+            if let Some(window) = window {
                 let _ = window.update(cx, |_, window, _| window.remove_window());
             }
             then(outcome, cx);

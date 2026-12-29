@@ -55,6 +55,7 @@ pub(crate) fn paint(
     if side < 1.0 || width <= 0.0 {
         return;
     }
+    let side = side * (24.0 + 2.0 * icons::margin(width)) / 24.0;
     let raster = if side <= 64.0 {
         (side / 2.0).ceil() * 2.0
     } else {

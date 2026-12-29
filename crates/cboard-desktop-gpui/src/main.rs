@@ -245,6 +245,7 @@ fn main() {
         })
         .detach();
 
+        lifecycle::listen(request_rx, cx);
         let open = move |started, restored: Option<String>, cx: &mut App| {
             let tray = (embedded_server && !bench)
                 .then(|| {
@@ -259,7 +260,7 @@ fn main() {
                 });
             let tray_shown = move || tray.as_ref().is_some_and(Tray::is_shown);
             let config = launch_config(started, restored);
-            lifecycle::start(config, true, tray_shown, request_rx, cx);
+            lifecycle::start(config, true, tray_shown, cx);
         };
         match start {
             Start::Now(started) => open(started, None, cx),

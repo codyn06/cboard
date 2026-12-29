@@ -113,7 +113,7 @@ pub(crate) fn lock(db_path: &Path) -> Result<File, DbError> {
             file.lock()?;
             Ok(file)
         })
-        .inspect(|_| crate::restore::clear_up(&dir))
+        .inspect(|_| _ = crate::restore::clear_up(db_path))
         .map_err(|e| failed(format!("cannot use the folder {}: {e}", dir.display())))
 }
 

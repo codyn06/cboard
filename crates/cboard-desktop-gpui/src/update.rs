@@ -1100,7 +1100,10 @@ mod tests {
             embedded_server: true,
             ..asking(&releases.url)
         };
-        cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(config, false, || true, cx);
+        });
         wait_until(cx, "the first request", |_| releases.hits() == 1);
         let window = |cx: &mut TestAppContext| cx.windows()[0];
         let first = window(cx);
@@ -1255,7 +1258,10 @@ mod tests {
                 embedded_server: true,
                 ..self.config()
             };
-            cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+            cx.update(|cx| {
+                lifecycle::listen(rx, cx);
+                lifecycle::start(config, false, || true, cx);
+            });
             std::mem::forget(requests);
             cx.run_until_parked();
             cx.windows()[0]

@@ -97,6 +97,13 @@ async fn seed(app: &mut TestApp) -> String {
     let p = app.project("Alpha").await;
     set_active(app, Some(&p)).await;
 
+    exec(
+        app,
+        "INSERT INTO project_lifecycle_events(id, project_id, project_name, action, actor_id, at, old_value, new_value)
+         VALUES ('01900000-0000-7000-8000-0000000000e1', ?1, 'Alpha', 'rename', ?2, '2027-01-01T00:00:00.000Z', 'First', 'Alpha')",
+        [&p, &app.user],
+    );
+
     // Graph: two nodes, an edge, a revision and a public mark.
     let source = json!([{"kind": "url", "ref": "https://example.org/a"}]);
     let first = contribute(
@@ -537,6 +544,14 @@ async fn a_deleted_project_comes_back_with_its_id() {
         .await;
     assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
     assert_eq!(imported(&mut a, file.clone()).await, p);
+    // Its events outlived it and are not there twice.
+    let before = lines(&unzip(&file), "history/events.jsonl");
+    let after = lines(&unzip(&export(&mut a, &p).await), "history/events.jsonl");
+    assert!(!before.is_empty());
+    for event in &before {
+        let same = |e: &&Value| (&e["action"], &e["at"]) == (&event["action"], &event["at"]);
+        assert_eq!(after.iter().filter(same).count(), 1, "{event}");
+    }
     // Nothing of the deleted document is left in memory to be written over the new one.
     ops(
         &mut a,
@@ -603,6 +618,163 @@ async fn nothing_private_or_deleted_is_in_the_file() {
     ] {
         assert!(all.contains(kept), "{kept} is missing");
     }
+}
+
+/// Shared projects and older databases hold files that an upload would refuse today.
+#[tokio::test]
+async fn a_picture_that_is_too_large_to_show_does_not_stop_the_import() {
+    let mut a = TestApp::new();
+    let p = seed(&mut a).await;
+    let mut wide = Vec::new();
+    image::DynamicImage::new_luma8(9000, 2)
+        .write_to(&mut Cursor::new(&mut wide), image::ImageFormat::Png)
+        .unwrap();
+    exec(
+        &a,
+        "INSERT INTO project_assets(project_id, sha256, mime, asset_kind, byte_size, data, created_by, author_kind)
+         VALUES (?1, ?2, 'image/png', 'image', ?3, ?4, 'relay', 'human')",
+        rusqlite::params![p, sha(&wide), wide.len() as i64, wide],
+    );
+    let file = export(&mut a, &p).await;
+    let mut b = TestApp::new();
+    b.login().await;
+    let new = imported(&mut b, file).await;
+    let again = unzip(&export(&mut b, &new).await);
+    assert_eq!(again[&format!("assets/{}.png", sha(&wide))], wide);
+}
+
+/// Who wrote an element and who changed it last may be two agents, or an agent and a person.
+#[tokio::test]
+async fn an_element_that_someone_else_changed_keeps_both() {
+    let mut a = TestApp::new();
+    let p = seed(&mut a).await;
+    let (_, ai) = a.boards_of(&p);
+    const OTHER: &str = "00000000-0000-7000-8000-0000000000aa";
+    let local = cboard_server::mcp::transport::LOCAL_MCP_AGENT_ID;
+    let user = a.user.clone();
+    let cases = [
+        ("local-then-person", "agent", local, "human", user.as_str()),
+        ("local-then-other", "agent", local, "agent", OTHER),
+        ("other-then-local", "agent", OTHER, "agent", local),
+    ];
+    for (id, author_kind, author, editor_kind, editor) in cases {
+        a.db.write(|c| {
+            let next = "UPDATE whiteboard_seq SET seq = seq + 1 WHERE board_id = ?1";
+            c.execute(next, [&ai])?;
+            c.execute(
+                "INSERT INTO whiteboard_elements(board_id, element_id, version, version_nonce, data,
+                   author_kind, author_id, last_editor_kind, last_editor_id, seq)
+                 SELECT ?1, ?2, 1, 7, '{}', ?3, ?4, ?3, ?4, seq FROM whiteboard_seq WHERE board_id = ?1",
+                rusqlite::params![ai, id, author_kind, author],
+            )?;
+            c.execute(next, [&ai])?;
+            c.execute(
+                "UPDATE whiteboard_elements SET version = 2, last_editor_kind = ?3, last_editor_id = ?4,
+                   seq = (SELECT seq FROM whiteboard_seq WHERE board_id = ?1)
+                 WHERE board_id = ?1 AND element_id = ?2",
+                rusqlite::params![ai, id, editor_kind, editor],
+            )
+        })
+        .unwrap();
+    }
+    let file = export(&mut a, &p).await;
+    let mut b = TestApp::new();
+    b.login().await;
+    imported(&mut b, file).await;
+    let conn = b.db.reader().unwrap();
+    let mine = b.user.as_str();
+    for (id, author, editor) in [
+        ("local-then-person", local, mine),
+        ("local-then-other", local, mine),
+        ("other-then-local", mine, local),
+    ] {
+        let got: (String, String, i64) = conn
+            .query_row(
+                "SELECT author_id, last_editor_id, version FROM whiteboard_elements WHERE element_id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(got, (author.into(), editor.into(), 2), "{id}");
+    }
+}
+
+/// Agents choose the ids of contributions, so one can look like the id of the project.
+#[tokio::test]
+async fn a_contribution_named_like_the_project_keeps_its_id() {
+    let mut a = TestApp::new();
+    let p = seed(&mut a).await;
+    let source = json!([{"kind": "url", "ref": "https://example.org/a"}]);
+    contribute(
+        &mut a,
+        json!({"contributionId": p, "nodes": [
+            {"ref": "x", "type": "claim", "title": "Odd id", "body": "Body", "provenance": source}],
+          "edges": []}),
+    )
+    .await;
+    let file = export(&mut a, &p).await;
+    let new = imported(&mut a, file).await;
+    assert_ne!(new, p);
+    let kept: bool = a
+        .db
+        .reader()
+        .unwrap()
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM graph_contributions WHERE project_id = ?1 AND id = ?2)",
+            [&new, &p],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(kept);
+}
+
+/// What cannot be imported again is no backup.
+#[tokio::test]
+async fn a_project_that_could_not_be_imported_is_not_exported() {
+    let mut a = TestApp::new();
+    a.login().await;
+    let p = a.project("Deep").await;
+    exec(
+        &a,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 10001)
+         INSERT INTO project_lifecycle_events(id, project_id, project_name, action, actor_id, at)
+         SELECT printf('01900000-0000-7000-8000-%012x', i), ?1, 'Deep', 'rename', ?2, '2027-01-01T00:00:00Z' FROM n",
+        [&p, &a.user],
+    );
+    let r = a.get(&format!("/v1/projects/{p}/export")).await;
+    let (code, said) = r.error();
+    assert_eq!((r.status, code.as_str()), (422, "EXPORT_REFUSED"), "{said}");
+    assert!(said.contains("cannot be exported"), "{said}");
+
+    let q = a.project("Deep scene").await;
+    let mut parent = ops(
+        &mut a,
+        &q,
+        json!([
+            {"op": "create", "kind": "SpatialCanvas", "client_id": "p", "meta": {}},
+            {"op": "create", "kind": "Frame", "parent": "$p", "meta": {}},
+        ]),
+    )
+    .await
+    .remove(1);
+    for _ in 0..6 {
+        let made: Vec<Value> = (0..50)
+            .map(|i| {
+                let above = if i == 0 {
+                    parent.clone()
+                } else {
+                    format!("$g{}", i - 1)
+                };
+                json!({"op": "create", "kind": "Group", "client_id": format!("g{i}"),
+                       "parent": above, "meta": {}})
+            })
+            .collect();
+        parent = ops(&mut a, &q, made.into()).await.pop().unwrap();
+    }
+    let r = a.get(&format!("/v1/projects/{q}/export")).await;
+    let (code, said) = r.error();
+    assert_eq!((r.status, code.as_str()), (422, "EXPORT_REFUSED"), "{said}");
+    assert!(said.contains("nested too deeply"), "{said}");
 }
 
 /// A valid file, changed, is refused with `code`, and leaves nothing behind.
@@ -753,7 +925,7 @@ async fn files_made_to_do_harm_are_refused_and_store_nothing() {
         index(b"<script>1</script>", "text/html", "html"),
         BAD.0,
         BAD.1,
-        "is not allowed",
+        "not allowed",
     )
     .await;
     refused(
@@ -765,6 +937,35 @@ async fn files_made_to_do_harm_are_refused_and_store_nothing() {
         BAD.0,
         BAD.1,
         "no valid hash",
+    )
+    .await;
+    // Events can never be deleted.
+    refused(
+        bad(Box::new(|e| {
+            let event = lines(e, "history/events.jsonl")[0].clone();
+            let many: String = (0..10_001)
+                .map(|i| {
+                    let mut event = event.clone();
+                    event["id"] = format!("01900000-0000-7000-8000-{i:012x}").into();
+                    format!("{event}\n")
+                })
+                .collect();
+            e.insert("history/events.jsonl".into(), many.into_bytes());
+        })),
+        BAD.0,
+        BAD.1,
+        "too many rows",
+    )
+    .await;
+    refused(
+        bad(Box::new(|e| {
+            edit_line(e, "history/events.jsonl", |r| {
+                r["old_value"] = "x".repeat(5 << 20).into()
+            })
+        })),
+        BAD.0,
+        BAD.1,
+        "too large",
     )
     .await;
     // Rows that break a rule of the database: a CHECK, a foreign key and a trigger.
@@ -879,6 +1080,13 @@ async fn files_made_to_do_harm_are_refused_and_store_nothing() {
     let end = many.len() - 22;
     many[end + 12..end + 16].copy_from_slice(&(200_u32 << 20).to_le_bytes());
     refused(many, BAD.0, BAD.1, "too many entries").await;
+    // The real end record hidden before the part that is looked at.
+    let mut hidden = file.clone();
+    hidden.extend(vec![0; 200_000]);
+    let mut decoy = file[file.len() - 22..].to_vec();
+    decoy[16..20].copy_from_slice(&u32::MAX.to_le_bytes()[..]);
+    hidden.extend(decoy);
+    refused(hidden, BAD.0, BAD.1, "not a cboard project file").await;
 }
 
 #[tokio::test]

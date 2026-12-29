@@ -64,12 +64,21 @@ struct Lifecycle {
 
 impl Global for Lifecycle {}
 
-/// Opens the window and handles `requests` from then on. `connect_live` is false in tests.
+/// Handles `requests` from now on, also while a copy is being restored before [`start`].
+pub fn listen(mut requests: mpsc::UnboundedReceiver<Request>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(request) = requests.recv().await {
+            cx.update(|cx| handle(request, cx));
+        }
+    })
+    .detach();
+}
+
+/// Opens the window. `connect_live` is false in tests.
 pub fn start(
     config: LaunchConfig,
     connect_live: bool,
     tray_shown: impl Fn() -> bool + 'static,
-    mut requests: mpsc::UnboundedReceiver<Request>,
     cx: &mut App,
 ) {
     cx.set_global(Lifecycle {
@@ -83,12 +92,6 @@ pub fn start(
         ended: false,
     });
     cx.on_window_closed(|cx, _| window_closed(cx)).detach();
-    cx.spawn(async move |cx| {
-        while let Some(request) = requests.recv().await {
-            cx.update(|cx| handle(request, cx));
-        }
-    })
-    .detach();
     show(cx);
 }
 
@@ -129,6 +132,9 @@ pub fn show_for_launch(requests: &mpsc::UnboundedSender<Request>, wait: Duration
 /// Brings the window to the front, or opens it where the user left it. False when the app or its
 /// window is going away, so the window will not stay.
 pub fn show(cx: &mut App) -> bool {
+    if !cx.has_global::<Lifecycle>() {
+        return restore::show(cx);
+    }
     let life = cx.global_mut::<Lifecycle>();
     let quitting = life.quitting;
     if let Some((window, app)) = life.window.clone() {
@@ -324,7 +330,8 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             register_keybindings(cx);
-            start(config, false, move || shown.get(), rx, cx);
+            listen(rx, cx);
+            start(config, false, move || shown.get(), cx);
         });
         cx.run_until_parked();
         Running { requests, tray }

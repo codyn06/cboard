@@ -350,27 +350,50 @@ fn encode_reply(rgba: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     encode_png(rgba, w, h, CompressionType::Default)
 }
 
+/// The painter gives a layer that it clips or fades a surface as large as all of the layer's
+/// content, up to this many times the picture on each side.
+const SURFACE: f64 = 5.0;
+/// A pixel of such a surface takes as long as this many painted ones (measured: 12 ns).
+const SURFACE_COST: f64 = 4.0;
+
 /// Text and overlapping area of what is about to be drawn.
 fn check(drawn: &Sheet, scale: f64) -> Result<(), String> {
     let canvas = drawn.view.w * drawn.view.h * scale * scale;
+    let surface = |w: f64, h: f64| {
+        SURFACE_COST
+            * (w * scale).min(SURFACE * drawn.view.w * scale)
+            * (h * scale).min(SURFACE * drawn.view.h * scale)
+    };
     let (mut text, mut painted) = (0, 0.0);
     let mut characters = HashSet::new();
     for item in &drawn.items {
-        let area = match item {
-            Item::Rect { rect, .. }
-            | Item::Ellipse { rect, .. }
-            | Item::Image { rect, .. }
-            | Item::Icon { rect, .. } => Some(*rect),
+        painted += match item {
+            Item::Rect { rect, .. } | Item::Ellipse { rect, .. } | Item::Image { rect, .. } => {
+                (rect.w * rect.h * scale * scale).min(canvas)
+            }
+            Item::Icon {
+                rect, width, color, ..
+            } => {
+                let side = rect.w.min(rect.h) * (1.0 + width / 24.0);
+                if color.0[3] < 255 {
+                    surface(side, side)
+                } else {
+                    (side * side * scale * scale).min(canvas)
+                }
+            }
             Item::Text(t) => {
                 text += t.text.len();
                 if text <= MAX_TEXT_BYTES {
                     characters.extend(t.text.chars().filter(|c| !c.is_ascii()));
                 }
-                t.clip
+                // Lines are not wrapped here, and those below the box are not drawn.
+                let line = t.text.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+                let lines = t.text.lines().count() as f64 * t.line_height;
+                let below = t.clip.map_or(f64::MAX, |r| r.h + t.line_height);
+                surface(line as f64 * t.size, lines.min(below))
             }
-            Item::Line { .. } => None,
+            Item::Line { .. } => 0.0,
         };
-        painted += area.map_or(0.0, |r| (r.w * r.h * scale * scale).min(canvas));
     }
     if text > MAX_TEXT_BYTES || characters.len() > MAX_CHARACTERS || painted > MAX_PAINTED {
         return Err(TOO_LARGE.to_owned());

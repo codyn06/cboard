@@ -16,6 +16,30 @@ pub const EXTENSION: &str = "cboard";
 /// Largest file that is read.
 pub const MAX_FILE: u64 = 8 << 30;
 
+// An export keeps to these too: a file that cannot be imported is no backup.
+const MAX_ENTRIES: u64 = 200_000;
+const MAX_LINE: u64 = 8 << 20;
+/// All the JSON lines together, unpacked.
+const MAX_TEXT: u64 = 2 << 30;
+const MAX_ROWS: u64 = 5_000_000;
+/// The database never deletes an event, not even with its project.
+const MAX_EVENTS: u64 = 10_000;
+const MAX_EVENT_TEXT: u64 = 4 << 20;
+const MAX_SCENE: u64 = 128 << 20;
+const MAX_ASSET: u64 = 50 << 20;
+const MAX_ASSETS: u64 = 7 << 30;
+const MAX_TREE_DEPTH: i64 = 256;
+const MAX_VALUE_DEPTH: usize = 64;
+
+/// Most rows and most bytes of a table's lines.
+fn limits(table: &Table) -> (u64, u64) {
+    if std::ptr::eq(table, &EVENTS) {
+        (MAX_EVENTS, MAX_EVENT_TEXT)
+    } else {
+        (MAX_ROWS, MAX_TEXT)
+    }
+}
+
 /// Stands for every person or agent who wrote something. On import it is the importer.
 const OWNER: &str = "owner";
 /// Stands for the agent on this computer, which has the same id everywhere.
@@ -25,6 +49,8 @@ const AGENT: &str = "agent";
 pub enum ArchiveError {
     /// The file is not one this cboard can import; the text says why.
     Refused(String),
+    /// The project could not be imported from the file that would be made; the text says why.
+    NotExported(String),
     NewerVersion,
     TooManyProjects,
     NotFound,
@@ -37,6 +63,7 @@ impl std::fmt::Display for ArchiveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(why) => f.write_str(why),
+            Self::NotExported(why) => write!(f, "this project cannot be exported: {why}"),
             Self::NewerVersion => f.write_str("this file was made by a newer cboard"),
             Self::TooManyProjects => write!(
                 f,
@@ -117,73 +144,73 @@ macro_rules! table {
     };
 }
 
-const SEQUENCES: Table = table!("graph/sequences.jsonl", "graph_sequences", [], OF_PROJECT,
+static SEQUENCES: Table = table!("graph/sequences.jsonl", "graph_sequences", [], OF_PROJECT,
     ["revision" Int]);
-const CONTRIBUTIONS: Table = table!("graph/contributions.jsonl", "graph_contributions",
+static CONTRIBUTIONS: Table = table!("graph/contributions.jsonl", "graph_contributions",
     ["actor_id"], "project_id = ?1 ORDER BY graph_revision, id",
     ["id" Text, "digest" Text, "receipt" Json, "graph_revision" Int, "applied_by" Text,
      "created_at" Time]);
-const NODE_HEADS: Table = table!("graph/node_heads.jsonl", "graph_node_heads", [],
+static NODE_HEADS: Table = table!("graph/node_heads.jsonl", "graph_node_heads", [],
     "project_id = ?1 ORDER BY id", ["id" Text, "revision" Int]);
-const NODES: Table = table!("graph/nodes.jsonl", "graph_nodes", ["created_by"],
+static NODES: Table = table!("graph/nodes.jsonl", "graph_nodes", ["created_by"],
     "project_id = ?1 ORDER BY row_id",
     ["id" Text, "revision" Int, "type" Text, "title" Text, "body" Text, "aliases" Json,
      "status" Text, "namespace" Text, "client_key" Text, "properties" Json, "derivation" Text,
      "lifecycle" Text, "reason" Text, "merged_into" Text, "contribution_id" Text,
      "graph_revision" Int, "created_at" Time]);
-const EDGE_HEADS: Table = table!("graph/edge_heads.jsonl", "graph_edge_heads", [],
+static EDGE_HEADS: Table = table!("graph/edge_heads.jsonl", "graph_edge_heads", [],
     "project_id = ?1 ORDER BY id", ["id" Text, "revision" Int]);
-const EDGES: Table = table!("graph/edges.jsonl", "graph_edges", ["created_by"],
+static EDGES: Table = table!("graph/edges.jsonl", "graph_edges", ["created_by"],
     "project_id = ?1 ORDER BY id, revision",
     ["id" Text, "revision" Int, "type" Text, "from_id" Text, "to_id" Text, "properties" Json,
      "derivation" Text, "lifecycle" Text, "reason" Text, "contribution_id" Text,
      "graph_revision" Int, "created_at" Time]);
-const NODE_PROVENANCE: Table = table!("graph/node_provenance.jsonl", "graph_node_provenance", [],
+static NODE_PROVENANCE: Table = table!("graph/node_provenance.jsonl", "graph_node_provenance", [],
     "project_id = ?1 ORDER BY id, revision, ordinal",
     ["id" Text, "revision" Int, "ordinal" Int, "locator" Json]);
-const EDGE_PROVENANCE: Table = table!("graph/edge_provenance.jsonl", "graph_edge_provenance", [],
+static EDGE_PROVENANCE: Table = table!("graph/edge_provenance.jsonl", "graph_edge_provenance", [],
     "project_id = ?1 ORDER BY id, revision, ordinal",
     ["id" Text, "revision" Int, "ordinal" Int, "locator" Json]);
-const IDENTITIES: Table = table!("graph/identities.jsonl", "graph_identities", [],
+static IDENTITIES: Table = table!("graph/identities.jsonl", "graph_identities", [],
     "project_id = ?1 ORDER BY namespace, client_key",
     ["id" Text, "namespace" Text, "client_key" Text]);
-const PUBLIC: Table = table!("graph/public.jsonl", "graph_node_public", ["set_by"],
+static PUBLIC: Table = table!("graph/public.jsonl", "graph_node_public", ["set_by"],
     "project_id = ?1 ORDER BY node_id",
     ["node_id" Text, "set_by_kind" Text, "set_at" Time, "graph_revision" Int]);
-const RETENTION: Table = table!("graph/retention.jsonl", "graph_code_retention", ["actor_id"],
+static RETENTION: Table = table!("graph/retention.jsonl", "graph_code_retention", ["actor_id"],
     OF_PROJECT,
     ["boundary_revision" Int, "node_revisions_removed" Int, "edge_revisions_removed" Int,
      "compacted_at" Time]);
-const EVENTS: Table = table!("history/events.jsonl", "project_lifecycle_events", ["actor_id"],
+static EVENTS: Table = table!("history/events.jsonl", "project_lifecycle_events", ["actor_id"],
     "project_id = ?1 ORDER BY at, id",
     ["id" Text, "project_name" Text, "action" Text, "at" Time, "old_value" Text,
      "new_value" Text]);
-const BOARDS: Table = table!("boards/boards.jsonl", "whiteboards", ["created_by"],
+static BOARDS: Table = table!("boards/boards.jsonl", "whiteboards", ["created_by"],
     "project_id = ?1 ORDER BY surface = 'ai', created_at, id",
     ["id" Text, "surface" Text, "name" Text, "archived" Int, "created_by_kind" Text,
      "source_board_ids" Json, "created_at" Time]);
 // Deleted elements and the element log hold deleted text, so neither is exported.
-const ELEMENTS: Table = table!("boards/elements.jsonl", "whiteboard_elements",
+static ELEMENTS: Table = table!("boards/elements.jsonl", "whiteboard_elements",
     ["author_id", "last_editor_id"],
     "is_deleted = 0 AND board_id IN (SELECT id FROM whiteboards WHERE project_id = ?1)
      ORDER BY board_id, seq",
     ["board_id" Text, "element_id" Text, "version" Int, "version_nonce" Int, "index" Text,
      "data" Json, "author_kind" Text, "last_editor_kind" Text, "last_human_edit_at" Time,
      "derived_from" Json]);
-const BOARD_FILES: Table = table!("boards/files.jsonl", "whiteboard_files", ["created_by"],
+static BOARD_FILES: Table = table!("boards/files.jsonl", "whiteboard_files", ["created_by"],
     "board_id IN (SELECT id FROM whiteboards WHERE project_id = ?1) ORDER BY board_id, sha256",
     ["board_id" Text, "sha256" Text, "mime" Text, "byte_size" Int, "author_kind" Text,
      "created_at" Time]);
-const JOURNAL: Table = table!("journal/entries.jsonl", "journal_entries", ["author_id"],
+static JOURNAL: Table = table!("journal/entries.jsonl", "journal_entries", ["author_id"],
     "project_id = ?1 ORDER BY created_at, id",
     ["id" Text, "journal" Text, "author_kind" Text, "kind" Text, "title" Text, "body_md" Text,
      "tags" Json, "done_at" Time, "archived_at" Time, "created_at" Time, "updated_at" Time]);
-const ASSETS: Table = table!("assets/index.jsonl", "project_assets", ["created_by"],
+static ASSETS: Table = table!("assets/index.jsonl", "project_assets", ["created_by"],
     "project_id = ?1 ORDER BY sha256",
     ["sha256" Text, "mime" Text, "asset_kind" Text, "byte_size" Int, "author_kind" Text,
      "created_at" Time]);
 
-const TABLES: [&Table; 17] = [
+static TABLES: [&Table; 17] = [
     &SEQUENCES,
     &CONTRIBUTIONS,
     &NODE_HEADS,

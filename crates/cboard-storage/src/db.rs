@@ -127,6 +127,8 @@ impl Db {
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, DbError> {
         let path = path.into();
         let in_use = in_use::shared(&path)?;
+        crate::restore::settle_log(&path)
+            .map_err(|e| DbError::Setup(format!("cannot put a WAL file back: {e}")))?;
         let conn = Connection::open(&path)?;
         Self::setup(&conn, true)?;
         Ok(Self {

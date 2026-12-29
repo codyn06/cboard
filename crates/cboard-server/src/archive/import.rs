@@ -4,7 +4,6 @@
 
 use super::*;
 use crate::mcp::transport::LOCAL_MCP_AGENT_ID;
-use crate::picture::{self, Refused};
 use cboard_core::{graph::documents::is_uuid_shape, seams::IdGen, time::Timestamp};
 use cboard_storage::{staged::Staged, Db};
 use cboard_sync::{
@@ -24,18 +23,8 @@ use std::{
 };
 use zip::{result::ZipError, ZipArchive};
 
-const MAX_ENTRIES: u64 = 200_000;
 const MAX_DIRECTORY: u64 = 64 << 20;
 const MAX_MANIFEST: u64 = 64 << 10;
-const MAX_LINE: u64 = 8 << 20;
-/// All the JSON lines together, unpacked.
-const MAX_TEXT: u64 = 2 << 30;
-const MAX_ROWS: u64 = 5_000_000;
-const MAX_SCENE: u64 = 128 << 20;
-const MAX_ASSET: u64 = 50 << 20;
-const MAX_ASSETS: u64 = 8 << 30;
-const MAX_TREE_DEPTH: i64 = 256;
-const MAX_VALUE_DEPTH: usize = 64;
 
 /// The project an import made.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,7 +177,6 @@ fn temp_name(table: &Table) -> String {
 fn for_each_row(path: &Path, mut f: impl FnMut(Row) -> Result<()>) -> Result<()> {
     let mut reader = BufReader::new(File::open(path)?);
     let mut line = Vec::new();
-    let mut rows = 0u64;
     loop {
         line.clear();
         if (&mut reader)
@@ -201,10 +189,6 @@ fn for_each_row(path: &Path, mut f: impl FnMut(Row) -> Result<()>) -> Result<()>
         if line.len() as u64 > MAX_LINE {
             return Err(refused("a line in the file is too long"));
         }
-        rows += 1;
-        if rows > MAX_ROWS {
-            return Err(refused("the file has too many rows"));
-        }
         // serde_json refuses more than 128 levels of nesting.
         f(serde_json::from_slice(&line).map_err(damaged)?)?;
     }
@@ -215,10 +199,18 @@ fn unpack_tables<R: Read + Seek>(zip: &mut ZipArchive<R>, temp: &Path) -> Result
     for table in TABLES {
         let path = temp.join(temp_name(table));
         let mut out = BufWriter::new(File::create(&path)?);
-        left -= copy_entry(zip, table.file, left, &mut out)?.unwrap_or(0);
+        let (most_rows, most_text) = limits(table);
+        left -= copy_entry(zip, table.file, left.min(most_text), &mut out)?.unwrap_or(0);
         out.flush()?;
         drop(out);
-        for_each_row(&path, |_| Ok(()))?;
+        let mut rows = 0;
+        for_each_row(&path, |_| {
+            rows += 1;
+            if rows > most_rows {
+                return Err(refused(format!("{} has too many rows", table.file)));
+            }
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -231,16 +223,14 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// Whether the file is what its type says, by the rules of uploads where there are any.
+/// Whether the file starts as its type does. Not the rules of uploads: files of shared projects
+/// are stored without them, and what shows a picture checks it first.
 fn content_is(mime: &str, data: &[u8]) -> bool {
     match mime {
-        "image/png" | "image/jpeg" | "image/webp" => match picture::inspect(data) {
-            Ok(info) => info.mime == mime,
-            // An animation from a shared project: stored, though uploads take none.
-            Err(Refused::Type) => mime == "image/webp" && data.get(8..12) == Some(b"WEBP"),
-            Err(_) => false,
-        },
-        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => data.starts_with(b"\xff\xd8\xff"),
+        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP"),
+        "image/gif" => data.starts_with(b"GIF8"),
         "image/svg+xml" => std::str::from_utf8(data)
             .is_ok_and(|s| s.trim_start().starts_with('<') && s.contains("<svg")),
         "application/pdf" => data.starts_with(b"%PDF-"),
@@ -254,29 +244,31 @@ fn content_is(mime: &str, data: &[u8]) -> bool {
 
 /// Puts each listed file into `temp` under its hash, once its bytes have that hash.
 fn unpack_assets<R: Read + Seek>(zip: &mut ZipArchive<R>, temp: &Path) -> Result<HashSet<String>> {
-    let mut listed = Vec::new();
+    let mut listed = HashMap::new();
     for table in [&ASSETS, &BOARD_FILES] {
         for_each_row(&temp.join(temp_name(table)), |row| {
-            let size = row.get("byte_size").and_then(Value::as_u64);
-            listed.push((
-                str_of(&row, "sha256").to_owned(),
-                str_of(&row, "mime").to_owned(),
-                size,
-            ));
+            let (sha256, mime) = (str_of(&row, "sha256"), str_of(&row, "mime"));
+            if !is_sha256(sha256) {
+                return Err(damaged("a file has no valid hash"));
+            }
+            let (mime, _) = MIMES
+                .into_iter()
+                .find(|(known, _)| *known == mime)
+                .ok_or_else(|| refused("a file in it has a type that is not allowed"))?;
+            if !listed.contains_key(sha256) {
+                let size = row.get("byte_size").and_then(Value::as_u64);
+                listed.insert(sha256.to_owned(), (mime, size));
+            }
+            if listed.len() as u64 > MAX_ENTRIES {
+                return Err(refused("the file has too many entries"));
+            }
             Ok(())
         })?;
     }
     let mut done = HashSet::new();
     let mut left = MAX_ASSETS;
-    for (sha256, mime, size) in listed {
-        if !is_sha256(&sha256) {
-            return Err(damaged("a file has no valid hash"));
-        }
-        let name = asset_name(&sha256, &mime)
-            .ok_or_else(|| refused(format!("the file type {mime:?} is not allowed")))?;
-        if done.contains(&sha256) {
-            continue;
-        }
+    for (sha256, (mime, size)) in listed {
+        let name = asset_name(&sha256, mime).ok_or_else(|| internal("unknown file type"))?;
         let mut data = Vec::new();
         let length = copy_entry(zip, &name, MAX_ASSET.min(left), &mut data)?
             .ok_or_else(|| damaged(format!("{name} is missing")))?;
@@ -284,7 +276,7 @@ fn unpack_assets<R: Read + Seek>(zip: &mut ZipArchive<R>, temp: &Path) -> Result
         if size != Some(length) || format!("{:x}", Sha256::digest(&data)) != sha256 {
             return Err(damaged(format!("{name} does not match its hash")));
         }
-        if !content_is(&mime, &data) {
+        if !content_is(mime, &data) {
             return Err(refused(format!("{name} is not a valid {mime} file")));
         }
         std::fs::write(temp.join(&sha256), &data)?;
@@ -294,7 +286,7 @@ fn unpack_assets<R: Read + Seek>(zip: &mut ZipArchive<R>, temp: &Path) -> Result
 }
 
 /// Loro and the walks over its values recurse, and a file can nest deeply.
-fn on_deep_stack<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+pub(super) fn on_deep_stack<T: Send>(work: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .stack_size(64 << 20)
@@ -315,7 +307,7 @@ fn too_deep(value: &LoroValue, left: usize) -> bool {
     }
 }
 
-fn check_scene(doc: &LoroDoc) -> Result<()> {
+pub(super) fn check_scene(doc: &LoroDoc) -> Result<()> {
     if !only_scene_roots(doc) {
         return Err(refused("the scene holds something that is not a scene"));
     }
@@ -369,20 +361,20 @@ fn exists(conn: &Connection, sql: &str, id: &str) -> Result<bool> {
 fn plan(db: &Db, ids: &dyn IdGen, temp: &Path, old_project: String) -> Result<Ids> {
     let conn = db.reader()?;
     let mut changed = HashMap::new();
-    let mut claim = |id: &str, sql: &str| -> Result<String> {
-        if exists(&conn, sql, id)? {
+    let mut claim = |id: &str, taken: bool| -> String {
+        if taken {
             let new = ids.new_id().to_string();
             changed.insert(id.to_owned(), new.clone());
-            return Ok(new);
+            return new;
         }
-        Ok(id.to_owned())
+        id.to_owned()
     };
-    let project = claim(&old_project, "SELECT 1 FROM projects WHERE id = ?1")?;
+    let taken = exists(&conn, "SELECT 1 FROM projects WHERE id = ?1", &old_project)?;
+    let project = claim(&old_project, taken);
     let mut boards = HashSet::new();
     for (table, sql) in [
         (&BOARDS, "SELECT 1 FROM whiteboards WHERE id = ?1"),
         (&JOURNAL, "SELECT 1 FROM journal_entries WHERE id = ?1"),
-        // A project that was deleted left its events: those are the same events.
         (
             &EVENTS,
             "SELECT 1 FROM project_lifecycle_events WHERE id = ?1",
@@ -396,7 +388,10 @@ fn plan(db: &Db, ids: &dyn IdGen, temp: &Path, old_project: String) -> Result<Id
                     table.file
                 )));
             }
-            let new = claim(id, sql)?;
+            // A project that was deleted left its events, and it is back with its id: they are the
+            // same events.
+            let same = std::ptr::eq(table, &EVENTS) && is_event_of(&conn, id, &project)?;
+            let new = claim(id, !same && exists(&conn, sql, id)?);
             if std::ptr::eq(table, &BOARDS) {
                 boards.insert(new);
             }
@@ -408,6 +403,14 @@ fn plan(db: &Db, ids: &dyn IdGen, temp: &Path, old_project: String) -> Result<Id
         changed,
         boards,
     })
+}
+
+fn is_event_of(conn: &Connection, id: &str, project: &str) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM project_lifecycle_events WHERE id = ?1 AND project_id = ?2)",
+        [id, project],
+        |r| r.get(0),
+    )?)
 }
 
 /// The stored value of a string in the scene under `key`.
@@ -493,6 +496,9 @@ fn store(
     // Events outlive a project, so they are written when it is certain that there is one.
     staged.publish(|conn| {
         for_each_row(&temp.join(temp_name(&EVENTS)), |row| {
+            if is_event_of(conn, str_of(&row, "id"), &new_ids.project)? {
+                return Ok(());
+            }
             insert_table_row(conn, &EVENTS, &row, importer, &new_ids, None)
         })
     })?;
@@ -581,8 +587,12 @@ fn insert_table_row(
             continue;
         }
         let mut value = sql_value(table, row, name, *kind, ids)?;
-        // Only the ids that are new for this database are replaced.
-        if matches!(*name, "id" | "board_id") {
+        // Only the ids that are new for this database are replaced. The `id` of other tables may
+        // look the same and mean something else.
+        let own_id = [&BOARDS, &JOURNAL, &EVENTS]
+            .iter()
+            .any(|t| std::ptr::eq(table, *t));
+        if *name == "board_id" || (*name == "id" && own_id) {
             if let Sql::Text(id) = &value {
                 if let Some(new) = ids.changed.get(id) {
                     value = Sql::Text(new.clone());
@@ -643,13 +653,24 @@ fn insert(conn: &Connection, table: &str, names: &[&str], values: Vec<Sql>) -> R
 /// The triggers take a new element from its author only, with the board's next number.
 fn insert_element(conn: &Connection, names: &[&str], mut values: Vec<Sql>) -> Result<()> {
     let at = |name: &str| names.iter().position(|n| *n == name);
-    let (Some(board), Some(element), Some(version), Some(author), Some(editor)) = (
+    let (
+        Some(board),
+        Some(element),
+        Some(version),
+        Some(author),
+        Some(editor),
+        Some(author_id),
+        Some(editor_id),
+    ) = (
         at("board_id"),
         at("element_id"),
         at("version"),
         at("author_kind"),
         at("last_editor_kind"),
-    ) else {
+        at("author_id"),
+        at("last_editor_id"),
+    )
+    else {
         return Err(damaged("an element lacks a column"));
     };
     let board_id = values[board].clone();
@@ -662,13 +683,14 @@ fn insert_element(conn: &Connection, names: &[&str], mut values: Vec<Sql>) -> Re
         )
         .map_err(database)
     };
-    let edited = values[author] != values[editor];
+    let edited = values[author] != values[editor] || values[author_id] != values[editor_id];
     let Sql::Integer(stored_version) = values[version] else {
         return Err(damaged("an element has no version"));
     };
-    let last_editor = values[editor].clone();
+    let last_editor = (values[editor].clone(), values[editor_id].clone());
     if edited {
         values[editor] = values[author].clone();
+        values[editor_id] = values[author_id].clone();
         values[version] = Sql::Integer(stored_version.saturating_sub(1).max(1));
     }
     let mut names = names.to_vec();
@@ -677,13 +699,15 @@ fn insert_element(conn: &Connection, names: &[&str], mut values: Vec<Sql>) -> Re
     insert(conn, "whiteboard_elements", &names, values)?;
     if edited {
         conn.execute(
-            "UPDATE whiteboard_elements SET version = ?3, last_editor_kind = ?4, seq = ?5
+            "UPDATE whiteboard_elements SET version = ?3, last_editor_kind = ?4,
+                    last_editor_id = ?5, seq = ?6
               WHERE board_id = ?1 AND element_id = ?2",
             rusqlite::params![
                 board_id,
                 element_id,
                 stored_version.max(2),
-                last_editor,
+                last_editor.0,
+                last_editor.1,
                 next()?
             ],
         )

@@ -152,9 +152,8 @@ fn an_icon_is_found_in_the_ui_kit_panel_and_inserted(cx: &mut TestAppContext) {
     let world = icon.world.unwrap();
     assert_eq!((world.width(), world.height()), (24.0, 24.0));
     let meta = &icon.node.meta;
-    // What an older cboard draws: an outlined box.
-    assert_eq!(meta["fill"], "none");
-    assert_eq!(meta["stroke"], "#111827");
+    // On the page itself it takes the colour of the theme, as text does.
+    assert!(meta.get("fill").is_none() && meta.get("stroke").is_none());
     assert_eq!(meta["stroke_width"], 2.0);
 
     assert!(!ui.shows(cx, "icons-licence-text"));
@@ -205,4 +204,25 @@ fn the_kits_search_field_has_a_real_lens(cx: &mut TestAppContext) {
     let placed = ui.picked(cx).remove(0);
     let lens = ui.layer(cx, &format!("{placed}/kit-search-field-2@0"));
     assert_eq!((lens.shape, lens.name().as_str()), (Shape::Icon, "Lens"));
+}
+
+/// What an older cboard draws of it: an outlined box.
+#[gpui_kit::test]
+fn an_icon_in_a_frame_is_dark_as_frames_are_light(cx: &mut TestAppContext) {
+    let frame = node(
+        "f",
+        "Frame",
+        "page-1",
+        0,
+        json!({"x": -4000, "y": -4000, "w": 8000, "h": 8000}),
+    );
+    let ui = Ui::new(cx, vec![frame]);
+    ui.click_id(cx, "components-toggle");
+    ui.type_in(cx, "components-search", "lens");
+    ui.click_id(cx, "component-icon-search");
+    let placed = ui.picked(cx).remove(0);
+    let icon = ui.layer(cx, &placed);
+    assert_eq!(icon.node.parent.as_deref(), Some("f"));
+    assert_eq!(icon.node.meta["fill"], "none");
+    assert_eq!(icon.node.meta["stroke"], "#111827");
 }

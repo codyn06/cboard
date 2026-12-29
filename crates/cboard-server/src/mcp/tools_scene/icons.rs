@@ -5,6 +5,7 @@ use super::ToolFail;
 use cboard_core::scene::SceneOp;
 use cboard_export::icons;
 use serde_json::Value;
+use std::collections::HashSet;
 
 fn refuse(name: &str) -> ToolFail {
     // The whole name, then its parts, so that a near miss still gets an answer.
@@ -12,7 +13,7 @@ fn refuse(name: &str) -> ToolFail {
     for part in name.split(['-', '_', ' ']).filter(|p| p.len() > 2) {
         near.extend(icons::search(part));
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     near.retain(|n| seen.insert(*n));
     if near.is_empty() {
         near = vec!["house", "search", "user", "settings", "check", "x", "plus"];
@@ -38,18 +39,46 @@ fn known(value: Option<&Value>) -> Result<(), ToolFail> {
     }
 }
 
-pub(super) fn check(ops: &[SceneOp]) -> Result<(), ToolFail> {
+/// `is_icon` says of a node that is already there whether it is an icon layer.
+pub(super) fn check(
+    ops: &[SceneOp],
+    is_icon: impl Fn(&str) -> Result<bool, ToolFail>,
+) -> Result<(), ToolFail> {
+    let shape_is_icon = |v: Option<&Value>| v.and_then(Value::as_str) == Some("icon");
+    // Those that become one in this call.
+    let mut made = HashSet::new();
     for op in ops {
         match op {
-            SceneOp::Create { meta, .. } => {
-                if meta.get("shape").and_then(Value::as_str) == Some("icon")
-                    && !meta.contains_key("icon")
-                {
+            SceneOp::Create {
+                meta,
+                client_id: Some(id),
+                ..
+            } if shape_is_icon(meta.get("shape")) => {
+                made.insert(format!("${id}"));
+            }
+            SceneOp::SetMeta { node, key, value }
+                if key == "shape" && shape_is_icon(Some(value)) =>
+            {
+                made.insert(node.clone());
+            }
+            _ => {}
+        }
+    }
+    for op in ops {
+        match op {
+            SceneOp::Create { meta, .. } if shape_is_icon(meta.get("shape")) => {
+                if !meta.contains_key("icon") {
                     return Err(refuse(""));
                 }
                 known(meta.get("icon"))?;
             }
-            SceneOp::SetMeta { key, value, .. } if key == "icon" => known(Some(value))?,
+            SceneOp::SetMeta { node, key, value } if key == "icon" => {
+                if let Err(refused) = known(Some(value)) {
+                    if made.contains(node) || (!node.starts_with('$') && is_icon(node)?) {
+                        return Err(refused);
+                    }
+                }
+            }
             _ => {}
         }
     }

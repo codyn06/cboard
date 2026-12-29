@@ -26,6 +26,8 @@ const PEER_TABLES: [&str; 2] = ["project_crdt_state", "project_sync_rooms"];
 const STAGED: &str = "restore.staged";
 /// Ends the name of the old database in `backups` until the new one is in place.
 const KEPT: &str = ".kept";
+/// Ends the name of a damaged database's WAL while the new database takes its place.
+const LOG_ASIDE: &str = "-wal.aside";
 /// Virus scanners can hold a new file for a moment.
 const RENAME_WAIT: Duration = Duration::from_secs(5);
 
@@ -55,6 +57,8 @@ pub enum Step {
     Checked,
     /// The current database is in `backups`.
     Kept,
+    /// Only for a damaged database: its WAL is out of the way.
+    LogAside,
     /// The copy is the database.
     Replaced,
 }
@@ -92,8 +96,21 @@ pub fn restore_with_step(
             )))
         }
     };
+    // Its WAL and its second name would be those of the link.
+    if db_path.is_symlink() {
+        return Err(copies::failed(format!(
+            "{} is a link to another file, which cboard does not replace. Nothing was changed.",
+            db_path.display()
+        )));
+    }
     let _alone = in_use::alone(db_path, wait)?;
     let _copies = copies::lock(db_path)?;
+    if !clear_up(db_path) {
+        return Err(copies::failed(format!(
+            "files of an earlier restore are still in use in {}. Try again. Nothing was changed.",
+            dir.display()
+        )));
+    }
     copies::remove_partials(&dir);
 
     // The old database only gets a second name, which takes no room.
@@ -103,7 +120,7 @@ pub fn restore_with_step(
     let staged = dir.join(STAGED);
     let done =
         prepare(&source, &staged).and_then(|()| replace(db_path, &staged, env, damaged, step));
-    clear_up(&dir);
+    clear_up(db_path);
     let old = done?;
     if let Old::Copy(made) = &old {
         copies::rotate(&dir, env, made, &[&source]);
@@ -120,15 +137,23 @@ pub fn restore_with_step(
     })
 }
 
-/// Ends or undoes a restore that stopped half way. The caller holds the lock of `dir`.
+/// Ends or undoes a restore that stopped half way, and says whether nothing of it is left. The
+/// caller holds the lock of the copies.
 ///
 /// While the staged file is there it has not become the database, so a kept file is another name
 /// of the database in use and must go. After that it is the only name of the old database.
-pub(crate) fn clear_up(dir: &Path) {
+pub(crate) fn clear_up(db_path: &Path) -> bool {
+    let dir = copies::dir_for(db_path);
     let staged = dir.join(STAGED);
     let replaced = !staged.exists();
-    let mut clear = true;
-    for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+    let mut clear = match settle_log(db_path) {
+        Ok(()) => true,
+        Err(e) => {
+            cboard_core::log_error!("cboard: cannot clear up a WAL file: {e}");
+            false
+        }
+    };
+    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
         let kept = entry.path();
         let name = entry.file_name();
         let Some(name) = name.to_str().and_then(|n| n.strip_suffix(KEPT)) else {
@@ -153,6 +178,38 @@ pub(crate) fn clear_up(dir: &Path) {
             let _ = fs::remove_file(with_end(&staged, end));
         }
     }
+    clear
+}
+
+/// Puts the WAL of a damaged database back when the restore that took it away did not end. Every
+/// open of the database does this first.
+pub(crate) fn settle_log(db_path: &Path) -> io::Result<()> {
+    let aside = with_end(db_path, LOG_ASIDE);
+    if !aside.exists() {
+        return Ok(());
+    }
+    let done = if copies::dir_for(db_path).join(STAGED).exists() {
+        rename(&aside, &with_end(db_path, "-wal"))
+    } else {
+        // The new database is in place, and the folder with the damaged one has this WAL too.
+        fs::remove_file(&aside)
+    };
+    match done {
+        // Another process was faster.
+        Err(_) if !aside.exists() => Ok(()),
+        done => done,
+    }
+}
+
+/// Whether SQLite found the content of the file wrong. A full disk, a network folder that went
+/// away or a missing permission can happen to a healthy database.
+fn is_damage(e: &rusqlite::Error) -> bool {
+    matches!(
+        e.sqlite_error_code(),
+        Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase)
+    ) || e
+        .sqlite_error()
+        .is_some_and(|e| e.extended_code.get() == rusqlite::ffi::SQLITE_IOERR_CORRUPTFS)
 }
 
 fn with_end(path: &Path, end: &str) -> PathBuf {
@@ -167,9 +224,12 @@ fn prepare(source: &Path, staged: &Path) -> Result<(), DbError> {
         |e: io::Error| copies::failed(format!("cannot read the copy: {e}. Nothing was changed."));
     fs::copy(source, staged).map_err(unread)?;
     check_and_renew(staged).map_err(|e| match e {
-        DbError::Sqlite(e) => {
+        DbError::Sqlite(e) if is_damage(&e) => {
             copies::failed(format!("the copy is damaged: {e}. Nothing was changed."))
         }
+        DbError::Sqlite(e) => copies::failed(format!(
+            "cboard could not check the copy: {e}. Nothing was changed."
+        )),
         e => e,
     })?;
     sync(staged).map_err(unread)
@@ -281,20 +341,37 @@ fn replace(
             .map_err(|e| unchanged("set the damaged database aside", &e))
             .and_then(|()| step(Step::Kept))
             .and_then(|()| {
-                swap(db_path, staged, &aside)
-                    .map_err(|e| unchanged("put the copy in its place", &e))
+                let e = |e: io::Error| unchanged("put the copy in its place", &e);
+                put_log_aside(db_path).map_err(e)?;
+                step(Step::LogAside)?;
+                rename(staged, db_path).map_err(e)
             });
         if let Err(e) = kept {
-            let _ = fs::remove_dir_all(&aside);
+            // Not `settle_log`: the staged file may be what is missing.
+            let log = with_end(db_path, LOG_ASIDE);
+            let back = if log.exists() {
+                rename(&log, &with_end(db_path, "-wal"))
+            } else {
+                Ok(())
+            };
+            match back {
+                Ok(()) => drop(fs::remove_dir_all(&aside)),
+                // Then the folder has the only other copy of it.
+                Err(e) => cboard_core::log_error!("cboard: cannot put a WAL file back: {e}"),
+            }
             return Err(e);
         }
         Old::SetAside(aside)
     } else if db_path.exists() {
         let made = copies::free_name(&dir, env.now, Kind::Restore);
-        link(db_path, &with_end(&made, KEPT))
-            .map_err(|e| unchanged("copy the current database first", &e))?;
-        step(Step::Kept)?;
-        rename(staged, db_path).map_err(|e| unchanged("put the copy in its place", &e))?;
+        let kept = with_end(&made, KEPT);
+        link(db_path, &kept).map_err(|e| unchanged("copy the current database first", &e))?;
+        step(Step::Kept)
+            .and_then(|()| {
+                rename(staged, db_path).map_err(|e| unchanged("put the copy in its place", &e))
+            })
+            // Now, as it is only a second name of the database in use.
+            .inspect_err(|_| drop(fs::remove_file(&kept)))?;
         Old::Copy(made)
     } else {
         rename(staged, db_path).map_err(|e| unchanged("put the copy in its place", &e))?;
@@ -344,12 +421,9 @@ fn settle(db_path: &Path) -> Result<(), DbError> {
     })();
     drop(conn);
     settled.map_err(|e| match e {
+        DbError::Sqlite(e) if is_damage(&e) => DbError::Damaged(e.to_string()),
         DbError::Sqlite(e) => match e.sqlite_error_code() {
             Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked) => in_use::in_use(),
-            // A disk that cannot read the file counts too.
-            Some(
-                ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::SystemIoFailure,
-            ) => DbError::Damaged(e.to_string()),
             _ => copies::failed(format!(
                 "cboard could not read the current database: {e}. Nothing was changed."
             )),
@@ -365,6 +439,7 @@ fn settle(db_path: &Path) -> Result<(), DbError> {
 /// Why the database is damaged; None when it is whole, missing or in use.
 pub fn damage(db_path: &Path) -> Option<String> {
     let _alone = in_use::alone(db_path, Duration::ZERO).ok()?;
+    settle_log(db_path).ok()?;
     match settle(db_path) {
         Err(DbError::Damaged(why)) => Some(why),
         _ => None,
@@ -387,7 +462,7 @@ fn keep_damaged(db_path: &Path, aside: &Path) -> io::Result<()> {
     if db_path.exists() {
         link(db_path, &into)?;
     }
-    // Copied, not linked: SQLite clears the file at this name.
+    // Copied, not linked: it may be put back and written to.
     let wal = with_end(db_path, "-wal");
     if wal.exists() {
         let kept = with_end(&into, "-wal");
@@ -397,22 +472,14 @@ fn keep_damaged(db_path: &Path, aside: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Takes the damaged WAL away, as SQLite would read it into the new database, then replaces.
-fn swap(db_path: &Path, staged: &Path, aside: &Path) -> io::Result<()> {
+/// Takes the damaged WAL away, as SQLite would read it into the new database.
+fn put_log_aside(db_path: &Path) -> io::Result<()> {
     let wal = with_end(db_path, "-wal");
-    let had_wal = wal.exists();
-    if had_wal {
-        fs::remove_file(&wal)?;
+    if wal.exists() {
+        rename(&wal, &with_end(db_path, LOG_ASIDE))?;
     }
     let _ = fs::remove_file(with_end(db_path, "-shm"));
-    rename(staged, db_path).inspect_err(|_| {
-        if had_wal {
-            let kept = aside.join(wal.file_name().unwrap_or_default());
-            if let Err(e) = fs::copy(kept, &wal) {
-                cboard_core::log_error!("cboard: cannot put {} back: {e}", wal.display());
-            }
-        }
-    })
+    Ok(())
 }
 
 /// Gives a file a second name, or copies it where the disk cannot do that.
@@ -432,6 +499,39 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
                 std::thread::sleep(Duration::from_millis(100));
             }
             done => return done,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rusqlite::ffi;
+
+    #[test]
+    fn only_wrong_content_is_damage() {
+        let error = |code| rusqlite::Error::SqliteFailure(ffi::Error::new(code), None);
+        for code in [
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_CORRUPT_INDEX,
+            ffi::SQLITE_NOTADB,
+            ffi::SQLITE_IOERR_CORRUPTFS,
+        ] {
+            assert!(is_damage(&error(code)), "{code}");
+        }
+        for code in [
+            ffi::SQLITE_IOERR,
+            ffi::SQLITE_IOERR_READ,
+            ffi::SQLITE_IOERR_WRITE,
+            ffi::SQLITE_IOERR_SHMSIZE,
+            ffi::SQLITE_FULL,
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_PERM,
+            ffi::SQLITE_READONLY,
+            ffi::SQLITE_NOMEM,
+            ffi::SQLITE_BUSY,
+        ] {
+            assert!(!is_damage(&error(code)), "{code}");
         }
     }
 }

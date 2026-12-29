@@ -328,6 +328,30 @@ async fn a_hostile_scene_is_refused_with_a_reason() {
     }
 }
 
+/// Each layer is a sliver, and the painter needs room for all that the sliver cuts off.
+#[tokio::test]
+async fn a_scene_that_is_costly_outside_its_boxes_is_refused() {
+    let mut w = world().await;
+    let words = format!("{}{}", "M".repeat(90), "\n.".repeat(12));
+    let mut ops = vec![page(), frame("text", 1568.0, 1568.0)];
+    ops.extend((0..60).map(|i| {
+        json!({"op": "create", "kind": "TextNode", "parent": "$text",
+               "meta": {"x": i, "y": 0, "w": 1, "h": 1568, "font_size": 96}, "text": words})
+    }));
+    ops.push(frame("lines", 1568.0, 1568.0));
+    ops.extend((0..120).map(|i| {
+        json!({"op": "create", "kind": "VectorPath", "parent": "$lines",
+               "meta": {"shape": "icon", "icon": "house", "x": 500 + i, "y": 500, "w": 480, "h": 480,
+                        "stroke": "#ff000080", "stroke_width": 64}})
+    }));
+    let ids = write(&mut w, Value::Array(ops)).await;
+    for node in ["text", "lines"] {
+        let reply = picture(&mut w, &ids[node], None).await;
+        assert!(reply.image.is_none(), "{node}");
+        assert_eq!(reply.data["picture"]["reason"], "it is too large to draw");
+    }
+}
+
 #[tokio::test]
 async fn nothing_but_the_projects_own_files_is_read() {
     let mut w = world().await;

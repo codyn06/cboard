@@ -2,6 +2,7 @@
 
 use cboard_core::time::Timestamp;
 use cboard_desktop_gpui::{
+    lifecycle::{self, Request},
     model::Surface,
     prefs::ThemePreference,
     restore::{self, Job, Outcome},
@@ -299,6 +300,83 @@ fn cancel_leaves_a_damaged_database_as_it_is(cx: &mut TestAppContext) {
 }
 
 /// The app cannot start with this database, so Settings cannot be reached.
+/// The app goes on by itself, so no process stays without a window.
+#[gpui_kit::test]
+fn closing_the_window_ends_the_restore_before_and_after_the_question(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    cx.update(gpui_kit::init);
+    for asked in [false, true] {
+        let dir = damaged_folder();
+        let outcome = Arc::new(Mutex::new(None));
+        let done = Arc::clone(&outcome);
+        cx.update(|cx| {
+            restore::run_behind_window(
+                dir.path().to_owned(),
+                Job::Asked(OLD.to_owned()),
+                ThemePreference::Dark,
+                cx,
+                move |o, _| {
+                    *done.lock().unwrap() = Some(o);
+                },
+            );
+        });
+        if asked {
+            cx.run_until_parked();
+            assert_eq!(*outcome.lock().unwrap(), None, "it did not ask");
+        } else {
+            while cx.windows().is_empty() {
+                assert!(cx.executor().tick(), "no window");
+            }
+            assert_eq!(*outcome.lock().unwrap(), None);
+        }
+        let window = cx.windows()[0];
+        cx.update_window(window, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            *outcome.lock().unwrap(),
+            Some(Outcome::Damaged),
+            "asked: {asked}"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("cboard.db")).unwrap(),
+            GARBAGE
+        );
+    }
+}
+
+/// From the Dock, or when cboard is started again.
+#[gpui_kit::test]
+fn showing_the_app_while_it_restores_brings_up_the_question(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (requests, rx) = tokio::sync::mpsc::unbounded_channel();
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        lifecycle::listen(rx, cx);
+    });
+    let ask = |cx: &mut TestAppContext| {
+        let (reply, shown) = std::sync::mpsc::channel();
+        requests.send(Request::ShowForLaunch(reply)).unwrap();
+        cx.run_until_parked();
+        shown.try_recv().expect("no answer")
+    };
+    assert!(!ask(cx), "nothing is there yet");
+
+    let dir = damaged_folder();
+    cx.update(|cx| {
+        restore::run_behind_window(
+            dir.path().to_owned(),
+            Job::Asked(OLD.to_owned()),
+            ThemePreference::Dark,
+            cx,
+            |_, _| {},
+        );
+    });
+    cx.run_until_parked();
+    assert!(ask(cx));
+    assert_eq!(cx.windows().len(), 1);
+}
+
 #[gpui_kit::test]
 fn the_newest_copy_is_offered_when_the_app_cannot_start(cx: &mut TestAppContext) {
     let dir = damaged_folder();

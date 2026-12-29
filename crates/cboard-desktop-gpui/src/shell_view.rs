@@ -7031,7 +7031,10 @@ mod tests {
             server_url: "http://127.0.0.1:1".into(),
             ..LaunchConfig::default()
         };
-        cx.update(|cx| lifecycle::start(config, false, || true, rx, cx));
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(config, false, || true, cx);
+        });
         cx.run_until_parked();
         let window = cx.windows()[0].downcast::<Root>().unwrap();
         let app = window
@@ -7708,7 +7711,10 @@ mod tests {
         let (window, app) = test_app(cx);
         let (_tx, rx) = mpsc::unbounded_channel();
         // Only for its tray: this test's own window is `window`.
-        cx.update(|cx| lifecycle::start(LaunchConfig::default(), false, || true, rx, cx));
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(LaunchConfig::default(), false, || true, cx);
+        });
         app.update(cx, |a, cx| {
             a.embedded_server = true;
             a.switch_surface(Surface::Settings, None, cx);

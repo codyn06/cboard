@@ -193,8 +193,10 @@ impl<'a> Staged<'a> {
             self.conn.execute_batch("COMMIT")?;
             // The writer first: a checkpoint does not keep others from writing.
             self.open = None;
-            self.conn
-                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
+            // The rows are stored whether or not this works.
+            let _ = self
+                .conn
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
         }
         Ok(())
     }
@@ -229,8 +231,17 @@ impl<'a> Staged<'a> {
         Ok(())
     }
 
-    /// Deletes a project that nobody has seen.
+    /// Deletes a project that nobody has seen, and no other.
     fn discard(&mut self, project: &str) -> Result<(), DbError> {
+        let hidden: bool = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM project_delete_guard WHERE project_id = ?1)
+                AND NOT EXISTS (SELECT 1 FROM project_members WHERE project_id = ?1)",
+            [project],
+            |r| r.get(0),
+        )?;
+        if !hidden {
+            return Ok(());
+        }
         for (table, rows) in tables() {
             // A row can hold a file of 50 MB.
             let limit = if matches!(table, "whiteboard_files" | "project_assets") {

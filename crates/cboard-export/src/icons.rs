@@ -46,16 +46,25 @@ pub(crate) fn group(
     ));
 }
 
-/// An SVG of the icon alone, `side` pixels wide, in black: the mask the canvas tints.
+/// How far lines of `width` may reach out of the 24 x 24 box, in box units.
+pub fn margin(width: f32) -> f32 {
+    // The drawings stay one unit inside the box.
+    (width / 2.0 - 1.0).max(0.0)
+}
+
+/// An SVG of the icon with its [`margin`], `side` pixels wide, in black: the mask the canvas
+/// tints.
 pub fn mask(name: &str, side: u32, width: f32) -> Option<String> {
     find(name)?;
+    let around = f64::from(margin(width));
+    let unit = f64::from(side) / (24.0 + 2.0 * around);
     let mut out = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{side}" height="{side}" viewBox="0 0 {side} {side}">"#
     );
     group(
         &mut out,
         name,
-        (0.0, 0.0, f64::from(side)),
+        (around * unit, around * unit, 24.0 * unit),
         f64::from(width),
         r##" stroke="#000000""##,
     );

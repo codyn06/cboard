@@ -89,4 +89,28 @@ async fn an_agent_writes_a_known_icon_and_sees_it_drawn_and_an_unknown_one_is_re
     )
     .await;
     assert_eq!(code(&r), "UNKNOWN_ICON");
+    // On other layers `icon` is a key like any other.
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [
+            {"op": "create", "kind": "Frame", "parent": page, "client_id": "f",
+             "meta": {"icon": "rocket-emoji"}},
+            {"op": "set_meta", "node": "$f", "key": "icon", "value": "other"},
+            {"op": "set_meta", "node": frame, "key": "icon", "value": "nope"},
+        ]}),
+    )
+    .await;
+    assert_eq!(data(&r)["created"].as_array().unwrap().len(), 1);
+    // Nor when the layer becomes an icon in the same call.
+    for ops in [
+        json!([{"op": "set_meta", "node": frame, "key": "shape", "value": "icon"},
+               {"op": "set_meta", "node": frame, "key": "icon", "value": "nope"}]),
+        json!([{"op": "create", "kind": "VectorPath", "parent": page, "client_id": "v", "meta": {}},
+               {"op": "set_meta", "node": "$v", "key": "icon", "value": "nope"},
+               {"op": "set_meta", "node": "$v", "key": "shape", "value": "icon"}]),
+    ] {
+        let r = tool(&mut w, "write_scene_ops", json!({"ops": ops})).await;
+        assert_eq!(code(&r), "UNKNOWN_ICON");
+    }
 }

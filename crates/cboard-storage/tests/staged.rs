@@ -132,6 +132,26 @@ fn a_project_is_hidden_until_it_is_whole() {
     assert!(!broken.unwrap());
 }
 
+/// Whatever goes wrong after the last commit, the project is the user's by then.
+#[test]
+fn a_project_that_is_visible_is_never_deleted() {
+    let w = world();
+    // Only a scene, whose rows no trigger keeps from being deleted.
+    let mut staged = started(&w, &ROWS[8..]);
+    write(
+        &mut staged,
+        "INSERT INTO project_members(project_id, user_id, role)
+         SELECT id, owner_id, 'owner' FROM projects WHERE id = :p",
+    );
+    write(
+        &mut staged,
+        "DELETE FROM project_delete_guard WHERE project_id = :p",
+    );
+    let whole = counts(&w.db);
+    drop(staged);
+    assert_eq!(counts(&w.db), whole);
+}
+
 #[test]
 fn a_project_that_is_given_up_leaves_nothing() {
     let w = world();

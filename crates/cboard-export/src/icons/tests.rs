@@ -189,6 +189,49 @@ fn every_icon_of_the_ui_kit_is_one_there_is() {
     assert!(used.iter().all(|name| find(name).is_some()));
 }
 
+/// The mask shows more than the box, so that a thick line is not cut off at its edge.
+#[test]
+fn the_mask_of_thick_lines_is_the_exported_drawing_too() {
+    for width in [0.5f32, 3.0, 8.0, 64.0] {
+        // The box is 48 pixels wide, so a unit is 2.
+        let around = margin(width) as f64 * 2.0;
+        let side = (48.0 + 2.0 * around) as u32;
+        let mut thick = icon(
+            "house",
+            Rect::new(around, around, 48.0, 48.0),
+            Color::rgb(0),
+        );
+        if let Item::Icon { width: w, .. } = &mut thick {
+            *w = f64::from(width);
+        }
+        let exported = crate::to_png_within(
+            &sheet(vec![thick], f64::from(side)),
+            &options(),
+            1.0,
+            usize::MAX,
+            &png,
+        )
+        .unwrap();
+        let exported = pixels(&exported.0);
+        let svg = mask("house", side, width).unwrap();
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).unwrap();
+        let mut masked = resvg::tiny_skia::Pixmap::new(side, side).unwrap();
+        resvg::render(&tree, Default::default(), &mut masked.as_mut());
+        let (mut edge, mut off) = (0, 0);
+        for y in 0..side {
+            for x in 0..side {
+                let want = masked.pixel(x, y).unwrap().alpha();
+                off += u32::from(want.abs_diff(exported.pixel(x, y).unwrap().alpha()) > 2);
+                if x == 0 || y == 0 || x == side - 1 || y == side - 1 {
+                    edge += u32::from(want);
+                }
+            }
+        }
+        assert_eq!(off, 0, "{width}");
+        assert_eq!(edge, 0, "{width}: the line is cut off");
+    }
+}
+
 /// An older cboard knows no `icon` shape and draws any such `VectorPath` as a rectangle.
 #[test]
 fn what_is_written_for_an_icon_is_a_plain_outlined_box_without_the_name() {
