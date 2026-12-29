@@ -68,7 +68,7 @@ use gpui_kit::{
     px, size, AnyElement, AppContext as _, Bounds, Context, Entity, EventEmitter, ExternalPaths,
     FocusHandle, Focusable as _, FontStyle, FontWeight, HighlightStyle, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Path, PathBuilder, PinchEvent, Pixels, Point,
     Render, ScrollEvent, ScrollHandle, StatefulInteractiveElement as _, StrikethroughStyle,
     Styled as _, Subscription, Task, TestSupportExt as _, UnderlineStyle, Window,
 };
@@ -342,9 +342,49 @@ struct PagePaint {
     w: f64,
     h: f64,
     /// Under the text boxes.
-    highlights: Vec<PaintStroke>,
+    highlights: InkLayer,
     /// Over the text boxes.
-    pens: Vec<PaintStroke>,
+    pens: InkLayer,
+}
+
+/// The bounds of a centre line in page space: left, top, right, bottom.
+type InkBox = (f32, f32, f32, f32);
+
+/// `None` when a point is not finite (or there is none): such a stroke is not painted, because
+/// the path builder panics on it in debug builds.
+fn ink_box(pts: &[(f32, f32)]) -> Option<InkBox> {
+    pts.iter().try_fold(
+        (f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+        |(l, t, r, b), &(x, y)| {
+            (x.is_finite() && y.is_finite()).then(|| (l.min(x), t.min(y), r.max(x), b.max(y)))
+        },
+    )
+}
+
+/// The strokes of one layer of a page, with what painting them again can reuse.
+struct InkLayer {
+    strokes: Vec<PaintStroke>,
+    boxes: Vec<Option<InkBox>>,
+    built: RefCell<BuiltInk>,
+}
+
+/// A built path cannot be moved or scaled, so these hold for one origin and zoom only.
+#[derive(Default)]
+struct BuiltInk {
+    /// The origin and zoom, as bits.
+    at: [u32; 3],
+    /// One per stroke, filled when it is first painted. The inner `None` is a failed build.
+    paths: Vec<Option<Option<Path>>>,
+}
+
+impl InkLayer {
+    fn new(strokes: Vec<PaintStroke>) -> Self {
+        Self {
+            boxes: strokes.iter().map(|s| ink_box(&s.pts)).collect(),
+            strokes,
+            built: RefCell::default(),
+        }
+    }
 }
 
 /// A stroke as the canvas paints it, shifted by `by` (a selection being dragged).
@@ -393,17 +433,20 @@ fn build_paint(page: &Page, hidden: &HashSet<String>) -> PagePaint {
         },
         w: page.w,
         h: page.h,
-        highlights: Vec::new(),
-        pens: Vec::new(),
+        highlights: InkLayer::new(Vec::new()),
+        pens: InkLayer::new(Vec::new()),
     };
+    let (mut highlights, mut pens) = (Vec::new(), Vec::new());
     for s in page.strokes.iter().filter(|s| !hidden.contains(&s.id)) {
         let stroke = paint_stroke(s, (0.0, 0.0));
         if s.highlighter {
-            paint.highlights.push(stroke);
+            highlights.push(stroke);
         } else {
-            paint.pens.push(stroke);
+            pens.push(stroke);
         }
     }
+    paint.highlights = InkLayer::new(highlights);
+    paint.pens = InkLayer::new(pens);
     paint
 }
 
@@ -477,9 +520,9 @@ pub struct NotebooksView {
     /// The place asked for by `open_at`, until it is on screen.
     reveal: Option<Reveal>,
     last_scroll_y: f32,
-    paint_cache: HashMap<String, (u64, Arc<PagePaint>)>,
+    paint_cache: HashMap<String, (u64, Rc<PagePaint>)>,
     /// The same, for the page strip's thumbnails (its own cache: no erased or dragged strokes).
-    thumb_cache: HashMap<String, (u64, Arc<PagePaint>)>,
+    thumb_cache: HashMap<String, (u64, Rc<PagePaint>)>,
     /// Whether the page thumbnail strip is open (the « toggle collapses it).
     strip_open: bool,
     narrow_strip: crate::narrow::Parked,
@@ -2862,20 +2905,34 @@ impl NotebooksView {
     }
 }
 
+impl NotebooksView {
+    /// Lets go of the ink of pages that are gone, and of thumbnails while the strip is closed.
+    /// Runs on every render: the paint lists hold built paths, which are large.
+    fn drop_unused_paint(&mut self) {
+        let pages = &self.state.pages;
+        for cache in [&mut self.paint_cache, &mut self.thumb_cache] {
+            cache.retain(|id, _| pages.iter().any(|page| &page.id == id));
+        }
+        if !self.strip_open {
+            self.thumb_cache.clear();
+        }
+    }
+}
+
 /// The paint list of page, rebuilt only when its strokes, template or erased set changed.
 fn paint_of(
-    cache: &mut HashMap<String, (u64, Arc<PagePaint>)>,
+    cache: &mut HashMap<String, (u64, Rc<PagePaint>)>,
     hidden: &HashSet<String>,
     page: &Page,
-) -> Arc<PagePaint> {
+) -> Rc<PagePaint> {
     let sig = paint_signature(page, hidden);
     if let Some((s, paint)) = cache.get(&page.id) {
         if *s == sig {
-            return Arc::clone(paint);
+            return Rc::clone(paint);
         }
     }
-    let paint = Arc::new(build_paint(page, hidden));
-    cache.insert(page.id.clone(), (sig, Arc::clone(&paint)));
+    let paint = Rc::new(build_paint(page, hidden));
+    cache.insert(page.id.clone(), (sig, Rc::clone(&paint)));
     paint
 }
 
@@ -2974,36 +3031,83 @@ pub fn take_built_paths_for_test() -> usize {
     BUILT_PATHS.take()
 }
 
+/// Strokes that change from frame to frame (being drawn or dragged): nothing is kept.
+fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintStroke], zoom: f32) {
+    for s in strokes {
+        paint_ink(bounds, window, s, ink_box(&s.pts), zoom, &mut None);
+    }
+}
+
+/// The strokes of a page, reusing the paths built at the same origin and zoom.
+fn paint_layer(bounds: Bounds<Pixels>, window: &mut Window, layer: &InkLayer, zoom: f32) {
+    let at = [
+        f32::from(bounds.origin.x).to_bits(),
+        f32::from(bounds.origin.y).to_bits(),
+        zoom.to_bits(),
+    ];
+    let mut built = layer.built.borrow_mut();
+    if built.at != at || built.paths.len() != layer.strokes.len() {
+        built.at = at;
+        built.paths.clear();
+        built.paths.resize_with(layer.strokes.len(), || None);
+    }
+    for ((s, &area), slot) in layer.strokes.iter().zip(&layer.boxes).zip(&mut built.paths) {
+        paint_ink(bounds, window, s, area, zoom, slot);
+    }
+}
+
 /// INV: what reaches the screen is the same whether a path is reused, built or skipped. A stroke is
 /// skipped only when its painted box (half the width included) is outside the content mask.
-fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintStroke], zoom: f32) {
+fn paint_ink(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    s: &PaintStroke,
+    area: Option<InkBox>,
+    zoom: f32,
+    slot: &mut Option<Option<Path>>,
+) {
     let at = |x: f32, y: f32| bounds.origin + point(px(x * zoom), px(y * zoom));
-    for s in strokes {
-        let Some(&(fx, fy)) = s.pts.first() else {
-            continue;
-        };
-        let c = if s.highlighter {
-            s.color.opacity(HIGHLIGHT_ALPHA)
-        } else {
-            s.color
-        };
-        let w = (s.width * zoom).max(1.0);
-        #[cfg(any(test, feature = "test-seams"))]
-        PAINTED_INK.with_borrow_mut(|painted| {
-            painted.push(PaintedInk {
-                width: w,
-                points: s.pts.iter().map(|&(x, y)| at(x, y)).collect(),
-            })
-        });
-        if s.pts.len() == 1 {
-            // A tap is a dot.
-            let origin = at(fx, fy) - point(px(w / 2.0), px(w / 2.0));
-            window.paint_quad(
-                fill(Bounds::new(origin, size(px(w), px(w))), c)
-                    .corner_radii(gpui_kit::Corners::all(px(w / 2.0))),
-            );
-            continue;
-        }
+    let Some(&(fx, fy)) = s.pts.first() else {
+        return;
+    };
+    let w = (s.width * zoom).max(1.0);
+    let Some((l, t, r, b)) = area else {
+        return;
+    };
+    // A sharp corner sticks out up to the miter limit (4, GPUI's default) times half the width.
+    // A dot has no corner. The extra pixel covers anti-aliasing.
+    let half = w / 2.0;
+    let reach = px(1.0 + if s.pts.len() == 1 { half } else { 4.0 * half });
+    let (tl, br) = (at(l, t), at(r, b));
+    let painted = Bounds::from_corners(
+        point(tl.x - reach, tl.y - reach),
+        point(br.x + reach, br.y + reach),
+    );
+    if !painted.intersects(&window.content_mask().bounds) {
+        return;
+    }
+    let c = if s.highlighter {
+        s.color.opacity(HIGHLIGHT_ALPHA)
+    } else {
+        s.color
+    };
+    #[cfg(any(test, feature = "test-seams"))]
+    PAINTED_INK.with_borrow_mut(|painted| {
+        painted.push(PaintedInk {
+            width: w,
+            points: s.pts.iter().map(|&(x, y)| at(x, y)).collect(),
+        })
+    });
+    if s.pts.len() == 1 {
+        // A tap is a dot.
+        let origin = at(fx, fy) - point(px(w / 2.0), px(w / 2.0));
+        window.paint_quad(
+            fill(Bounds::new(origin, size(px(w), px(w))), c)
+                .corner_radii(gpui_kit::Corners::all(px(w / 2.0))),
+        );
+        return;
+    }
+    let path = slot.get_or_insert_with(|| {
         let mut b = PathBuilder::stroke(px(w));
         b.move_to(at(fx, fy));
         for &(x, y) in &s.pts[1..] {
@@ -3011,9 +3115,10 @@ fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintSt
         }
         #[cfg(any(test, feature = "test-seams"))]
         BUILT_PATHS.set(BUILT_PATHS.get() + 1);
-        if let Ok(path) = b.build() {
-            window.paint_path(path, c);
-        }
+        b.build().ok()
+    });
+    if let Some(path) = path {
+        window.paint_path(path.clone(), c);
     }
 }
 
@@ -3078,7 +3183,7 @@ fn paint_paper(
         }
         PageTemplate::Blank | PageTemplate::Doc => {}
     }
-    paint_strokes(bounds, window, &paint.highlights, zoom);
+    paint_layer(bounds, window, &paint.highlights, zoom);
 }
 
 /// The selection frame (page px) and the lasso being drawn, over the ink.
@@ -3206,6 +3311,7 @@ impl Render for NotebooksView {
         self.want_pictures();
         self.follow_narrow(window);
         self.touch.big = crate::touch_input::last_input_was_touch(cx);
+        self.drop_unused_paint();
         let sidebar = self.render_sidebar(p, cx);
         let strip = if self.documents {
             None
@@ -3479,7 +3585,7 @@ impl NotebooksView {
                                     |_, _, _| {},
                                     move |bounds, _, window, _| {
                                         paint_paper(bounds, window, &paint, tz, look);
-                                        paint_strokes(bounds, window, &paint.pens, tz);
+                                        paint_layer(bounds, window, &paint.pens, tz);
                                     },
                                 )
                                 .size_full(),
@@ -6063,6 +6169,9 @@ impl NotebooksView {
             };
             if near {
                 self.want_page_image(i);
+            } else {
+                // Its built paths go with it.
+                self.paint_cache.remove(&self.state.pages[i].id);
             }
             let paint = near.then(|| {
                 paint_of(
@@ -6121,7 +6230,7 @@ impl NotebooksView {
     fn render_page_card(
         &self,
         page: &Page,
-        paint: Option<Arc<PagePaint>>,
+        paint: Option<Rc<PagePaint>>,
         look: Paper,
         p: Palette,
         cx: &mut Context<Self>,
@@ -6148,7 +6257,7 @@ impl NotebooksView {
         let ink = hex(0x1f2328);
         let bounds_cell = Rc::clone(&self.page_bounds);
         let page_id = page.id.clone();
-        let under = Arc::clone(&paint);
+        let under = Rc::clone(&paint);
         // The image goes first: highlights and ink paint over it.
         let mut card = card.children(self.render_page_image(page)).child(
             canvas(
@@ -6284,7 +6393,7 @@ impl NotebooksView {
             canvas(
                 |_, _, _| (),
                 move |bounds, _, window, _| {
-                    paint_strokes(bounds, window, &paint.pens, zoom);
+                    paint_layer(bounds, window, &paint.pens, zoom);
                     if let Some(l) = &live {
                         paint_strokes(bounds, window, std::slice::from_ref(l), zoom);
                     }
@@ -7705,6 +7814,159 @@ mod tests {
             window.render_frame(cx);
             let built = take_built_paths_for_test();
             assert!(built > 0 && built < 60, "built {built} of 60");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn ink_of_pages_that_are_gone_is_let_go_with_the_strip_closed(cx: &mut TestAppContext) {
+        let (window, view) = inked(cx, 5);
+        cx.update_window(window.into(), |_, window, cx| {
+            let kept = |cx: &gpui_kit::App| {
+                let v = view.read(cx);
+                (v.paint_cache.len(), v.thumb_cache.len())
+            };
+            assert_eq!(kept(cx), (1, 1));
+            view.update(cx, |v, cx| {
+                v.strip_open = false;
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(kept(cx), (1, 0), "a closed strip keeps no thumbnails");
+            view.update(cx, |v, cx| {
+                v.state.pages.clear();
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert_eq!(kept(cx), (0, 0), "a deleted page keeps no paths");
+        })
+        .unwrap();
+    }
+
+    fn line(id: &str, pts: &[(f64, f64)], width: f64, highlighter: bool) -> Stroke {
+        Stroke {
+            id: id.into(),
+            anchor: None,
+            x: 0.0,
+            y: 0.0,
+            w: 100.0,
+            h: 100.0,
+            stroke_width: width,
+            color: "#111111".into(),
+            highlighter,
+            samples: pts.iter().map(|&(x, y)| Sample::new(x, y, 0.5)).collect(),
+        }
+    }
+
+    /// The ink of one frame on the page itself (the thumbnail's lines are far thinner).
+    fn frame(window: &mut Window, cx: &mut gpui_kit::App) -> Vec<PaintedInk> {
+        take_painted_ink_for_test();
+        window.render_frame(cx);
+        let mut ink = take_painted_ink_for_test();
+        let page = window.find("nb-page-scroll").bounds();
+        ink.retain(|i| i.points[0].x >= page.origin.x);
+        ink
+    }
+
+    #[gpui_kit::test]
+    fn reused_paths_follow_zoom_moves_erasing_and_scrolling(cx: &mut TestAppContext) {
+        let (window, view) = inked(cx, 3);
+        cx.update_window(window.into(), |_, window, cx| {
+            let first = frame(window, cx);
+            assert_eq!(first.len(), 2, "the third stroke is below the window");
+            take_built_paths_for_test();
+            let again = frame(window, cx);
+            assert_eq!(again.len(), 2, "reused paths are still painted");
+            assert_eq!(again[0].points, first[0].points);
+            assert_eq!(take_built_paths_for_test(), 0);
+
+            view.update(cx, |v, cx| v.set_zoom(v.zoom * 0.5, cx));
+            window.render_frame(cx);
+            assert!(take_built_paths_for_test() > 0, "a new zoom rebuilds");
+            view.update(cx, |v, cx| v.set_zoom(v.zoom * 2.0, cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+
+            let before = frame(window, cx);
+            view.update(cx, |v, cx| {
+                v.state.pages[0].strokes[0].x += 10.0;
+                cx.notify();
+            });
+            take_built_paths_for_test();
+            let moved = frame(window, cx);
+            assert!(take_built_paths_for_test() > 0);
+            assert!(moved[0].points[0].x > before[0].points[0].x);
+            view.update(cx, |v, cx| {
+                v.state.pages[0].strokes.remove(0);
+                cx.notify();
+            });
+            let erased = frame(window, cx);
+            assert_eq!(erased.len(), before.len() - 1);
+
+            let scroll = |y: f32, cx: &mut gpui_kit::App| {
+                view.update(cx, |v, cx| {
+                    let x = v.scroll.offset().x;
+                    v.scroll.set_offset(point(x, px(y)));
+                    cx.notify();
+                });
+            };
+            let y: f32 = view.read(cx).scroll.offset().y.into();
+            scroll(y - 100.0, cx);
+            window.render_frame(cx);
+            scroll(y, cx);
+            let back = frame(window, cx);
+            assert_eq!(back.len(), erased.len());
+            assert_eq!(back[0].points, erased[0].points);
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn ink_that_reaches_into_the_window_is_painted(cx: &mut TestAppContext) {
+        let (window, view) = inked(cx, 0);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let zoom = view.read(cx).zoom;
+            let card = view.read(cx).state().pages[0].id.clone();
+            let top = view.read(cx).page_bounds.borrow()[&card].origin.y;
+            let area = window.find("nb-page-scroll").bounds();
+            // The window's lower edge, in page units.
+            let edge = f64::from(f32::from(area.origin.y + area.size.height - top) / zoom);
+            let below = |d: f32| edge + f64::from(d / zoom);
+            let flat = |id: &str, y: f64, width: f64, hl: bool| {
+                line(id, &[(20.0, y), (90.0, y)], width, hl)
+            };
+            let paint = |strokes: Vec<Stroke>, window: &mut Window, cx: &mut gpui_kit::App| {
+                view.update(cx, |v, cx| {
+                    v.state.pages[0].strokes = strokes;
+                    cx.notify();
+                });
+                frame(window, cx).len()
+            };
+            let half_out = line(
+                "a",
+                &[(20.0, below(-40.0)), (90.0, below(40.0))],
+                2.0,
+                false,
+            );
+            assert_eq!(paint(vec![half_out], window, cx), 1);
+            let wide = 40.0 / f64::from(zoom);
+            assert_eq!(
+                paint(vec![flat("b", below(10.0), wide, true)], window, cx),
+                1
+            );
+            assert_eq!(
+                paint(vec![flat("c", below(200.0), wide, true)], window, cx),
+                0
+            );
+            // A new id each time: the page's paint list is kept while ids and places are the same.
+            let dot = |id: &str, y: f64| line(id, &[(20.0, y)], 2.0, true);
+            let at_edge = dot("d", below(0.5));
+            assert_eq!(paint(vec![at_edge], window, cx), 1);
+            assert_eq!(paint(vec![dot("f", below(20.0))], window, cx), 0);
+            // A point that is not a number must not panic, in either frame.
+            paint(vec![flat("e", f64::NAN, 2.0, false)], window, cx);
+            window.render_frame(cx);
         })
         .unwrap();
     }
