@@ -9,6 +9,7 @@ mod import;
 mod init;
 mod mcp_stdio;
 mod migrate;
+mod restore;
 mod serve;
 mod sync;
 
@@ -29,6 +30,8 @@ async fn main() -> ExitCode {
         }
         Ok(Command::DbMigrate(cfg)) => migrate::run(cfg),
         Ok(Command::DbImport(cfg)) => import::run(cfg),
+        Ok(Command::DbCopies(cfg)) => restore::list(cfg),
+        Ok(Command::DbRestore(cfg)) => restore::run(cfg),
         Ok(Command::SyncShare(cfg)) => sync::run_share(cfg).await,
         Ok(Command::SyncJoin(cfg)) => sync::run_join(cfg).await,
         Ok(Command::SyncStatus(cfg)) => sync::run_status(cfg),

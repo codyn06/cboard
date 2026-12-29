@@ -45,6 +45,19 @@ const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+/// What this program calls a schema version.
+pub(crate) fn name_of(version: i64) -> Option<&'static str> {
+    MIGRATIONS
+        .iter()
+        .find(|m| m.version == version)
+        .map(|m| m.name)
+}
+
+/// The newest schema this program knows.
+pub(crate) fn latest() -> i64 {
+    MIGRATIONS.iter().map(|m| m.version).max().unwrap_or(0)
+}
+
 /// Work that must commit atomically with a migration's SQL (e.g. the scene layer's legacy
 /// import for version 3, which needs Loro and so lives in `cboard-sync`). Called inside the
 /// migration's transaction right after its SQL; an error rolls the whole migration back.

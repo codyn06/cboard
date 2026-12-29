@@ -104,6 +104,15 @@ impl TestApp {
     pub fn with_config(f: impl FnOnce(&mut ServerConfig)) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let db = Db::open(dir.path().join("t.db")).unwrap();
+        Self::build(dir, db, f)
+    }
+
+    /// An app over a database that is already in `dir`.
+    pub fn over(dir: tempfile::TempDir, db: Db) -> Self {
+        Self::build(dir, db, |_| ())
+    }
+
+    fn build(dir: tempfile::TempDir, db: Db, f: impl FnOnce(&mut ServerConfig)) -> Self {
         migrate(&db).unwrap();
         let clock = Arc::new(TestClock(AtomicI64::new(T0)));
         let user = ensure_local_user(&db, &SystemIdGen, clock.now()).unwrap();

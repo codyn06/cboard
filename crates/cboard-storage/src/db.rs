@@ -1,12 +1,14 @@
 //! Connection policy (spec section 3): one writer connection behind a mutex, WAL, foreign keys
 //! on, `busy_timeout=5000`; readers are separate `query_only` connections.
 
+use crate::in_use;
 use cboard_core::{
     error::DbCode,
     text::{norm_title, similarity},
 };
 use rusqlite::{functions::FunctionFlags, Connection, OpenFlags};
 use std::{
+    fs::File,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -58,6 +60,8 @@ pub struct Db {
     // Declared before `writer` so idle readers close before the writer closes.
     readers: Mutex<Vec<Connection>>,
     writer: Mutex<Connection>,
+    /// Keeps a restore out. Last, so it is let go after the connections close.
+    _in_use: Option<File>,
 }
 
 impl Drop for Db {
@@ -119,12 +123,14 @@ impl Db {
     /// Opens (creating if absent) the database file. The caller makes sure the directory exists.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, DbError> {
         let path = path.into();
+        let in_use = in_use::shared(&path)?;
         let conn = Connection::open(&path)?;
         Self::setup(&conn, true)?;
         Ok(Self {
             path: Some(path),
             readers: Mutex::new(Vec::new()),
             writer: Mutex::new(conn),
+            _in_use: in_use,
         })
     }
 
@@ -135,6 +141,7 @@ impl Db {
             path: None,
             readers: Mutex::new(Vec::new()),
             writer: Mutex::new(conn),
+            _in_use: None,
         })
     }
 
