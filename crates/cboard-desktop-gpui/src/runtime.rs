@@ -3,7 +3,10 @@
 //! This is the only module in `cboard-desktop-gpui` that touches `cboard-server` /
 //! `cboard-storage`; all GPUI views communicate with the server strictly over local HTTP/WS.
 
-use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
+use cboard_core::{
+    seams::{Clock, IdGen, SystemClock, SystemIdGen},
+    time::Timestamp,
+};
 use cboard_server::{build_app, ensure_local_user, migrate_all, serve, ServerConfig};
 use cboard_storage::Db;
 use std::{
@@ -160,6 +163,27 @@ pub(crate) fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result
             .open(path)?;
         f.write_all(contents)
     }
+}
+
+/// Long enough for the app that asked to end.
+const RESTORE_WAIT: Duration = Duration::from_secs(20);
+
+/// Restores a copy of the database in `data_dir`, before a server runs on it. Returns when the
+/// copy was made.
+pub fn restore_copy(data_dir: &Path, name: &str) -> Result<Timestamp, String> {
+    cboard_storage::restore::restore(
+        &data_dir.join(DB_FILE),
+        name,
+        &copies::Env::system(),
+        RESTORE_WAIT,
+    )
+    .map(|done| done.at)
+    .map_err(|e| e.to_string())
+}
+
+/// The database whose copies the app lists.
+pub fn database_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(DB_FILE)
 }
 
 /// Binds a loopback listener. When `explicit_port` is `None`, tries `DEFAULT_MCP_PORT` (3847)

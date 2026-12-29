@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use cboard_core::seams::{Clock, SystemClock};
 use cboard_desktop_gpui::{
     assets::AppAssets,
     cli_tool,
@@ -7,14 +8,15 @@ use cboard_desktop_gpui::{
     lifecycle,
     model::Surface,
     prefs::{load_prefs, ThemePreference, GPUI_PREFS_FILE},
-    runtime::{resolve_config_dir, resolve_data_dir, EmbeddedServer},
+    restore::{self, Outcome},
+    runtime::{resolve_config_dir, resolve_data_dir, CopyStatus, EmbeddedServer},
     shell_view::{register_keybindings, LaunchConfig},
     startup_error,
     tray::Tray,
     update::{self, SelfUpdate},
 };
 use cboard_release::RELEASE_URL;
-use gpui_kit::QuitMode;
+use gpui_kit::{App, QuitMode};
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -29,6 +31,12 @@ const INSTANCE_WAIT: Duration = Duration::from_secs(10);
 struct Running {
     _server: EmbeddedServer,
     _instance: Option<Instance>,
+}
+
+/// The server is running already, or a copy is restored first.
+enum Start<F> {
+    Now((String, Option<CopyStatus>)),
+    AfterRestore(String, F),
 }
 
 struct CliArgs {
@@ -134,41 +142,56 @@ fn main() {
     let (request_tx, request_rx) = mpsc::unbounded_channel();
     let bench = cli.bench_zoom_steps.is_some();
 
-    let mut running = None;
-    let mut copies = None;
-    let server_url = match cli.server_url {
-        Some(external) => external,
-        None => {
-            // A benchmark run is its own app.
-            let instance = if bench {
-                None
-            } else {
-                let show = request_tx.clone();
-                let on_show = move || lifecycle::show_for_launch(&show, SHOW_WAIT);
-                match claim(&data_dir, INSTANCE_WAIT, on_show) {
-                    Ok(Claim::First(instance)) => {
-                        // Only the first instance, so two processes never rotate one file.
-                        cboard_core::log::start(&data_dir.join("logs"), env!("CARGO_PKG_VERSION"));
-                        Some(instance)
-                    }
-                    Ok(Claim::Shown) => return,
-                    Err(e) => fail(&e),
-                }
-            };
-            let server = EmbeddedServer::start(&data_dir, cli.port).unwrap_or_else(|e| fail(&e));
-            let url = server.base_url.clone();
-            copies = Some(server.copies.clone());
-            running = Some(Running {
-                _server: server,
-                _instance: instance,
+    let embedded_server = cli.server_url.is_none();
+    let mut instance = None;
+    if embedded_server && !bench {
+        // A benchmark run is its own app.
+        let show = request_tx.clone();
+        let on_show = move || lifecycle::show_for_launch(&show, SHOW_WAIT);
+        match claim(&data_dir, INSTANCE_WAIT, on_show) {
+            Ok(Claim::First(first)) => {
+                // Only the first instance, so two processes never rotate one file.
+                cboard_core::log::start(&data_dir.join("logs"), env!("CARGO_PKG_VERSION"));
+                instance = Some(first);
+            }
+            Ok(Claim::Shown) => return,
+            Err(e) => fail(&e),
+        }
+    }
+    let request = instance
+        .is_some()
+        .then(|| restore::take_request(&data_dir, SystemClock.now()))
+        .flatten();
+
+    let running = Arc::new(Mutex::new(None));
+    let theme = cli.theme.unwrap_or(initial_prefs.theme);
+    let restore_dir = data_dir.clone();
+
+    // Starts the server, unless one was named, and opens the app. A restore comes before this.
+    let start_server = {
+        let running = Arc::clone(&running);
+        let data_dir = data_dir.clone();
+        let port = cli.port;
+        let external = cli.server_url.clone();
+        move || -> (String, Option<CopyStatus>) {
+            if let Some(external) = external {
+                return (external, None);
+            }
+            let server = EmbeddedServer::start(&data_dir, port).unwrap_or_else(|e| {
+                startup_error::show(&e, &data_dir);
+                std::process::exit(1);
             });
-            url
+            let started = (server.base_url.clone(), Some(server.copies.clone()));
+            if let Ok(mut running) = running.lock() {
+                *running = Some(Running {
+                    _server: server,
+                    _instance: instance,
+                });
+            }
+            started
         }
     };
-    let embedded_server = running.is_some();
-    let running = Arc::new(Mutex::new(running));
-
-    let launch_cfg = LaunchConfig {
+    let launch_config = move |(server_url, copies), restored| LaunchConfig {
         server_url,
         embedded_server,
         data_dir: embedded_server.then(|| data_dir.clone()),
@@ -188,6 +211,12 @@ fn main() {
             .then(cli_tool::Places::detect)
             .flatten(),
         copies,
+        restored,
+    };
+    // Without a restore the server starts before the windowing system, as it did.
+    let start = match request {
+        None => Start::Now(start_server()),
+        Some(name) => Start::AfterRestore(name, start_server),
     };
 
     let stop = Arc::clone(&running);
@@ -206,23 +235,39 @@ fn main() {
             drop(stop.lock().ok().and_then(|mut running| running.take()));
             // Last, so the database and the port are free for the new version.
             update::install_on_exit(cx);
+            restore::restart_on_exit(cx);
             async {}
         })
         .detach();
 
-        let tray = (embedded_server && !bench)
-            .then(|| {
-                let actions = request_tx.clone();
-                Tray::new(move |action| {
-                    let _ = actions.send(action.into());
+        let open = move |started, restored: Option<String>, cx: &mut App| {
+            let tray = (embedded_server && !bench)
+                .then(|| {
+                    let actions = request_tx.clone();
+                    Tray::new(move |action| {
+                        let _ = actions.send(action.into());
+                    })
                 })
-            })
-            .and_then(|tray| {
-                tray.map_err(|e| cboard_core::log_error!("cboard: no tray icon: {e}"))
-                    .ok()
-            });
-        let tray_shown = move || tray.as_ref().is_some_and(Tray::is_shown);
-        lifecycle::start(launch_cfg, true, tray_shown, request_rx, cx);
+                .and_then(|tray| {
+                    tray.map_err(|e| cboard_core::log_error!("cboard: no tray icon: {e}"))
+                        .ok()
+                });
+            let tray_shown = move || tray.as_ref().is_some_and(Tray::is_shown);
+            let config = launch_config(started, restored);
+            lifecycle::start(config, true, tray_shown, request_rx, cx);
+        };
+        match start {
+            Start::Now(started) => open(started, None, cx),
+            Start::AfterRestore(name, start_server) => {
+                restore::run_behind_window(restore_dir, name, theme, cx, move |outcome, cx| {
+                    let restored = match outcome {
+                        Outcome::Restored(message) => Some(message),
+                        Outcome::Failed(_) => None,
+                    };
+                    open(start_server(), restored, cx);
+                });
+            }
+        }
     });
 
     drop(running.lock().ok().and_then(|mut running| running.take()));
