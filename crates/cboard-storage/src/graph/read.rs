@@ -356,26 +356,35 @@ impl<'a> Reader<'a> {
             let mut truncated = false;
             let mut d = 0;
             while d < max_depth && !seen.contains(&to) && !frontier.is_empty() {
-                let filter = |a: &str| {
-                    format!("{a}.from_id IN (SELECT value FROM json_each(:ids)) OR {a}.to_id IN (SELECT value FROM json_each(:ids))")
+                let ends = |a: &str| {
+                    format!("({a}.from_id IN (SELECT value FROM json_each(:ids)) OR {a}.to_id IN (SELECT value FROM json_each(:ids))) AND (:after IS NULL OR {a}.id>:after)")
                 };
-                let sql = edge_base(true, filter, "g.id IN (SELECT value FROM json_each(:ids))")
-                    + "SELECT * FROM e WHERE from_id IN (SELECT value FROM json_each(:ids)) OR to_id IN (SELECT value FROM json_each(:ids)) ORDER BY id LIMIT 601";
-                let rows = s.rows(&sql, vec![(":ids", list(Some(&frontier)))], edge_json)?;
-                truncated |= rows.len() > 600;
+                let sql = edge_base(true, ends, "g.id IN (SELECT value FROM json_each(:ids))")
+                    + "SELECT * FROM e WHERE (from_id IN (SELECT value FROM json_each(:ids)) OR to_id IN (SELECT value FROM json_each(:ids))) AND (:after IS NULL OR id>:after) ORDER BY id LIMIT 601";
                 let mut next = Vec::new();
-                for edge in rows.into_iter().take(600) {
-                    let (ef, et) = (edge["from"].as_str().unwrap_or("").to_owned(), edge["to"].as_str().unwrap_or("").to_owned());
-                    let prev = if frontier.contains(&ef) { ef.clone() } else { et.clone() };
-                    let other = if prev == ef { et } else { ef };
-                    if !seen.contains(&other) {
-                        if seen.len() >= 300 {
-                            truncated = true;
-                            continue;
+                let mut after: Option<String> = None;
+                loop {
+                    let rows = s.rows(&sql, vec![(":ids", list(Some(&frontier))), (":after", opt_text(after.as_deref()))], edge_json)?;
+                    let more = rows.len() > 600;
+                    let mut capped = false;
+                    for edge in rows.into_iter().take(600) {
+                        after = Some(id_of(&edge).to_owned());
+                        let (ef, et) = (edge["from"].as_str().unwrap_or("").to_owned(), edge["to"].as_str().unwrap_or("").to_owned());
+                        let prev = if frontier.contains(&ef) { ef.clone() } else { et.clone() };
+                        let other = if prev == ef { et } else { ef };
+                        if !seen.contains(&other) {
+                            if seen.len() >= 300 {
+                                capped = true;
+                                continue;
+                            }
+                            seen.insert(other.clone());
+                            parent.insert(other.clone(), (prev, edge));
+                            next.push(other);
                         }
-                        seen.insert(other.clone());
-                        parent.insert(other.clone(), (prev, edge));
-                        next.push(other);
+                    }
+                    truncated |= capped;
+                    if !more || capped || seen.contains(&to) {
+                        break;
                     }
                 }
                 frontier = next;
@@ -904,51 +913,67 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
             .collect();
     }
     let mut nodes = rows;
-    let ids: Vec<String> = nodes.iter().map(|n| id_of(n).to_owned()).collect();
     let frontier = node_id
         .as_ref()
         .filter(|_| depth == 0)
         .map(|n| vec![n.clone()]);
-    let all = if q.skeleton {
-        Vec::new()
-    } else {
-        s.edges(
-            &ids,
-            q.relations.as_deref(),
-            direction,
-            frontier.as_deref(),
-            q.incident_edges,
-            docs,
-        )?
-    };
-    let mut edges: Vec<Value> = all.iter().take(600).cloned().collect();
-    let mut truncated_now = truncated || all.len() > 600 || seeds_truncated;
     let notice = seeds_truncated.then_some("Search seed limit reached; narrow the query.");
-    let (mut nsz, mut esz): (Vec<usize>, Vec<usize>) = (
-        nodes.iter().map(bytes).collect(),
-        edges.iter().map(bytes).collect(),
-    );
-    let rest = |t: bool| {
+    let mut incomplete: Option<String> = None;
+    let rest = |t: bool, incomplete: Option<&str>| {
         let mut m = json!({"nodes": [], "edges": [], "revision": s.revision, "readContext": s.ctx, "truncated": t});
         if let Some(n) = notice {
             m["notice"] = n.into();
         }
+        if let Some(id) = incomplete {
+            m["incompleteEdges"] = json!([id]);
+        }
         m
     };
-    while total_size(&rest(truncated_now), &[&nsz, &esz]) > budget
+    let mut truncated_now = truncated || seeds_truncated;
+    let mut nsz: Vec<usize> = nodes.iter().map(bytes).collect();
+    let mut all = Vec::new();
+    if !q.skeleton {
+        // Nodes are cut before edges are read, so the edge cap applies only to nodes on the page.
+        while nodes.len() > 1 && total_size(&rest(true, None), &[&nsz]) > budget {
+            truncated_now = true;
+            nodes.pop();
+            nsz.pop();
+        }
+        loop {
+            let ids: Vec<String> = nodes.iter().map(|n| id_of(n).to_owned()).collect();
+            all = s.edges(
+                &ids,
+                q.relations.as_deref(),
+                direction,
+                frontier.as_deref(),
+                q.incident_edges,
+                docs,
+            )?;
+            if all.len() <= 600 || nodes.len() <= 1 {
+                break;
+            }
+            truncated_now = true;
+            nodes.truncate(nodes.len() / 2);
+            nsz.truncate(nodes.len());
+        }
+    }
+    if all.len() > 600 {
+        truncated_now = true;
+        incomplete = nodes.first().map(|n| id_of(n).to_owned());
+    }
+    let mut edges: Vec<Value> = all.into_iter().take(600).collect();
+    let mut esz: Vec<usize> = edges.iter().map(bytes).collect();
+    while total_size(&rest(truncated_now, incomplete.as_deref()), &[&nsz, &esz]) > budget
         && (!edges.is_empty() || !nodes.is_empty())
     {
         truncated_now = true;
-        if q.incident_edges && nodes.len() > 1 {
+        if nodes.len() > 1 {
             nodes.pop();
             nsz.pop();
             let kept: std::collections::HashSet<&str> = nodes.iter().map(id_of).collect();
             let keep: Vec<bool> = edges
                 .iter()
-                .map(|e| {
-                    kept.contains(e["from"].as_str().unwrap_or(""))
-                        || kept.contains(e["to"].as_str().unwrap_or(""))
-                })
+                .map(|e| on_page(&kept, e, q.incident_edges))
                 .collect();
             let mut it = keep.iter();
             edges.retain(|_| *it.next().unwrap_or(&false));
@@ -957,6 +982,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
         } else if !edges.is_empty() {
             edges.pop();
             esz.pop();
+            incomplete = nodes.first().map(|n| id_of(n).to_owned());
         } else {
             nodes.pop();
             nsz.pop();
@@ -970,14 +996,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
         ));
     }
     let kept: std::collections::HashSet<&str> = nodes.iter().map(id_of).collect();
-    edges.retain(|e| {
-        let (f, t) = has_from_to(&kept, e);
-        if q.incident_edges {
-            f || t
-        } else {
-            f && t
-        }
-    });
+    edges.retain(|e| on_page(&kept, e, q.incident_edges));
     let next = (truncated_now && !nodes.is_empty()).then(|| {
         let last = id_of(&nodes[row_count.min(nodes.len()).min(limit as usize) - 1]);
         if demoted_ids.contains(last) {
@@ -986,7 +1005,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
             last.to_owned()
         }
     });
-    let mut out = rest(truncated_now);
+    let mut out = rest(truncated_now, incomplete.as_deref());
     out["nodes"] = Value::Array(nodes);
     out["edges"] = Value::Array(edges);
     if let Some(n) = next {
@@ -995,11 +1014,14 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
     Ok((out, demoted_ids))
 }
 
-fn has_from_to(kept: &std::collections::HashSet<&str>, e: &Value) -> (bool, bool) {
-    (
-        kept.contains(e["from"].as_str().unwrap_or("")),
-        kept.contains(e["to"].as_str().unwrap_or("")),
-    )
+/// Whether `e` belongs on a page of `kept` nodes: one end is enough with `incident`, else both.
+fn on_page(kept: &HashSet<&str>, e: &Value, incident: bool) -> bool {
+    let has = |k: &str| kept.contains(e[k].as_str().unwrap_or(""));
+    if incident {
+        has("from") || has("to")
+    } else {
+        has("from") && has("to")
+    }
 }
 
 #[cfg(test)]

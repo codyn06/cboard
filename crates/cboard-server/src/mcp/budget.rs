@@ -139,6 +139,24 @@ pub fn fit_budget(result: Value, incident_edges: bool, demoted: &HashSet<String>
     out["nodes"] = Value::Array(kept_nodes);
     out["edges"] = Value::Array(kept_edges.iter().map(|&i| edges[i].clone()).collect());
     out["truncated"] = true.into();
+    // Kept nodes that are missing edges: marked by the reader, or losing some here.
+    let on_page: HashSet<String> = nodes[..lo].iter().map(id).collect();
+    let lost = all_edges[kept_edges.len()..]
+        .iter()
+        .flat_map(|&i| [&edges[i]["from"], &edges[i]["to"]]);
+    let mut incomplete: Vec<&str> = Vec::new();
+    for x in items(&result, "incompleteEdges").iter().chain(lost) {
+        if let Some(x) = x.as_str() {
+            if on_page.contains(x) && !incomplete.contains(&x) {
+                incomplete.push(x);
+            }
+        }
+    }
+    if !incomplete.is_empty() {
+        out["incompleteEdges"] = json!(incomplete);
+    } else if let Some(o) = out.as_object_mut() {
+        o.remove("incompleteEdges");
+    }
     if dropped {
         out["nextCursor"] = if demoted.contains(&last) {
             demoted_cursor(&last).into()
@@ -276,6 +294,21 @@ mod tests {
         // Small results come back untouched.
         let small = json!({"nodes": [node(0, 10)], "edges": [], "revision": 1});
         assert_eq!(fit_budget(small.clone(), false, &HashSet::new()), small);
+    }
+
+    #[test]
+    fn mcp_graph_fit_budget_names_a_node_that_lost_edges() {
+        let edges: Vec<Value> = (0..400)
+            .map(|i| json!({"id": format!("e{i}"), "from": "n0", "to": "n1", "pad": "y".repeat(100)}))
+            .collect();
+        let r = json!({"nodes": [node(0, 10)], "edges": edges, "revision": 1});
+        let out = fit_budget(r, true, &HashSet::new());
+        assert_eq!(out["incompleteEdges"], json!(["n0"]));
+        // A reader's own mark survives a trim, for the nodes still on the page.
+        let nodes: Vec<Value> = (0..40).map(|i| node(i, 1000)).collect();
+        let r = json!({"nodes": nodes, "edges": [], "incompleteEdges": ["n0", "n39"]});
+        let out = fit_budget(r, true, &HashSet::new());
+        assert_eq!(out["incompleteEdges"], json!(["n0"]));
     }
 
     #[test]
