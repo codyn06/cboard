@@ -79,8 +79,14 @@ A client that lost its position starts from 0.
 - A client that has imported everything up to number S, with nothing pending, may upload a
   full-history snapshot that covers S.
 - The relay accepts it only if S exists and no newer snapshot does, in one transaction.
-- The relay keeps the replaced messages until the next snapshot, so one bad snapshot does not lose
-  data. This costs up to about twice the storage.
+- The relay keeps the replaced messages until the next snapshot. This gives time to recover from a
+  bad snapshot, but a second one removes them. It costs up to about twice the storage.
+- A snapshot carries a small sealed header with the version vector it holds. The relay passes the
+  header on without being able to read it, also to clients that are already past S.
+- A client that sees a new snapshot opens only the header and compares it with its own document. If
+  the snapshot lacks something the client has, the client uploads that again, as in step 3, even if
+  it has a receipt for it. This may repeat changes that follow S, which is harmless. It repairs data
+  left out by mistake while some device still has it.
 - A snapshot larger than a frame goes over HTTP, like a file.
 
 ### Files and live messages
@@ -102,6 +108,22 @@ against its bytes, and forwards file notices without looking for the file.
 IP addresses, times, sizes, the number of connections, room ids, and probably which two rooms belong
 together. It can delete, hold back or replay old data. It cannot read a message, or forge or change
 one unnoticed. A client warns when the relay's numbers go backwards.
+
+### Known limits of encrypted rooms
+
+- Anyone with the link can delete the rooms, as today, or replace data on purpose. A header that
+  lies about its snapshot is not caught.
+- The relay can hold back messages, above all the newest ones, from a device that joins. That device
+  cannot tell.
+- A device can tell that the relay replays old data only when the numbers go backwards.
+
+### To settle when it is built
+
+- **Snapshots over HTTP.** Their size limit, and whether they count towards the room quota (500 MB
+  today). Recommended: they count, with their own size limit, because the file limit of 50 MB may be
+  too small.
+- **Local storage.** The relay position, the key and the notes-only choice need a database
+  migration with its own sign-off. The notes-only choice is needed already for #485.
 
 ### Old relays, old apps and shared projects
 
