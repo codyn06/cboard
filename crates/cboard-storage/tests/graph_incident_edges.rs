@@ -180,6 +180,7 @@ fn graph_view_pages_return_every_relation() {
     let (mut seen, mut got, mut cursor) = (Vec::new(), HashSet::new(), None::<String>);
     loop {
         let page = reader.view_page(&["claim"], cursor.as_deref()).unwrap();
+        assert!(page.get("incompleteEdges").is_none());
         seen.extend(ids(&page, "nodes"));
         got.extend(ids(&page, "edges"));
         if page["truncated"] != true {
@@ -240,4 +241,83 @@ fn graph_edge_pages_keep_only_edges_with_both_ends_in_the_layers() {
     }
     assert_eq!(all(Some(&["project_context"]), 300), want(0..700));
     assert_eq!(all(None, 300), want(0..730));
+}
+
+const CUT_NOTE: &str = "[Relations truncated; read the node for all of them.]";
+
+/// One claim, the only node of the research view, with `n` relations to a file.
+fn view_hub(n: usize, body: String) -> (Fixture, Vec<SeedRow>) {
+    let mut nodes = rows(2);
+    nodes[0].body = body;
+    nodes[1].ty = "file".into();
+    let edges: Vec<SeedEdge> = (0..n).map(|i| edge(i, &nodes[0], &nodes[1])).collect();
+    (seeded(&nodes, &edges), nodes)
+}
+
+#[test]
+fn graph_view_names_a_lone_node_whose_relations_were_cut() {
+    // More than 600 relations; then a large body that leaves too little room for them.
+    for (n, body) in [(700, String::new()), (100, "\u{1}".repeat(8_000))] {
+        let (fx, nodes) = view_hub(n, body);
+        let conn = fx.db.writer();
+        let reader = Reader::new(&conn, &fx.project, true).unwrap();
+        let page = reader.view_page(&["claim"], None).unwrap();
+        assert!(ids(&page, "edges").len() < n);
+        assert_eq!(page["truncated"], true);
+        assert_eq!(
+            page["incompleteEdges"],
+            serde_json::json!([nodes[0].id]),
+            "{n}"
+        );
+        assert!(page.to_string().len() <= 74_100);
+        let view = reader.render_view("research", None).unwrap();
+        assert!(view["markdown"].as_str().unwrap().contains(CUT_NOTE), "{n}");
+        assert_eq!(view["truncated"], true);
+    }
+}
+
+#[test]
+fn graph_view_of_a_small_graph_has_no_cut_note() {
+    let (fx, _) = view_hub(3, String::new());
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    let page = reader.view_page(&["claim"], None).unwrap();
+    assert!(page.get("incompleteEdges").is_none());
+    let view = reader.render_view("research", None).unwrap();
+    assert!(!view["markdown"].as_str().unwrap().contains(CUT_NOTE));
+    assert_eq!(view["truncated"], false);
+}
+
+#[test]
+fn graph_view_drops_relation_lines_that_do_not_fit_a_section() {
+    let (fx, _) = view_hub(0, String::new());
+    let nodes = rows(2);
+    // Edges are append-only, so these are inserted with their properties.
+    // Markdown escaping doubles the rationale, so the lines outgrow the edge JSON.
+    fx.db
+        .write(|conn| {
+            for i in 0..60 {
+                let id = seed_id(0xe, i);
+                conn.execute(
+                    "INSERT INTO graph_edges(project_id,id,revision,type,from_id,to_id,properties,derivation,lifecycle,created_by,contribution_id,graph_revision)
+                     VALUES(?1,?2,1,'amends',?3,?4,json_object('scope','s','rationale',?5),'extracted','active',?6,'seed',1)",
+                    [&fx.project, &id, &nodes[0].id, &nodes[1].id, &"[".repeat(1000), &fx.actor],
+                )?;
+                conn.execute(
+                    "INSERT INTO graph_edge_heads(project_id,id,revision) VALUES(?1,?2,1)",
+                    [&fx.project, &id],
+                )?;
+            }
+            Ok::<(), rusqlite::Error>(())
+        })
+        .unwrap();
+    let conn = fx.db.writer();
+    let view = Reader::new(&conn, &fx.project, true)
+        .unwrap()
+        .render_view("research", None)
+        .unwrap();
+    let markdown = view["markdown"].as_str().unwrap();
+    assert!(markdown.contains(CUT_NOTE) && markdown.contains("- amends:"));
+    assert!(markdown.len() <= 65_200);
+    assert_eq!(view["truncated"], true);
 }

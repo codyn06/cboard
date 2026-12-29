@@ -757,13 +757,24 @@ impl<'a> Reader<'a> {
                 esz = all.iter().map(bytes).collect();
             }
             let mut result = json!({"nodes": nodes, "edges": [], "revision": s.revision, "truncated": rows.len() > nodes.len() || all.len() > 600});
+            let mut cut = all.len() > 600;
             for edge in all.iter().take(600) {
                 if bytes(&result) + bytes(edge) > READ_BUDGET {
                     result["truncated"] = true.into();
+                    cut = true;
                     break;
                 }
                 if let Some(a) = result["edges"].as_array_mut() {
                     a.push(edge.clone());
+                }
+            }
+            // Only a lone node can lose edges here; the field itself has to fit too.
+            if let (true, [only]) = (cut, ids.as_slice()) {
+                result["incompleteEdges"] = json!([only]);
+                while bytes(&result) > READ_BUDGET {
+                    if result["edges"].as_array_mut().and_then(Vec::pop).is_none() {
+                        break;
+                    }
                 }
             }
             if nodes.is_empty() && !rows.is_empty() {

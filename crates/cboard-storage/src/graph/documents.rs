@@ -528,7 +528,7 @@ impl Reader<'_> {
             let shortened = body.encode_utf16().count() > 1500;
             truncated |= shortened;
             let nid = id_of(node);
-            let relationships: Vec<String> = edges
+            let mut relationships: Vec<String> = edges
                 .iter()
                 .filter(|e| e["from"] == nid || e["to"] == nid)
                 .map(|e| {
@@ -572,26 +572,46 @@ impl Reader<'_> {
                 .flatten()
                 .map(citation)
                 .collect();
-            let section = format!(
-                "<a id=\"node-{nid}\"></a>\n## {}\n\nType: {}{status}\n\n{}{}\n\n{}\n\nSources: {}\n\n",
-                md_text(node["title"].as_str().unwrap_or("")),
-                node["type"].as_str().unwrap_or(""),
-                body.chars().take(1500).collect::<String>(),
-                if shortened { "\n\n[Body truncated; read the node for full content.]" } else { "" },
-                relationships.join("\n"),
-                sources.join("; "),
-            );
-            if (markdown.clone() + &section).len() > MAX_BYTES {
-                if next_cursor.is_none() {
+            let mut cut = result["incompleteEdges"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|x| x == nid));
+            let section = loop {
+                let mut related = relationships.join("\n");
+                if cut {
+                    if !related.is_empty() {
+                        related.push_str("\n\n");
+                    }
+                    related.push_str("[Relations truncated; read the node for all of them.]");
+                }
+                let section = format!(
+                    "<a id=\"node-{nid}\"></a>\n## {}\n\nType: {}{status}\n\n{}{}\n\n{related}\n\nSources: {}\n\n",
+                    md_text(node["title"].as_str().unwrap_or("")),
+                    node["type"].as_str().unwrap_or(""),
+                    body.chars().take(1500).collect::<String>(),
+                    if shortened { "\n\n[Body truncated; read the node for full content.]" } else { "" },
+                    sources.join("; "),
+                );
+                if markdown.len() + section.len() <= MAX_BYTES {
+                    break Some(section);
+                }
+                // A later section waits for the next page; the first one gives up relation lines.
+                if next_cursor.is_some() {
+                    break None;
+                }
+                if relationships.pop().is_none() {
                     return Err(GraphError::api(
                         500,
                         "INTERNAL",
                         "Node citations exceed view budget",
                     ));
                 }
+                cut = true;
+            };
+            let Some(section) = section else {
                 truncated = true;
                 break;
-            }
+            };
+            truncated |= cut;
             markdown.push_str(&section);
             next_cursor = Some(nid.to_owned());
         }
