@@ -99,7 +99,7 @@ fn a_group_takes_the_topmost_layers_place_and_nothing_moves() {
     assert_eq!(world(&after, "g"), union);
     assert_eq!(
         after.get("g").unwrap().node.meta,
-        json!({"x": 110.0, "y": 50.0, "w": 310.0, "h": 100.0}),
+        json!({"kind": "Group", "x": 110.0, "y": 50.0, "w": 310.0, "h": 100.0}),
         "stored for readers"
     );
 }
