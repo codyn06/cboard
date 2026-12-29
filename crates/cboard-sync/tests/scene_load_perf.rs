@@ -103,8 +103,13 @@ async fn many_small_edits_of_a_large_scene() {
              INSERT INTO projects(id, title, visibility, owner_id) VALUES ('{P}', 'P', 'private', 'u1');"
         ))
         .unwrap();
-    let store = SceneStore::new(Arc::new(db));
+    let db = Arc::new(db);
+    let store = SceneStore::new(db.clone());
     let nodes = build(&store).await;
+    let logged: i64 = db
+        .writer()
+        .query_row("SELECT count(*) FROM project_crdt_oplog", [], |r| r.get(0))
+        .unwrap();
     let stroke = store
         .read(P, |d| {
             let rows = cboard_sync::scene::project(d).0;
@@ -124,12 +129,22 @@ async fn many_small_edits_of_a_large_scene() {
     }
     let slowest = (0..times.len()).max_by_key(|&i| times[i]).unwrap();
     let max = times[slowest];
+    let thousandth = times[999 - logged as usize];
     times.sort();
     println!("nodes: {nodes}, edits: {}", times.len());
     println!("median: {:?}", times[times.len() / 2]);
     println!("p99: {:?}", times[times.len() * 99 / 100]);
     println!("max: {max:?} at edit {slowest}");
+    println!("max: edit that makes log row 1000: {thousandth:?}");
+    // merge:begin
     let started = Instant::now();
-    let merged = store.merge_due(Duration::ZERO).unwrap();
-    println!("merged later: {merged}, in {:?}", started.elapsed());
+    let merge = store.prepare_merge(P).unwrap();
+    println!("merged later: built in {:?}", started.elapsed());
+    let started = Instant::now();
+    let done = merge.map(|m| store.commit_merge(m).unwrap());
+    println!(
+        "merged later: writer held {:?} ({done:?})",
+        started.elapsed()
+    );
+    // merge:end
 }

@@ -1644,3 +1644,83 @@ async fn a_waiting_merge_outlives_the_scene_in_memory_but_not_the_project() {
     assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 0);
     assert_eq!(count(&db, LOG), 0);
 }
+
+/// Numbering starts at 1 again once a merge has emptied the log and the scene is loaded again.
+#[tokio::test]
+async fn numbers_that_start_again_are_not_taken_for_rows_already_merged() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    let old = store.prepare_merge(P).unwrap().expect("a long log");
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    drop(store.take_idle(Duration::ZERO, None));
+    add(&store, 3).await;
+    let first: i64 = count(&db, "SELECT min(seq) FROM project_crdt_oplog");
+    assert_eq!(first, 1);
+    assert!(!store.commit_merge(old).unwrap());
+    assert_eq!(count(&db, LOG), 3);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn only_one_of_two_merges_of_a_project_is_stored() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    let one = store.prepare_merge(P).unwrap().expect("a long log");
+    add(&store, 1).await;
+    let two = store.prepare_merge(P).unwrap().expect("a long log");
+    assert!(store.commit_merge(one).unwrap());
+    assert!(!store.commit_merge(two).unwrap());
+    assert_eq!(count(&db, LOG), 1);
+    assert_reloads(&db, &store).await;
+}
+
+/// A restore or a replaced project may keep the snapshot and hold other rows.
+#[tokio::test]
+async fn a_merge_of_data_that_was_replaced_changes_nothing() {
+    for change in [
+        "UPDATE project_crdt_oplog SET update_blob = x'00' WHERE seq = 1",
+        "DELETE FROM project_crdt_oplog WHERE seq = 2",
+        "UPDATE project_crdt_state SET snapshot = x''",
+        "DELETE FROM projects",
+    ] {
+        let (db, store) = merged_store(2);
+        add(&store, 4).await;
+        let merge = store.prepare_merge(P).unwrap().expect("a long log");
+        db.writer().execute(change, []).unwrap();
+        let stored = || {
+            let sql = "SELECT (SELECT hex(snapshot) FROM project_crdt_state) || ' ' ||
+                (SELECT group_concat(seq || ':' || hex(update_blob)) FROM project_crdt_oplog)";
+            let read = |r: &rusqlite::Row| r.get::<_, Option<String>>(0);
+            db.writer().query_row(sql, [], read).unwrap()
+        };
+        let before = stored();
+        assert!(!store.commit_merge(merge).unwrap(), "{change}");
+        assert_eq!(stored(), before, "{change}");
+    }
+}
+
+#[tokio::test]
+async fn a_merged_snapshot_loads_as_the_snapshot_and_log_did() {
+    let (db, store) = merged_store(3);
+    let block = r#"[{"op":"create","kind":"NotebookDoc","client_id":"n"},
+        {"op":"create","kind":"RichBlock","parent":"$n","text":"see [[wikilink:g-1]]"}]"#;
+    for _ in 0..3 {
+        store
+            .write_ops(P, &ops(block), Origin::Local)
+            .await
+            .unwrap();
+        add(&store, 1).await;
+    }
+    let loaded = || async {
+        let fresh = SceneStore::new(db.clone());
+        fresh
+            .read(P, |d| (d.get_deep_value(), d.oplog_vv(), project(d)))
+            .await
+            .unwrap()
+    };
+    let before = loaded().await;
+    assert!(!before.2 .1.is_empty(), "links");
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(count(&db, LOG), 0);
+    assert_eq!(loaded().await, before);
+}

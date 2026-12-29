@@ -135,11 +135,9 @@ type Slot = Arc<tokio::sync::Mutex<Option<Loaded>>>;
 #[doc(hidden)]
 pub struct Merge {
     project: String,
-    /// The snapshot the merge started from.
-    old: Vec<u8>,
+    /// The stored bytes that `snapshot` was built from.
+    from: StoredBytes,
     snapshot: Vec<u8>,
-    /// The last log row that `snapshot` holds.
-    covered: i64,
 }
 
 /// A scene on its way out of memory.
@@ -196,6 +194,7 @@ pub struct WriteOutcome {
 }
 
 /// The stored bytes of a scene, copied out so that the import holds no connection.
+#[derive(Clone)]
 struct StoredBytes {
     /// Snapshot and peer of `project_crdt_state`.
     state: Option<(Vec<u8>, i64)>,
@@ -741,57 +740,60 @@ impl SceneStore {
         failed.map(|()| merged)
     }
 
-    #[doc(hidden)]
     /// Builds the merged snapshot from what is stored, without the project's lock: edits go on.
     /// None when the log is short.
     #[doc(hidden)]
     pub fn prepare_merge(&self, project: &str) -> Result<Option<Merge>, SceneError> {
-        let stored = self.stored_bytes(project)?;
-        let (Some((old, _)), Some(&(covered, _))) = (&stored.state, stored.oplog.last()) else {
-            return Ok(None);
-        };
-        if (stored.oplog.len() as i64) < self.compact_after {
+        let from = self.stored_bytes(project)?;
+        if from.state.is_none() || (from.oplog.len() as i64) < self.compact_after {
             return Ok(None);
         }
-        let (old, covered) = (old.clone(), covered);
-        let snapshot = load(stored)?
+        let snapshot = load(from.clone())?
             .doc
             .export(ExportMode::Snapshot)
             .map_err(|e| storage(format!("{e:?}")))?;
         Ok(Some(Merge {
             project: project.to_owned(),
-            old,
+            from,
             snapshot,
-            covered,
         }))
     }
 
-    /// Stores a merged snapshot and drops the rows it holds; later rows stay. False when the
-    /// stored snapshot is no longer the one the merge started from.
+    /// Stores a merged snapshot and drops the rows it holds; later rows stay. False when what it
+    /// was built from is no longer stored.
     #[doc(hidden)]
     pub fn commit_merge(&self, merge: Merge) -> Result<bool, SceneError> {
         let fault = *lock(&self.fault);
+        let Merge {
+            project,
+            from,
+            snapshot,
+        } = merge;
+        let Some(&(covered, _)) = from.oplog.last() else {
+            return Ok(false);
+        };
         self.db
             .write(|conn| -> Result<bool, TxError> {
-                // INV: every merge changes the snapshot, and without one the log only grows. So
-                // an unchanged snapshot means that rows up to `covered` are those it was built
-                // from. `updated_at` stays the time of the last edit the snapshot holds.
-                let same = conn.execute(
-                    "UPDATE project_crdt_state SET snapshot = ?2, updated_at = COALESCE(
-                       (SELECT max(created_at) FROM project_crdt_oplog
-                         WHERE project_id = ?1 AND seq <= ?4), updated_at)
-                      WHERE project_id = ?1 AND snapshot = ?3",
-                    params![merge.project, merge.snapshot, merge.old, merge.covered],
-                )?;
-                if same == 0 {
+                // INV: the rows dropped here are exactly those the snapshot holds. The numbers
+                // alone do not say so: they start again after a merge and a load, and a restore
+                // can bring back the same snapshot with other rows. So the bytes are compared.
+                let now = read_stored(conn, &project)?;
+                if now.state != from.state || !now.oplog.starts_with(&from.oplog) {
                     return Ok(false);
                 }
+                // `updated_at` stays the time of the last edit that the snapshot holds.
+                conn.execute(
+                    "UPDATE project_crdt_state SET snapshot = ?2, updated_at = (SELECT max(created_at)
+                       FROM project_crdt_oplog WHERE project_id = ?1 AND seq <= ?3)
+                      WHERE project_id = ?1",
+                    params![project, snapshot, covered],
+                )?;
                 if fault == Some(Fault::MidCompaction) {
                     return Err(TxError(storage("injected fault mid compaction")));
                 }
                 conn.execute(
                     "DELETE FROM project_crdt_oplog WHERE project_id = ?1 AND seq <= ?2",
-                    params![merge.project, merge.covered],
+                    params![project, covered],
                 )?;
                 Ok(true)
             })
