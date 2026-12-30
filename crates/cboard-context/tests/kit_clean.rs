@@ -101,7 +101,8 @@ async fn follows_the_pages_of_a_check_as_text_and_json() {
     assert_eq!(done, Ok(()));
     assert_eq!(
         out,
-        "a  revision 2  decision  decided  Old choice\n  by b  decision  New choice\n\
+        "supersededActive: 2\n\
+         a  revision 2  decision  decided  Old choice\n  by b  decision  New choice\n\
          c  revision 1  task  -  Gone\n  files src/x.rs\n"
     );
     assert_eq!(mock.requests().len(), 3);

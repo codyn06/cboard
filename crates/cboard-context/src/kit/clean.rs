@@ -219,8 +219,9 @@ pub async fn clean_in(
     if args.json {
         return writeln!(stdout, "{data}").map_err(written);
     }
-    if args.check.is_some() {
+    if let Some(check) = &args.check {
         let items = data["items"].as_array().ok_or("the reply has no items")?;
+        writeln!(stdout, "{check}: {}", items.len()).map_err(written)?;
         for found in items {
             writeln!(stdout, "{}", item(found)).map_err(written)?;
         }
