@@ -23,14 +23,14 @@ pub const fn device() -> Device {
 }
 
 const fn device_for(mobile: bool) -> Device {
-    let _ = mobile;
+    let all = !mobile;
     Device {
-        tray: true,
-        updates: true,
-        cli_tool: true,
-        several_windows: true,
-        reveal_in_folder: true,
-        folders: true,
+        tray: all,
+        updates: all,
+        cli_tool: all,
+        several_windows: all,
+        reveal_in_folder: all,
+        folders: all,
     }
 }
 
