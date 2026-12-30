@@ -1,6 +1,11 @@
 //! `ServerConfig::start_background = false` builds an `AppState` that only answers in-process calls
 //! (`cboard mcp` without a running server): no relay loops and no legacy scene catch-up.
 
+#[cfg(feature = "pdf")]
+#[allow(dead_code)]
+#[path = "common/pdf.rs"]
+mod pdf_fixture;
+
 use cboard_core::seams::{Clock, SystemClock, SystemIdGen};
 use cboard_server::{app::AppState, build_app_with_state, ensure_local_user, ServerConfig};
 use cboard_storage::{projects, Db};
@@ -194,4 +199,20 @@ async fn a_start_clears_up_an_unfinished_import() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+#[cfg(feature = "pdf")]
+#[tokio::test]
+async fn idle_pdf_caches_are_emptied() {
+    let dir = tempfile::tempdir().unwrap();
+    let (st, _) = server(dir.path(), &[], Duration::from_millis(100));
+    let bytes = Arc::new(pdf_fixture::tiny_pdf(&[(100.0, 100.0)]));
+    let doc = cboard_server::pdf::parse(bytes).unwrap();
+    st.pdf.keep_doc("a", Arc::new(doc));
+    assert!(st.pdf.cached_bytes() > 0);
+    until("the PDF caches emptied", || st.pdf.cached_bytes() == 0).await;
+
+    let weak = Arc::downgrade(&st);
+    drop(st);
+    until("the server's end", || weak.strong_count() == 0).await;
 }
