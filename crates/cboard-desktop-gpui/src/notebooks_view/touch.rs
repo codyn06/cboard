@@ -2,9 +2,9 @@
 //! otherwise gpui turns its drag into a scroll.
 
 use super::*;
-use crate::touch_input::{draw_with_finger, layer, set_stroking};
+use crate::touch_input::{draw_with_finger, gestures, set_stroking, Gesture};
 use cboard_canvas::pointer::{Action, Phase, Pointer, PointerKind, Router};
-use gpui_kit::{Modifiers, TouchDragEvent, TouchPhase};
+use gpui_kit::{canvas, DispatchPhase, HitboxBehavior, Modifiers};
 
 #[derive(Default)]
 pub(super) struct Touch {
@@ -35,48 +35,63 @@ impl NotebooksView {
     }
 
     pub(super) fn finger_layer(&self, page: String, cx: &mut Context<Self>) -> AnyElement {
-        layer(
-            cx,
-            move |view: &mut Self, ev, window, cx| view.finger_drag(&page, ev, window, cx),
-            |view, window| view.touch.pressed_by_touch = window.last_input_was_touch(),
+        let view = cx.entity();
+        // Hears of a press, a tap or a click, before the view's own elements do.
+        let presses = canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture && hitbox.is_hovered(window) {
+                        view.update(cx, |view, _| {
+                            view.touch.pressed_by_touch = window.last_input_was_touch()
+                        });
+                    }
+                });
+            },
         )
-        .into_any_element()
+        .absolute()
+        .size_full();
+        div()
+            .absolute()
+            .size_full()
+            .child(gestures(cx, move |view: &mut Self, gesture, _, cx| {
+                view.finger_gesture(&page, gesture, cx)
+            }))
+            .child(presses)
+            .into_any_element()
     }
 
-    fn finger_drag(
-        &mut self,
-        page: &str,
-        ev: &TouchDragEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if ev.phase == TouchPhase::Started {
+    /// Claims the drag it draws with.
+    fn finger_gesture(&mut self, page: &str, gesture: &Gesture, cx: &mut Context<Self>) -> bool {
+        if let Gesture::DragStart { from, at } = *gesture {
             let inks = self.editable && self.active_tool().inks() && !self.space_down;
             if !inks || !draw_with_finger(cx) {
-                return;
+                return false;
             }
-            // Claimed, so the page does not scroll under the stroke.
-            window.prevent_default();
             self.touch.pressed_by_touch = false;
             let mut router = Router::default();
             router.finger_draws = true;
             self.touch.finger = Some((page.to_owned(), router));
             set_stroking(cx, true);
-            self.feed_finger(Phase::Down, ev.start_position, cx);
-            self.feed_finger(Phase::Move, ev.position, cx);
-            return;
+            self.feed_finger(Phase::Down, from, cx);
+            self.feed_finger(Phase::Move, at, cx);
+            // Claimed, so the page does not scroll under the stroke.
+            return true;
         }
         if self.touch.finger.as_ref().is_none_or(|f| f.0 != page) {
-            return;
+            return false;
         }
-        match ev.phase {
-            TouchPhase::Cancelled => self.feed_finger(Phase::Cancel, ev.position, cx),
-            TouchPhase::Ended => {
-                self.feed_finger(Phase::Move, ev.position, cx);
-                self.feed_finger(Phase::Up, ev.position, cx);
+        match *gesture {
+            // A dropped stroke has no use for where it was.
+            Gesture::DragCancel => self.feed_finger(Phase::Cancel, Point::default(), cx),
+            Gesture::DragEnd(at) => {
+                self.feed_finger(Phase::Move, at, cx);
+                self.feed_finger(Phase::Up, at, cx);
             }
-            _ => self.feed_finger(Phase::Move, ev.position, cx),
+            Gesture::DragMove(at) => self.feed_finger(Phase::Move, at, cx),
+            _ => {}
         }
+        false
     }
 
     fn feed_finger(&mut self, phase: Phase, at: Point<Pixels>, cx: &mut Context<Self>) {

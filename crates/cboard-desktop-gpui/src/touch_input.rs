@@ -191,7 +191,8 @@ pub(crate) fn gestures<V: 'static>(
                 let at = ev.position;
                 if ev.phase == TouchPhase::Started {
                     let from = ev.start_position;
-                    if over.is_hovered(window) && drag(Gesture::DragStart { from, at }, window, cx) {
+                    if over.is_hovered(window) && drag(Gesture::DragStart { from, at }, window, cx)
+                    {
                         window.prevent_default();
                         let finger = cx.default_global::<Finger>();
                         finger.claimed = true;
@@ -256,39 +257,6 @@ pub(crate) fn gestures<V: 'static>(
                     if ev.click_count == 2 {
                         tap(Gesture::DoubleTap(ev.position), window, cx);
                     }
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_full()
-}
-
-/// Lies over a view and hands it the touches that start there, not those on something that covers
-/// it. `drag` claims one with `window.prevent_default()`; `press` hears of a press, a tap or a
-/// click, before the view's own elements do.
-pub(crate) fn layer<V: 'static>(
-    cx: &mut Context<V>,
-    drag: impl Fn(&mut V, &TouchDragEvent, &mut Window, &mut Context<V>) + 'static,
-    press: fn(&mut V, &mut Window),
-) -> impl IntoElement {
-    let view = cx.entity();
-    let drag = Rc::new(drag);
-    canvas(
-        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-        move |_, hitbox, window, _| {
-            let (dragged, pressed) = (view.clone(), view.clone());
-            let drag = drag.clone();
-            let over = hitbox.clone();
-            window.on_mouse_event(move |ev: &TouchDragEvent, phase, window, cx| {
-                let starts = ev.phase == TouchPhase::Started;
-                if phase == DispatchPhase::Bubble && (!starts || over.is_hovered(window)) {
-                    dragged.update(cx, |view, cx| drag(view, ev, window, cx));
-                }
-            });
-            window.on_mouse_event(move |_: &MouseDownEvent, phase, window, cx| {
-                if phase == DispatchPhase::Capture && hitbox.is_hovered(window) {
-                    pressed.update(cx, |view, _| press(view, window));
                 }
             });
         },
@@ -439,11 +407,7 @@ mod tests {
         let here = at(100., 100.);
         touch(cx, TouchPhase::Started, here);
         touch(cx, TouchPhase::Cancelled, here);
-        assert_eq!(
-            heard(&view, cx)[1..],
-            [Gesture::DragCancel],
-            "and no tap"
-        );
+        assert_eq!(heard(&view, cx)[1..], [Gesture::DragCancel], "and no tap");
     }
 
     #[gpui_kit::test]
