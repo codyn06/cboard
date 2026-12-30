@@ -160,3 +160,29 @@ jobs:
           cargo check --workspace --exclude cboard-desktop-gpui --all-targets --target ${{ matrix.target }}
           cargo nextest run -p cboard-context -p cboard-cli -p cboard-desktop-gpui --no-fail-fast --target ${{ matrix.target }} \
             -E 'package(cboard-context) + package(cboard-cli) + (package(cboard-desktop-gpui) & kind(lib))'
+
+  # Checks the shared part of the app only (the library) for iOS. It builds no app and runs no test,
+  # and it is not a required check.
+  ios:
+    name: ios (shared part)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      # Override the local Windows toolchain file so the runner uses native stable macOS.
+      RUSTUP_TOOLCHAIN: stable
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: aarch64-apple-ios
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@e9d7b9f1e587218970671bac74e5511ed9506e6a # v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo check -p cboard-desktop-gpui --lib --target aarch64-apple-ios

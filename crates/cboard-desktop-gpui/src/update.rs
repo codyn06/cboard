@@ -5,13 +5,17 @@
 //! INV: nothing is downloaded or installed without a click, and it is installed only when the app
 //! ends because the user chose to restart.
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use crate::install::{Restart, Tools};
 use crate::{
-    install::{self, Restart, Target, Tools},
+    install::{self, Target},
     lifecycle,
 };
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use cboard_release::update::{DOWNLOAD_BASE, PUBLIC_KEY};
 use cboard_release::{
     fetch_latest, is_older,
-    update::{self, Downloaded, Error, Source, DOWNLOAD_BASE, PUBLIC_KEY},
+    update::{self, Downloaded, Error, Source},
 };
 use gpui_kit::{
     assets::IconName as AssetIcon,
@@ -22,12 +26,9 @@ use gpui_kit::{
     div, px, AnyElement, App, AppContext as _, Context, Entity, Global, IntoElement as _,
     ParentElement as _, Styled as _,
 };
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use std::{ffi::OsString, path::Path, process::Command};
+use std::{path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
 pub const DOWNLOAD_URL: &str = "https://codyn06.github.io/cboard/";
@@ -70,6 +71,7 @@ pub struct SelfUpdate {
     pub target: Target,
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl SelfUpdate {
     /// None when only the download page can update this copy.
     pub fn detect(data_dir: &Path) -> Option<Self> {
@@ -119,6 +121,7 @@ pub struct PendingRestart {
     pub note: PathBuf,
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl PendingRestart {
     /// Installs and starts what opens the app again. The server and the instance lock are gone.
     fn run(self) {
@@ -159,6 +162,7 @@ impl PendingRestart {
     }
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 /// The arguments to open the app with again: a relative data folder is resolved from here, because
 /// the new process may start in another folder.
 pub(crate) fn restart_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
@@ -201,6 +205,7 @@ pub fn take_confirmed(cx: &mut App) -> Option<PendingRestart> {
     Some(cx.remove_global::<Pending>().restart)
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 /// The last thing the app does.
 pub fn install_on_exit(cx: &mut App) {
     if let Some(restart) = take_confirmed(cx) {

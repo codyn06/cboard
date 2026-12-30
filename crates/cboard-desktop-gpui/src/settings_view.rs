@@ -1,5 +1,6 @@
 use crate::{
     cli_tool::keeper as cli_tool,
+    device::{device, Device},
     model::SettingsSection,
     prefs::ThemePreference,
     shell_view::CboardApp,
@@ -63,8 +64,34 @@ pub fn new_workspace_input(window: &mut Window, cx: &mut Context<CboardApp>) -> 
     cx.new(|cx| InputState::new(window, cx).placeholder("Absolute path to a git checkout…"))
 }
 
+/// The parts of Settings that not every device has.
+struct Parts {
+    tray: bool,
+    updates: bool,
+    cli_tool: bool,
+    /// The repository binding, which has a section of its own.
+    folders: bool,
+}
+
+impl Parts {
+    fn has_section(&self, section: SettingsSection) -> bool {
+        section != SettingsSection::Workspace || self.folders
+    }
+}
+
+fn parts_for(device: Device, embedded_server: bool) -> Parts {
+    Parts {
+        // It keeps the embedded server running.
+        tray: device.tray && embedded_server,
+        updates: device.updates,
+        cli_tool: device.cli_tool,
+        folders: device.folders,
+    }
+}
+
 pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>) -> AnyElement {
     let p = props.palette;
+    let parts = parts_for(device(), props.embedded_server);
 
     div()
         .id("settings-surface")
@@ -73,7 +100,7 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
         .bg(p.bg_app)
         .flex()
         .overflow_hidden()
-        .child(render_settings_nav(p, props.active_section, cx))
+        .child(render_settings_nav(p, props.active_section, &parts, cx))
         .child(
             div()
                 .id("settings-body")
@@ -87,12 +114,18 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
                 .flex()
                 .flex_col()
                 .child(settings_row(render_settings_header(p, &props), 28.0, 0.0))
-                .child(settings_row(render_general_card(p, &props, cx), 18.0, 0.0))
                 .child(settings_row(
-                    render_workspace_card(p, &props, cx),
+                    render_general_card(p, &props, &parts, cx),
                     18.0,
                     0.0,
                 ))
+                .when(parts.folders, |this| {
+                    this.child(settings_row(
+                        render_workspace_card(p, &props, cx),
+                        18.0,
+                        0.0,
+                    ))
+                })
                 .child(settings_row(
                     render_appearance_card(p, &props, cx),
                     18.0,
@@ -124,6 +157,7 @@ fn settings_row(child: AnyElement, top_pad: f32, bottom_pad: f32) -> AnyElement 
 fn render_settings_nav(
     p: Palette,
     active: SettingsSection,
+    parts: &Parts,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     div()
@@ -146,33 +180,38 @@ fn render_settings_nav(
                 .text_color(p.text_3)
                 .child("SETTINGS"),
         )
-        .children(SettingsSection::ALL.into_iter().map(|(sec, label)| {
-            let is_active = sec == active;
-            div()
-                .id(format!("settings-nav-{label}"))
-                .test_support()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .bg(if is_active {
-                    p.accent_soft
-                } else {
-                    p.surface_sidebar
-                })
-                .hover(|st| if is_active { st } else { st.bg(p.surface_2) })
-                .text_size(px(13.0))
-                .font_weight(if is_active {
-                    gpui_kit::FontWeight::MEDIUM
-                } else {
-                    gpui_kit::FontWeight::NORMAL
-                })
-                .text_color(if is_active { p.accent_text } else { p.text_2 })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_settings_section(sec, cx);
-                }))
-                .child(label)
-        }))
+        .children(
+            SettingsSection::ALL
+                .into_iter()
+                .filter(|(sec, _)| parts.has_section(*sec))
+                .map(|(sec, label)| {
+                    let is_active = sec == active;
+                    div()
+                        .id(format!("settings-nav-{label}"))
+                        .test_support()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .bg(if is_active {
+                            p.accent_soft
+                        } else {
+                            p.surface_sidebar
+                        })
+                        .hover(|st| if is_active { st } else { st.bg(p.surface_2) })
+                        .text_size(px(13.0))
+                        .font_weight(if is_active {
+                            gpui_kit::FontWeight::MEDIUM
+                        } else {
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .text_color(if is_active { p.accent_text } else { p.text_2 })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_settings_section(sec, cx);
+                        }))
+                        .child(label)
+                }),
+        )
         .into_any_element()
 }
 
@@ -254,6 +293,7 @@ fn badge(p: Palette, label: impl Into<String>, tone: gpui_kit::Hsla) -> AnyEleme
 fn render_general_card(
     p: Palette,
     props: &SettingsViewProps<'_>,
+    parts: &Parts,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let mode_label = if props.embedded_server {
@@ -381,17 +421,20 @@ fn render_general_card(
             props.copies.as_ref().filter(|_| props.data_dir.is_some()),
             |this, (last, error)| this.child(render_copies_row(p, *last, error.as_deref(), cx)),
         )
-        .when(props.embedded_server, |this| {
-            this.child(render_tray_row(p, props, cx))
+        .when(parts.tray, |this| this.child(render_tray_row(p, props, cx)))
+        .when(parts.updates, |this| {
+            this.child(render_update_row(p, props, cx))
         })
-        .child(render_update_row(p, props, cx))
         .when(crate::touch_input::REPORTED, |this| {
             this.child(render_finger_row(p, props, cx))
         })
-        .child(render_auto_update_row(p, props, cx))
-        .when_some(props.cli_tool.as_ref(), |this, tool| {
-            this.child(render_cli_tool_row(p, tool, cx))
-        });
+        .when(parts.updates, |this| {
+            this.child(render_auto_update_row(p, props, cx))
+        })
+        .when_some(
+            props.cli_tool.as_ref().filter(|_| parts.cli_tool),
+            |this, tool| this.child(render_cli_tool_row(p, tool, cx)),
+        );
 
     section_card(
         p,
@@ -1293,6 +1336,37 @@ fn render_server_mcp_card(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_has_every_part_of_settings() {
+        let parts = parts_for(device(), true);
+        assert!(parts.tray && parts.updates && parts.cli_tool && parts.folders);
+        for (section, _) in SettingsSection::ALL {
+            assert!(parts.has_section(section));
+        }
+        // The tray keeps the embedded server running; without one there is nothing to keep.
+        assert!(!parts_for(device(), false).tray);
+    }
+
+    #[test]
+    fn a_device_without_them_shows_no_such_rows_and_no_repository_binding() {
+        let none = Device {
+            tray: false,
+            updates: false,
+            cli_tool: false,
+            several_windows: false,
+            reveal_in_folder: false,
+            folders: false,
+        };
+        let parts = parts_for(none, true);
+        assert!(!parts.tray && !parts.updates && !parts.cli_tool && !parts.folders);
+        for (section, _) in SettingsSection::ALL {
+            assert_eq!(
+                parts.has_section(section),
+                section != SettingsSection::Workspace
+            );
+        }
+    }
 
     #[test]
     fn relay_status_names_every_state() {
