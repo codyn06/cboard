@@ -28,7 +28,7 @@ use cboard_storage::{
     access::{self, Principal},
     graph::{
         contributions::get_contribution_status,
-        read::{GraphQuery, Reader},
+        read::{change_cursor_after, GraphQuery, Reader},
         GResult,
     },
     workspaces,
@@ -602,7 +602,11 @@ async fn graph_changed_since(st: &Arc<AppState>, p: Principal, id: String, a: Ar
         .into();
     }
     let head = r["head"].as_i64().unwrap_or(0);
-    let at = |n: usize| format!("{head}:{}", offset + n);
+    let changes = r["changes"].as_array().cloned().unwrap_or_default();
+    let at = |n: usize| {
+        let at = i64::try_from(offset.saturating_add(n)).unwrap_or(i64::MAX);
+        change_cursor_after(head, at, n.checked_sub(1).and_then(|i| changes.get(i)))
+    };
     Ok(fit_list(
         r,
         &List {

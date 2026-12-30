@@ -112,6 +112,8 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let principal = Principal::Human { id: call.actor() };
     let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
     let project_id = id.clone();
+    // Before the rows, so that it is never newer than them.
+    let revision = call.st.scene.revision(&id);
     let mut body = blocking(&call.st, move |st| {
         st.read(|conn| {
             let mut args: Vec<SqlValue> = vec![SqlValue::Text(id.clone())];
@@ -203,6 +205,7 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
         }
     }
     body["styles"] = json!(styles);
+    body["revision"] = json!(revision);
     Ok(Reply::ok(body))
 }
 
@@ -297,9 +300,10 @@ pub async fn pages(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let principal = Principal::Human { id: call.actor() };
     let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
+    let revision = call.st.scene.revision(&id);
     let body = blocking(&call.st, move |st| {
         st.read(|conn| {
-            let mut body = json!({});
+            let mut body = json!({"revision": revision});
             add_page_lists(conn, &id, &mut body)?;
             Ok(body)
         })
@@ -325,7 +329,8 @@ async fn write(st: &AppState, project: &str, ops: &[SceneOp]) -> ApiResult<Value
     if !out.update.is_empty() {
         st.scene_committed(project);
     }
-    Ok(json!({"applied": ops.len(), "created": out.created}))
+    Ok(json!({"applied": ops.len(), "created": out.created,
+        "revision": out.revision, "previousRevision": out.previous_revision}))
 }
 
 /// `POST /v1/projects/:id/scene/ops`: a JSON array of scene operations, applied atomically.

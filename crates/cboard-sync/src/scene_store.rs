@@ -6,6 +6,9 @@
 //! one SQLite transaction. Only then does the document go back. An error at any step drops it, and
 //! the next use loads it from SQLite again, so memory and SQLite never diverge.
 //!
+//! The update log is merged into the snapshot outside the edits (#460): [`SceneStore::merge_due`]
+//! does it for a project that has been quiet. Only a log at its cap is merged by an edit.
+//!
 //! The projection is worked out from what the document reports as changed (#424). It is built in
 //! full, and compared with every stored row, on the first write after a load.
 
@@ -24,10 +27,14 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
 };
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Oplog entries folded into the snapshot once this many accumulate.
 pub const COMPACT_AFTER: i64 = 1000;
+
+/// A log this many times [`COMPACT_AFTER`] long is merged by the edit that reaches it, so that it
+/// cannot grow without end when no quiet time comes.
+const CAP_FACTOR: i64 = 4;
 
 /// Loro peer used only for the deterministic first legacy import of a never-shared project, so
 /// re-running it reproduces identical ops. Local edits always use the project's random peer.
@@ -124,6 +131,15 @@ struct Loaded {
 
 type Slot = Arc<tokio::sync::Mutex<Option<Loaded>>>;
 
+/// A merged snapshot that is not stored yet.
+#[doc(hidden)]
+pub struct Merge {
+    project: String,
+    /// The stored bytes that `snapshot` was built from.
+    from: StoredBytes,
+    snapshot: Vec<u8>,
+}
+
 /// A scene on its way out of memory.
 pub struct IdleScene(#[allow(dead_code)] Loaded);
 
@@ -152,11 +168,17 @@ pub struct SceneStore {
     db: Arc<Db>,
     slots: Mutex<HashMap<String, Slot>>,
     compact_after: i64,
+    /// Projects whose log is to be merged, with the time of their last edit.
+    unmerged: Mutex<HashMap<String, Instant>>,
     fault: Mutex<Option<Fault>>,
     /// Projections built in full so far (lets tests see that a small write does not build one).
     full_projections: AtomicU64,
     /// Remote imports rejected so far (lets tests wait for a rejection instead of sleeping).
     rejected_remote: AtomicU64,
+    /// The number of each project's last stored write, and the next one to give out. In memory
+    /// only: see [`SceneStore::revision`].
+    revisions: Mutex<HashMap<String, u64>>,
+    next_revision: AtomicU64,
 }
 
 /// Result of one committed write.
@@ -165,10 +187,24 @@ pub struct WriteOutcome {
     pub created: Vec<Created>,
     /// Loro update bytes this write added (empty when nothing changed).
     pub update: Vec<u8>,
+    /// The project's number after this write, and right before it (the same when nothing
+    /// changed). See [`SceneStore::revision`].
+    pub revision: u64,
+    pub previous_revision: u64,
 }
 
-fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
-    let row: Option<(Vec<u8>, i64)> = conn
+/// The stored bytes of a scene, copied out so that the import holds no connection.
+#[derive(Clone)]
+struct StoredBytes {
+    /// Snapshot and peer of `project_crdt_state`.
+    state: Option<(Vec<u8>, i64)>,
+    /// The oplog in order of `seq`.
+    oplog: Vec<(i64, Vec<u8>)>,
+}
+
+/// Two selects: `conn` is in a transaction, or is the writer, so that both see the same state.
+fn read_stored(conn: &Connection, project: &str) -> Result<StoredBytes, SceneError> {
+    let state: Option<(Vec<u8>, i64)> = conn
         .query_row(
             "SELECT snapshot, peer_id FROM project_crdt_state WHERE project_id = ?1",
             [project],
@@ -176,6 +212,21 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
         )
         .optional()
         .map_err(storage)?;
+    let mut st = conn
+        .prepare(
+            "SELECT seq, update_blob FROM project_crdt_oplog WHERE project_id = ?1 ORDER BY seq",
+        )
+        .map_err(storage)?;
+    let oplog = st
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(storage)?
+        .collect::<Result<_, _>>()
+        .map_err(storage)?;
+    Ok(StoredBytes { state, oplog })
+}
+
+fn load(stored: StoredBytes) -> Result<Loaded, SceneError> {
+    let StoredBytes { state: row, oplog } = stored;
     let doc = LoroDoc::new();
     let (peer, persisted) = match &row {
         Some((_, p)) => (*p as u64, true),
@@ -189,19 +240,8 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
             doc.import(snap).map_err(|e| storage(format!("{e:?}")))?;
         }
     }
-    let mut st = conn
-        .prepare(
-            "SELECT seq, update_blob FROM project_crdt_oplog WHERE project_id = ?1 ORDER BY seq",
-        )
-        .map_err(storage)?;
     let mut last_seq = 0;
-    let rows = st
-        .query_map([project], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Vec<u8>>(1)?))
-        })
-        .map_err(storage)?;
-    for row in rows {
-        let (seq, blob) = row.map_err(storage)?;
+    for (seq, blob) in oplog {
         doc.import(&blob).map_err(|e| storage(format!("{e:?}")))?;
         last_seq = seq;
     }
@@ -227,7 +267,7 @@ fn load(conn: &Connection, project: &str) -> Result<Loaded, SceneError> {
 
 /// The stored scene of a project, read on `conn`; None when it has none.
 pub fn stored_doc(conn: &Connection, project: &str) -> Result<Option<LoroDoc>, SceneError> {
-    let loaded = load(conn, project)?;
+    let loaded = load(read_stored(conn, project)?)?;
     Ok((loaded.persisted || loaded.last_seq > 0).then_some(loaded.doc))
 }
 
@@ -484,9 +524,19 @@ impl SceneStore {
             db,
             slots: Mutex::new(HashMap::new()),
             compact_after: COMPACT_AFTER,
+            unmerged: Mutex::new(HashMap::new()),
             fault: Mutex::new(None),
             full_projections: AtomicU64::new(0),
             rejected_remote: AtomicU64::new(0),
+            revisions: Mutex::new(HashMap::new()),
+            // A new process starts past every number of the one before it (below 2^53, so that
+            // JSON keeps it exact).
+            next_revision: AtomicU64::new(
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_millis() as u64)
+                    * 1000,
+            ),
         }
     }
 
@@ -513,17 +563,48 @@ impl SceneStore {
         project: &str,
     ) -> Result<&'a mut Loaded, SceneError> {
         if guard.is_none() {
-            let conn = self.db.writer();
-            *guard = Some(load(&conn, project)?);
+            // INV: every write of this project's stored scene holds its slot lock, as the caller
+            // does, so nothing can be stored between this read and the first edit.
+            *guard = Some(load(self.stored_bytes(project)?)?);
         }
         let loaded = guard.as_mut().expect("loaded above");
         loaded.last_used = Instant::now();
         Ok(loaded)
     }
 
+    /// Read on a read-only connection, so that a load does not keep writes waiting.
+    fn stored_bytes(&self, project: &str) -> Result<StoredBytes, SceneError> {
+        match self.db.reader() {
+            Ok(conn) => {
+                let tx = conn.unchecked_transaction().map_err(storage)?;
+                read_stored(&tx, project)
+            }
+            // A database in memory has the writer only.
+            Err(DbError::Setup(_)) => read_stored(&self.db.writer(), project),
+            Err(e) => Err(storage(e)),
+        }
+    }
+
+    /// A number that stands for what is stored of the project: it grows with every stored
+    /// write and never comes back. Taken before a read, it is never newer than what was read.
+    pub fn revision(&self, project: &str) -> u64 {
+        *lock(&self.revisions)
+            .entry(project.to_ascii_lowercase())
+            .or_insert_with(|| self.next_revision.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// Call under the project's lock, after its write is committed.
+    fn bump(&self, project: &str) -> u64 {
+        let next = self.next_revision.fetch_add(1, Ordering::Relaxed);
+        lock(&self.revisions).insert(project.to_ascii_lowercase(), next);
+        next
+    }
+
     /// Drops the document of a deleted project: its id can come back with an imported file.
     pub fn forget(&self, project: &str) {
         lock(&self.slots).remove(&project.to_ascii_lowercase());
+        lock(&self.revisions).remove(&project.to_ascii_lowercase());
+        lock(&self.unmerged).remove(&project.to_ascii_lowercase());
     }
 
     /// Read access to the current document (under the project lock).
@@ -633,6 +714,92 @@ impl SceneStore {
         freed
     }
 
+    /// Merges the long logs of the projects that had no edit for `quiet`. Returns how many. It
+    /// takes long, but holds up writes only while it stores a result. A project that fails is
+    /// tried again after its next edit.
+    pub fn merge_due(&self, quiet: Duration) -> Result<usize, SceneError> {
+        let mut due = Vec::new();
+        lock(&self.unmerged).retain(|project, edited| {
+            let wait = edited.elapsed() < quiet;
+            if !wait {
+                due.push(project.clone());
+            }
+            wait
+        });
+        let (mut merged, mut failed) = (0, Ok(()));
+        for project in due {
+            let done = self.prepare_merge(&project).and_then(|m| match m {
+                Some(m) => self.commit_merge(m),
+                None => Ok(false),
+            });
+            match done {
+                Ok(done) => merged += usize::from(done),
+                Err(e) => failed = Err(e),
+            }
+        }
+        failed.map(|()| merged)
+    }
+
+    /// Builds the merged snapshot from what is stored, without the project's lock: edits go on.
+    /// None when the log is short.
+    #[doc(hidden)]
+    pub fn prepare_merge(&self, project: &str) -> Result<Option<Merge>, SceneError> {
+        let from = self.stored_bytes(project)?;
+        if from.state.is_none() || (from.oplog.len() as i64) < self.compact_after {
+            return Ok(None);
+        }
+        let snapshot = load(from.clone())?
+            .doc
+            .export(ExportMode::Snapshot)
+            .map_err(|e| storage(format!("{e:?}")))?;
+        Ok(Some(Merge {
+            project: project.to_owned(),
+            from,
+            snapshot,
+        }))
+    }
+
+    /// Stores a merged snapshot and drops the rows it holds; later rows stay. False when what it
+    /// was built from is no longer stored.
+    #[doc(hidden)]
+    pub fn commit_merge(&self, merge: Merge) -> Result<bool, SceneError> {
+        let fault = *lock(&self.fault);
+        let Merge {
+            project,
+            from,
+            snapshot,
+        } = merge;
+        let Some(&(covered, _)) = from.oplog.last() else {
+            return Ok(false);
+        };
+        self.db
+            .write(|conn| -> Result<bool, TxError> {
+                // INV: the rows dropped here are exactly those the snapshot holds. The numbers
+                // alone do not say so: they start again after a merge and a load, and a restore
+                // can bring back the same snapshot with other rows. So the bytes are compared.
+                let now = read_stored(conn, &project)?;
+                if now.state != from.state || !now.oplog.starts_with(&from.oplog) {
+                    return Ok(false);
+                }
+                // `updated_at` stays the time of the last edit that the snapshot holds.
+                conn.execute(
+                    "UPDATE project_crdt_state SET snapshot = ?2, updated_at = (SELECT max(created_at)
+                       FROM project_crdt_oplog WHERE project_id = ?1 AND seq <= ?3)
+                      WHERE project_id = ?1",
+                    params![project, snapshot, covered],
+                )?;
+                if fault == Some(Fault::MidCompaction) {
+                    return Err(TxError(storage("injected fault mid compaction")));
+                }
+                conn.execute(
+                    "DELETE FROM project_crdt_oplog WHERE project_id = ?1 AND seq <= ?2",
+                    params![project, covered],
+                )?;
+                Ok(true)
+            })
+            .map_err(|e| e.0)
+    }
+
     #[doc(hidden)]
     pub fn loaded_projects(&self) -> usize {
         let mut slots = lock(&self.slots);
@@ -684,6 +851,7 @@ impl SceneStore {
         change: impl FnOnce(&LoroDoc) -> Result<Vec<Created>, SceneError>,
     ) -> Result<WriteOutcome, SceneError> {
         self.ensure_loaded(guard, project)?;
+        let previous_revision = self.revision(project);
         // INV: the slot is empty while the document is ahead of SQLite, so an error or a panic
         // below leaves nothing behind that was not stored.
         let mut loaded = guard.take().expect("loaded above");
@@ -705,6 +873,8 @@ impl SceneStore {
             return Ok(WriteOutcome {
                 created,
                 update: Vec::new(),
+                revision: previous_revision,
+                previous_revision,
             });
         }
         let changed = self.project_change(&mut loaded)?;
@@ -716,7 +886,12 @@ impl SceneStore {
         loaded.last_seq = self.store(&loaded, project, origin, &update, &changed)?;
         loaded.persisted = true;
         *guard = Some(loaded);
-        Ok(WriteOutcome { created, update })
+        Ok(WriteOutcome {
+            created,
+            update,
+            revision: self.bump(project),
+            previous_revision,
+        })
     }
 
     /// Works out the rows the change reached and brings the backlinks of the document up to date.
@@ -749,7 +924,8 @@ impl SceneStore {
         let fault = *self.fault.lock().unwrap_or_else(|p| p.into_inner());
         let doc = &loaded.doc;
         let seq = loaded.last_seq + 1;
-        self.db
+        let mut long = false;
+        let next = self.db
             .write(|conn| -> Result<i64, TxError> {
             let mut next = seq;
             if !loaded.persisted {
@@ -773,7 +949,15 @@ impl SceneStore {
                 if fault == Some(Fault::AfterOplog) {
                     return Err(TxError(SceneError::Storage("injected fault after oplog".into())));
                 }
-                if seq >= self.compact_after {
+                let first: i64 = conn.query_row(
+                    "SELECT min(seq) FROM project_crdt_oplog WHERE project_id = ?1",
+                    [project],
+                    |r| r.get(0),
+                )?;
+                let rows = seq - first + 1;
+                long = rows >= self.compact_after;
+                if rows >= self.compact_after.saturating_mul(CAP_FACTOR) {
+                    long = false;
                     let snap = doc.export(ExportMode::Snapshot).map_err(|e| storage(format!("{e:?}")))?;
                     conn.execute(
                         "UPDATE project_crdt_state SET snapshot = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE project_id = ?1",
@@ -794,7 +978,11 @@ impl SceneStore {
             }
             Ok(next)
         })
-            .map_err(|e| e.0)
+            .map_err(|e| e.0)?;
+        if long {
+            lock(&self.unmerged).insert(project.to_ascii_lowercase(), Instant::now());
+        }
+        Ok(next)
     }
 }
 

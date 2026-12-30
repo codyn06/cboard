@@ -98,6 +98,7 @@ impl Ui {
                 title: "Page".into(),
             }],
             styles: Default::default(),
+            revision: None,
         };
         cx.update_window(self.window.into(), |_, _, cx| {
             self.app.update(cx, |app, cx| {

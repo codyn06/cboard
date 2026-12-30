@@ -59,6 +59,7 @@ fn open(cx: &mut TestAppContext, prefs_path: Option<std::path::PathBuf>) -> Ui {
             id: "page-1".into(),
             title: "One".into(),
         }],
+        revision: None,
     };
     let notebooks = serde_json::from_value(json!({"nodes": [
         {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},

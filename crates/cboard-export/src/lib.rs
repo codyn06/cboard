@@ -2,6 +2,8 @@
 //! page and how it looks; PNG and PDF are both made from the SVG, so the three agree.
 
 pub mod canvas;
+/// The rasteriser already linked here, for the desktop app.
+pub use resvg::tiny_skia;
 mod fonts;
 pub mod icons;
 mod pdf;

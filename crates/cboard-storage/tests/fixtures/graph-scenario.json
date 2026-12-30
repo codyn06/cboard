@@ -4103,48 +4103,6 @@
           "createdAt": "<ts>"
         },
         {
-          "id": "<uuid#22>",
-          "projectId": "<uuid:created-project>",
-          "revision": 1,
-          "type": "answers",
-          "from": "<uuid#18>",
-          "to": "<uuid#15>",
-          "properties": {},
-          "provenance": [
-            {
-              "ref": "https://example.org/golden",
-              "kind": "url"
-            }
-          ],
-          "derivation": "extracted",
-          "lifecycle": "active",
-          "createdBy": "<uuid#37>",
-          "contributionId": "golden-basic",
-          "graphRevision": 1,
-          "createdAt": "<ts>"
-        },
-        {
-          "id": "<uuid#23>",
-          "projectId": "<uuid:created-project>",
-          "revision": 1,
-          "type": "part_of",
-          "from": "<uuid#19>",
-          "to": "<uuid#18>",
-          "properties": {},
-          "provenance": [
-            {
-              "ref": "https://example.org/golden",
-              "kind": "url"
-            }
-          ],
-          "derivation": "extracted",
-          "lifecycle": "active",
-          "createdBy": "<uuid#37>",
-          "contributionId": "golden-basic",
-          "graphRevision": 1,
-          "createdAt": "<ts>"
-        },
-        {
           "id": "<uuid#28>",
           "projectId": "<uuid:created-project>",
           "revision": 1,

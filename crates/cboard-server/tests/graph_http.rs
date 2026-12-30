@@ -940,3 +940,49 @@ async fn graph_http_reads_legacy_inline_and_pointer_docs_nodes_alike() {
     let legacy = nodes.iter().find(|n| n["title"] == "Legacy guide").unwrap();
     assert!(legacy["properties"].get("pointer").is_none());
 }
+
+#[tokio::test]
+async fn graph_http_edges_by_layer_leave_out_edges_to_other_layers() {
+    let mut w = World::loaded().await;
+    let p = w.p.clone();
+    let nodes = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/query?limit=300"))
+        .await
+        .json();
+    let research: std::collections::HashSet<&str> = nodes["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["layer"] == "research")
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    let all = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/edges"))
+        .await
+        .json();
+    let all = all["edges"].as_array().unwrap();
+    let want: Vec<&serde_json::Value> = all
+        .iter()
+        .filter(|e| {
+            ["from", "to"]
+                .iter()
+                .all(|k| research.contains(e[k].as_str().unwrap()))
+        })
+        .map(|e| &e["id"])
+        .collect();
+    assert!(want.len() < all.len(), "the fixtures link across layers");
+    let page = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/edges?layers=research"))
+        .await
+        .json();
+    let got: Vec<&serde_json::Value> = page["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["id"])
+        .collect();
+    assert_eq!(got, want);
+}

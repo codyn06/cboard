@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 
+pub mod apply_ink;
+
 #[cfg(test)]
 mod pending_oracle;
 
@@ -109,11 +111,17 @@ impl NotebookState {
     /// Takes the `?root=<notebook>` read of the open notebook. Ignored when another notebook
     /// has been opened since the read began.
     pub fn apply_pages(&mut self, notebook: &str, resp: &SceneResponse) -> bool {
+        self.selection.notebook.as_deref() == Some(notebook)
+            && self.take_pages(notebook, resp.clone())
+    }
+
+    /// [`Self::apply_pages`] keeping `resp` itself as the held scene.
+    pub fn take_pages(&mut self, notebook: &str, resp: SceneResponse) -> bool {
         if self.selection.notebook.as_deref() != Some(notebook) {
             return false;
         }
         let open_ix = self.selected_page_index();
-        self.pages = notes::pages_of(resp, notebook);
+        self.pages = notes::pages_of(&resp, notebook);
         self.pages_truncated = resp.truncated;
         self.block_colors = resp
             .nodes
@@ -124,7 +132,7 @@ impl NotebookState {
                 valid_color(c).then(|| (n.id.clone(), c.to_owned()))
             })
             .collect();
-        self.scene = Some(resp.clone());
+        self.scene = Some(resp);
         let keep = self
             .selection
             .page
