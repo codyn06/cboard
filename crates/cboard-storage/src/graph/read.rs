@@ -511,17 +511,35 @@ impl<'a> Reader<'a> {
     /// [`Self::query_graph`] plus the ids of the returned nodes that were ranked as demoted, for a
     /// caller that shortens the page and must issue its own `nextCursor`.
     pub fn query_graph_ranked(&self, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
-        self.read(q.include_inactive, |s| query(s, q))
+        // Naming a lifecycle that is not `active` asks for inactive nodes.
+        let retired = q.lifecycles.iter().flatten().any(|l| l != "active");
+        self.read(q.include_inactive || retired, |s| query(s, q))
+    }
+
+    /// Several nodes, each as [`Self::get_node`] returns it, in the order asked, from one snapshot.
+    /// A repeated id is answered once.
+    /// INV: an id that is unknown or not visible is listed in `notFound` and never fails the others.
+    pub fn get_nodes(&self, node_ids: &[String], include_inactive: bool) -> GResult<Value> {
+        let mut ids = Vec::with_capacity(node_ids.len());
+        for id in node_ids {
+            let id = check_id(id)?;
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        self.read(include_inactive, |s| {
+            let (mut nodes, mut not_found) = (Vec::new(), Vec::new());
+            for id in &ids {
+                match visible_node(s, id)? {
+                    Some(node) => nodes.push(node_entry(s, node, id, None)?),
+                    None => not_found.push(Value::String(id.clone())),
+                }
+            }
+            Ok(json!({"nodes": nodes, "notFound": not_found}))
+        })
     }
 
     /// A node with its incident edges (`edge_cursor` pages the edges by id).
-    /// Several nodes, each as [`Self::get_node`] returns it, in the order asked.
-    /// INV: an id that is unknown or not visible is listed in `notFound` and never fails the others.
-    pub fn get_nodes(&self, node_ids: &[String], include_inactive: bool) -> GResult<Value> {
-        let _ = (node_ids, include_inactive);
-        Ok(json!({"nodes": [], "notFound": []}))
-    }
-
     pub fn get_node(
         &self,
         node_id: &str,
@@ -531,45 +549,9 @@ impl<'a> Reader<'a> {
         let node_id = check_id(node_id)?;
         let ecur = edge_cursor.map(check_id).transpose()?;
         self.read(include_inactive, |s| {
-            let extra = vec![
-                (":nodeid", text(&node_id)),
-                (":ecur", opt_text(ecur.as_deref())),
-            ];
-            let sql = graph_visibility(true, "1", "g.id=:nodeid", "", false)
-                + "SELECT * FROM n WHERE id=:nodeid";
-            let node = s
-                .rows(&sql, extra.clone(), node_json)?
-                .into_iter()
-                .next()
+            let node = visible_node(s, &node_id)?
                 .ok_or_else(|| GraphError::api(404, "not_found", "Node not found"))?;
-            let rows = s.edges_among(&node_edge_ids_sql(), extra, true, 301)?;
-            let truncated = rows.len() > 300;
-            let mut edges: Vec<Value> = rows.into_iter().take(300).collect();
-            let mut sizes: Vec<usize> = edges.iter().map(bytes).collect();
-            let mut truncated_now = truncated;
-            let rest = |t: bool| json!({"node": node, "edges": [], "truncated": t});
-            while total_size(&rest(truncated_now), &[&sizes]) > READ_BUDGET && !edges.is_empty() {
-                edges.pop();
-                sizes.pop();
-                truncated_now = true;
-            }
-            let mut out = Map::new();
-            out.insert("node".into(), node);
-            let last = edges.last().map(|e| id_of(e).to_owned());
-            out.insert("edges".into(), Value::Array(edges));
-            out.insert("truncated".into(), truncated_now.into());
-            if let (true, Some(l)) = (truncated_now, last) {
-                out.insert("nextEdgeCursor".into(), l.into());
-            }
-            let out = Value::Object(out);
-            if bytes(&out) > 75000 {
-                return Err(GraphError::api(
-                    413,
-                    "node_too_large",
-                    "Node exceeds read budget",
-                ));
-            }
-            Ok(out)
+            node_entry(s, node, &node_id, ecur.as_deref())
         })
     }
 
@@ -992,6 +974,47 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The head of one node, when the reader may see it.
+fn visible_node(s: &Session<'_>, node_id: &str) -> GResult<Option<Value>> {
+    let sql =
+        graph_visibility(true, "1", "g.id=:nodeid", "", false) + "SELECT * FROM n WHERE id=:nodeid";
+    let rows = s.rows(&sql, vec![(":nodeid", text(node_id))], node_json)?;
+    Ok(rows.into_iter().next())
+}
+
+/// `node` with a page of its incident edges, as `get_node` answers.
+fn node_entry(s: &Session<'_>, node: Value, node_id: &str, ecur: Option<&str>) -> GResult<Value> {
+    let extra = vec![(":nodeid", text(node_id)), (":ecur", opt_text(ecur))];
+    let rows = s.edges_among(&node_edge_ids_sql(), extra, true, 301)?;
+    let truncated = rows.len() > 300;
+    let mut edges: Vec<Value> = rows.into_iter().take(300).collect();
+    let mut sizes: Vec<usize> = edges.iter().map(bytes).collect();
+    let mut truncated_now = truncated;
+    let rest = |t: bool| json!({"node": node, "edges": [], "truncated": t});
+    while total_size(&rest(truncated_now), &[&sizes]) > READ_BUDGET && !edges.is_empty() {
+        edges.pop();
+        sizes.pop();
+        truncated_now = true;
+    }
+    let mut out = Map::new();
+    out.insert("node".into(), node);
+    let last = edges.last().map(|e| id_of(e).to_owned());
+    out.insert("edges".into(), Value::Array(edges));
+    out.insert("truncated".into(), truncated_now.into());
+    if let (true, Some(l)) = (truncated_now, last) {
+        out.insert("nextEdgeCursor".into(), l.into());
+    }
+    let out = Value::Object(out);
+    if bytes(&out) > 75000 {
+        return Err(GraphError::api(
+            413,
+            "node_too_large",
+            "Node exceeds read budget",
+        ));
+    }
+    Ok(out)
+}
+
 fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
     let (default_limit, max_limit, budget) = if q.skeleton {
         (500, SKELETON_LIMIT, SKELETON_BUDGET)
@@ -1048,6 +1071,9 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
         (":types", list(q.types.as_deref())),
         (":layers", list(q.layers.as_deref())),
         (":statuses", list(q.statuses.as_deref())),
+        (":lifecycles", list(q.lifecycles.as_deref())),
+        // Edges follow `include_inactive` alone: a lifecycle filter only chooses nodes.
+        (":einc", flag(q.include_inactive)),
         (":derivs", list(q.derivations.as_deref())),
         (":ckey", opt_text(q.client_key.as_deref())),
         (":ns", opt_text(q.namespace.as_deref())),
@@ -1082,11 +1108,12 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
     }
     let filters = |type_col: &str, layer_col: &str, with_ckey: bool| {
         let mut f = format!(
-            "{} AND {} AND {} AND {} AND (:ns IS NULL OR namespace=:ns)",
+            "{} AND {} AND {} AND {} AND {} AND (:ns IS NULL OR namespace=:ns)",
             in_list(type_col, ":types"),
             in_list(layer_col, ":layers"),
             in_list("status", ":statuses"),
             in_list("derivation", ":derivs"),
+            in_list("lifecycle", ":lifecycles"),
         );
         if with_ckey {
             f.push_str(" AND (:ckey IS NULL OR client_key=:ckey)");
@@ -1120,7 +1147,7 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
              walk(id, depth) AS (SELECT id, 0 FROM seeds UNION
                SELECT CASE WHEN e.from_id=w.id THEN e.to_id ELSE e.from_id END, w.depth+1
                FROM walk w JOIN e ON ((:dir<>'in' AND e.from_id=w.id) OR (:dir<>'out' AND e.to_id=w.id))
-               WHERE w.depth<:depth AND (:rels IS NULL OR e.type IN (SELECT value FROM json_each(:rels))))
+               WHERE w.depth<:depth AND (:einc OR e.lifecycle='active') AND (:rels IS NULL OR e.type IN (SELECT value FROM json_each(:rels))))
              SELECT *, (SELECT count(*) FROM seed_candidates)>100 AS seeds_truncated, {} AS demoted FROM n
              WHERE 1 AND {} AND id IN (SELECT id FROM walk) AND {}
              ORDER BY {}, id LIMIT :lim",
@@ -1132,11 +1159,12 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
         )
     } else {
         let mut nf = format!(
-            "{} AND {} AND {} AND {} AND (:ckey IS NULL OR g.client_key=:ckey) AND (:ns IS NULL OR g.namespace=:ns) AND (:nodeid IS NULL OR g.id=:nodeid)",
+            "{} AND {} AND {} AND {} AND {} AND (:ckey IS NULL OR g.client_key=:ckey) AND (:ns IS NULL OR g.namespace=:ns) AND (:nodeid IS NULL OR g.id=:nodeid)",
             in_list("g.type", ":types"),
             layer_filter("g.type"),
             in_list("g.status", ":statuses"),
             in_list("g.derivation", ":derivs"),
+            in_list("g.lifecycle", ":lifecycles"),
         );
         let lean = q.skeleton && text_q.is_none() && since.is_none();
         if text_q.is_none() && !lean {
@@ -1219,6 +1247,9 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
                 q.incident_edges,
                 docs,
             )?;
+            if !q.include_inactive {
+                all.retain(|e| e["lifecycle"] == "active");
+            }
             if !q.incident_edges || all.len() <= 600 || nodes.len() <= 1 {
                 break;
             }

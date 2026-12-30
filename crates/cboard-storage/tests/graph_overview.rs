@@ -8,7 +8,7 @@ use cboard_core::seams::{Clock, SystemClock};
 use cboard_storage::graph::read::{GraphQuery, Reader};
 use common::Fixture;
 use serde_json::{json, Value};
-use test_seed::{seed_id, seed_rows, SeedRow};
+use test_seed::{seed_edges, seed_id, seed_rows, SeedRow};
 
 /// Three active claims and two superseded ones.
 fn seeded() -> Fixture {
@@ -104,4 +104,75 @@ fn health_counts_nodes_by_type_lifecycle_and_status() {
         health["totals"]["storedRevisions"],
         json!({"nodes": 5, "edges": 0})
     );
+}
+
+#[test]
+fn the_lifecycle_filter_applies_to_text_since_and_depth_reads() {
+    let fx = seeded();
+    let ends = |a: usize, b: usize| (seed_id(0x66, a), seed_id(0x66, b));
+    let edges: Vec<_> = [ends(3, 4), ends(3, 0)]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (from, to))| (seed_id(0x68, i), from, to, "supports".to_owned()))
+        .collect();
+    fx.db
+        .write(|conn| seed_edges(conn, &fx.project, &fx.actor, &edges))
+        .unwrap();
+    let retired = [seed_id(0x66, 3), seed_id(0x66, 4)];
+    let base = GraphQuery {
+        lifecycles: Some(vec!["superseded".into()]),
+        ..GraphQuery::default()
+    };
+    let text = GraphQuery {
+        text: Some("Claim number".into()),
+        ..base.clone()
+    };
+    let since = GraphQuery {
+        since: Some(0),
+        ..base.clone()
+    };
+    let depth = GraphQuery {
+        node_id: Some(seed_id(0x66, 3)),
+        depth: Some(1),
+        ..base.clone()
+    };
+    for q in [text, since, depth] {
+        let got = read(&fx, |r| r.query_graph(&q).unwrap());
+        let mut found = ids(&got["nodes"]);
+        found.sort();
+        assert_eq!(found, retired, "{q:?}");
+        assert_eq!(ids(&got["edges"]), [seed_id(0x68, 0)], "{q:?}");
+    }
+}
+
+#[test]
+fn an_unknown_or_empty_lifecycle_list_matches_nothing() {
+    let fx = seeded();
+    for lifecycles in [vec!["gone".to_owned()], vec![]] {
+        let q = GraphQuery {
+            lifecycles: Some(lifecycles),
+            ..GraphQuery::default()
+        };
+        let got = read(&fx, |r| r.query_graph(&q).unwrap());
+        assert_eq!(got["nodes"], json!([]));
+    }
+}
+
+#[test]
+fn a_public_reader_is_refused_retired_nodes_and_counts_none_that_are_hidden() {
+    let fx = seeded();
+    let conn = fx.db.writer();
+    let public = Reader::new(&conn, &fx.project, false).unwrap();
+    let q = GraphQuery {
+        lifecycles: Some(vec!["superseded".into()]),
+        ..GraphQuery::default()
+    };
+    assert!(public.query_graph(&q).is_err());
+    let totals = public.health(SystemClock.now()).unwrap()["totals"].take();
+    assert_eq!(
+        totals,
+        json!({"nodes": {}, "storedRevisions": {"nodes": 0, "edges": 0}})
+    );
+    let got = public.get_nodes(&[seed_id(0x66, 0)], false).unwrap();
+    assert_eq!(got["notFound"], json!([seed_id(0x66, 0)]));
 }

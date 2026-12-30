@@ -30,7 +30,7 @@
   },
   {
     "name": "query_graph",
-    "description": "Bounded graph search; status/type/layer filters and directed neighbourhood traversal. A text search without traversal (depth 0) is ranked by relevance (any-word matches follow when few match all words; -word excludes) and covers the knowledge layers (research, planning, handoff, whiteboard) only; the code layer (project_context) is included when layers or types ask for it. With depth > 0 the text picks seed nodes and neighbours of every layer are returned. Without limit, 20 nodes are returned (limit up to 300). Text-search bodies are trimmed to 300 characters (bodyTruncated: true); use get_graph_node for the full text. The result is kept under about 24 KB so it shows inline: trailing nodes are dropped (truncated: true) and nextCursor (opaque: pass it back unchanged as cursor) continues after the last node returned; lower limit or narrow the query for fewer. Current nodes come before closed, superseded or expired (properties.expiresAt) ones. incompleteEdges lists returned nodes whose edges did not all fit; page them with get_graph_node. Pass head_commit (git rev-parse HEAD) to get sync_status: fresh, stale or worktree_mismatch against the synced code graph.",
+    "description": "Bounded graph search; status/type/layer filters and directed neighbourhood traversal. A text search without traversal (depth 0) is ranked by relevance (any-word matches follow when few match all words; -word excludes) and covers the knowledge layers (research, planning, handoff, whiteboard) only; the code layer (project_context) is included when layers or types ask for it. With depth > 0 the text picks seed nodes and neighbours of every layer are returned. Without limit, 20 nodes are returned (limit up to 300); the size limit usually allows far fewer nodes than limit, more with fields=skeleton. fields=skeleton returns only id, type, layer, title, status, lifecycle, derivation, revision, graphRevision and namespace, without edges or bodies (not with incident_edges). lifecycles keeps only nodes in those lifecycles (active, superseded, merged, withdrawn, ...); naming one that is not active reads inactive nodes without include_inactive. Text-search bodies are trimmed to 300 characters (bodyTruncated: true); use get_graph_node for the full text. The result is kept under about 24 KB so it shows inline: trailing nodes are dropped (truncated: true) and nextCursor (opaque: pass it back unchanged as cursor) continues after the last node returned; lower limit or narrow the query for fewer. Current nodes come before closed, superseded or expired (properties.expiresAt) ones. incompleteEdges lists returned nodes whose edges did not all fit; page them with get_graph_node. Pass head_commit (git rev-parse HEAD) to get sync_status: fresh, stale or worktree_mismatch against the synced code graph.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -77,7 +77,8 @@
         "limit": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 300
+          "maximum": 300,
+          "description": "The size limit usually allows far fewer nodes than limit, more with fields=skeleton."
         },
         "cursor": {
           "type": "string",
@@ -96,6 +97,18 @@
         },
         "include_inactive": {
           "type": "boolean"
+        },
+        "fields": {
+          "type": "string",
+          "enum": ["full", "skeleton"]
+        },
+        "lifecycles": {
+          "minItems": 1,
+          "maxItems": 10,
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         },
         "since": {
           "type": "integer",
@@ -131,7 +144,7 @@
   },
   {
     "name": "get_graph_node",
-    "description": "One node with its edges. Continue with nextEdgeCursor (as edge_cursor) when truncated. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and, as a last resort, a very long body is cut (bodyTruncated: true).",
+    "description": "One node with its edges (node_id), or up to 50 nodes at once (node_ids); give exactly one of the two. With node_ids the answer is {nodes, notFound, truncated, remaining}: each of nodes is what node_id would return, and remaining lists the ids that did not fit the size budget, to ask for again. Continue with nextEdgeCursor (as edge_cursor) when truncated. The result is kept under about 24 KB so it shows inline: trailing edges are dropped (truncated: true) and, as a last resort, a very long body is cut (bodyTruncated: true).",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -141,6 +154,16 @@
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
         },
+        "node_ids": {
+          "minItems": 1,
+          "maxItems": 50,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          }
+        },
         "edge_cursor": {
           "type": "string",
           "format": "uuid",
@@ -149,8 +172,7 @@
         "include_inactive": {
           "type": "boolean"
         }
-      },
-      "required": ["node_id"]
+      }
     },
     "annotations": {
       "readOnlyHint": true,
@@ -1214,7 +1236,7 @@
   },
   {
     "name": "graph_health",
-    "description": "Read-only gap report for a project: orphan knowledge nodes, stale open work (older than 7 days), active status/handoff notes (more than one means supersede), statuses outside the vocabulary, stale document pages (cited nodes changed since the page was written; refresh them by revising the page), bodies over 6,000 characters (tooLarge: split them), bodies under 40 characters (tooThin: questions, sources and milestones are exempt), and near-duplicates (nearDuplicates: nodes of the same type that the duplicate check would refuse today, each with one earlier match; status updates, handoff notes and pairs joined by contradicts or supersedes are left out). These three skip code, document pages and nodes mirrored from repository docs or GitHub issues. Report only. Counts plus up to 5 examples each.",
+    "description": "Read-only gap report for a project: orphan knowledge nodes, stale open work (older than 7 days), active status/handoff notes (more than one means supersede), statuses outside the vocabulary, stale document pages (cited nodes changed since the page was written; refresh them by revising the page), bodies over 6,000 characters (tooLarge: split them), bodies under 40 characters (tooThin: questions, sources and milestones are exempt), and near-duplicates (nearDuplicates: nodes of the same type that the duplicate check would refuse today, each with one earlier match; status updates, handoff notes and pairs joined by contradicts or supersedes are left out). These three skip code, document pages and nodes mirrored from repository docs or GitHub issues. Report only. Counts plus up to 5 examples each. totals counts the current nodes of every layer by type, lifecycle and status (none without one), and the stored revisions of nodes and edges.",
     "inputSchema": {
       "type": "object",
       "$schema": "https://json-schema.org/draft/2020-12/schema",
