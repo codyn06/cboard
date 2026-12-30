@@ -76,3 +76,112 @@ fn a_merge_moves_the_relations_of_the_merged_node() {
     );
     assert_eq!(fx.count(&moved), 1);
 }
+
+fn merge(id: &str, pairs: &[(&Value, &Value)], edge_revisions: Value) -> Value {
+    let revisions: Vec<Value> = pairs
+        .iter()
+        .map(|(gone, keep)| {
+            json!({"nodeId": gone, "expectedRevision": 1, "lifecycle": "merged_into",
+                "mergedInto": keep, "reason": "same", "provenance": prov()})
+        })
+        .collect();
+    json!({"contributionId": id, "revisions": revisions, "edgeRevisions": edge_revisions})
+}
+
+/// Two claims to merge (keep, gone), a second such pair and a question.
+fn claims(fx: &Fixture, edges: Value) -> (Vec<Value>, Vec<Value>) {
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [
+        with_ref("keep", "claim", "Surviving finding about herons"),
+        with_ref("gone", "claim", "Duplicate-ish zebra crossing note"),
+        with_ref("keep2", "claim", "Lanterns burn paraffin"),
+        with_ref("gone2", "claim", "Granite quarry opening hours"),
+        with_ref("q", "question", "Which one")],
+        "edges": edges}));
+    let list = |k: &str| r[k].as_array().unwrap().clone();
+    (list("nodeIds"), list("edgeIds"))
+}
+
+fn state(fx: &Fixture, edge: &Value) -> String {
+    let id = edge.as_str().unwrap();
+    fx.db
+        .writer()
+        .query_row(
+            "SELECT e.lifecycle || ' ' || e.from_id || ' ' || e.to_id FROM graph_edge_heads h
+             JOIN graph_edges e ON e.id=h.id AND e.revision=h.revision WHERE h.id=?1",
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn line(lifecycle: &str, from: &Value, to: &Value) -> String {
+    format!(
+        "{lifecycle} {} {}",
+        from.as_str().unwrap(),
+        to.as_str().unwrap()
+    )
+}
+
+#[test]
+fn a_merge_withdraws_self_and_repeated_relations() {
+    let fx = Fixture::new();
+    let (n, e) = claims(
+        &fx,
+        json!([
+            edge("supports", &json!("gone"), &json!("keep")),
+            edge("answers", &json!("keep"), &json!("q")),
+            edge("answers", &json!("gone"), &json!("q"))
+        ]),
+    );
+    let r = fx.apply(&merge("m", &[(&n[1], &n[0])], json!([])));
+    assert_eq!(r["edgeIds"].as_array().unwrap().len(), 2, "{r}");
+    assert_eq!(state(&fx, &e[0]), line("withdrawn", &n[1], &n[0]));
+    assert_eq!(state(&fx, &e[1]), line("active", &n[0], &n[4]));
+    assert_eq!(state(&fx, &e[2]), line("withdrawn", &n[1], &n[4]));
+}
+
+#[test]
+fn a_merge_of_contradicting_claims_is_refused() {
+    let fx = Fixture::new();
+    let (n, _) = claims(
+        &fx,
+        json!([edge("contradicts", &json!("gone"), &json!("keep"))]),
+    );
+    let r = fx.submit(&merge("m", &[(&n[1], &n[0])], json!([])));
+    assert_eq!(r["conflicts"][0]["code"], "INVALID_MERGE", "{r}");
+}
+
+#[test]
+fn both_ends_of_a_relation_can_be_merged_at_once() {
+    let fx = Fixture::new();
+    let (n, e) = claims(
+        &fx,
+        json!([edge("supports", &json!("gone"), &json!("gone2"))]),
+    );
+    fx.apply(&merge("m", &[(&n[1], &n[0]), (&n[3], &n[2])], json!([])));
+    assert_eq!(state(&fx, &e[0]), line("active", &n[0], &n[2]));
+}
+
+#[test]
+fn an_explicit_redirect_is_accepted_and_a_wrong_one_refused() {
+    let fx = Fixture::new();
+    let (n, e) = claims(&fx, json!([edge("answers", &json!("gone"), &json!("q"))]));
+    let revision = |from: &Value| json!([{"edgeId": e[0], "expectedRevision": 1, "from": from, "to": n[4], "provenance": prov()}]);
+    let wrong = fx.submit(&merge("m1", &[(&n[1], &n[0])], revision(&n[2])));
+    assert_eq!(wrong["conflicts"][0]["code"], "INVALID_MERGE", "{wrong}");
+    let r = fx.apply(&merge("m2", &[(&n[1], &n[0])], revision(&n[0])));
+    assert_eq!(r["edgeIds"], json!([e[0]]));
+}
+
+#[test]
+fn a_retired_target_or_another_link_does_not_warn() {
+    let fx = Fixture::new();
+    let old = fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("decision", "Publish nothing on npm", ""), node("status_update", "Week one", "")]}));
+    let (d, s) = (&old["nodeIds"][0], &old["nodeIds"][1]);
+    let r = fx.apply(&json!({"contributionId": "b",
+        "nodes": [with_ref("n", "decision", "Ship an installer package")],
+        "edges": [edge("supersedes", &json!("n"), d), edge("part_of", &json!("n"), s)],
+        "revisions": [{"nodeId": d, "expectedRevision": 1, "lifecycle": "superseded", "provenance": prov()}]}));
+    assert_eq!(warnings(&r), Vec::<&str>::new(), "{r}");
+}

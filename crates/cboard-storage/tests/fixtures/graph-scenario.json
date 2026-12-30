@@ -956,7 +956,12 @@
       "conflicts": [
         {
           "code": "INVALID_MERGE",
-          "message": "Explicit edge revisions must preserve and redirect incident relationships.",
+          "message": "A merge requires a different existing target in the same project.",
+          "item": 0
+        },
+        {
+          "code": "INVALID_MERGE",
+          "message": "A merge requires an active target of the same type.",
           "item": 0
         }
       ],
@@ -973,7 +978,7 @@
           "nodeId": "<uuid#36>",
           "expectedRevision": 1,
           "lifecycle": "merged_into",
-          "mergedInto": "<uuid#16>",
+          "mergedInto": "<uuid#36>",
           "reason": "golden merge",
           "provenance": [
             {

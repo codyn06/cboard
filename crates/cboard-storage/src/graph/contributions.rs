@@ -8,7 +8,9 @@ use super::*;
 use crate::Db;
 use cboard_core::{
     graph::{
-        contribution::{layer, parse_contribution, Contribution, NodeInput, Props, Revision},
+        contribution::{
+            layer, parse_contribution, Contribution, EdgeRevision, NodeInput, Props, Revision,
+        },
         dead_end,
         documents::{
             document_page_problems, is_uuid_shape, parse_citations, uncited_paragraphs, MAX_PAGES,
@@ -157,7 +159,9 @@ fn load_edge_heads(
     active_only: bool,
 ) -> GResult<Vec<CurEdge>> {
     let cond = if by_node {
-        "(e.from_id IN (SELECT value FROM json_each(:ids)) OR e.to_id IN (SELECT value FROM json_each(:ids)))"
+        "h.id IN (SELECT id FROM graph_edges WHERE project_id=:pid AND from_id IN (SELECT value FROM json_each(:ids))
+                  UNION SELECT id FROM graph_edges WHERE project_id=:pid AND to_id IN (SELECT value FROM json_each(:ids)))
+         AND (e.from_id IN (SELECT value FROM json_each(:ids)) OR e.to_id IN (SELECT value FROM json_each(:ids)))"
     } else {
         "e.id IN (SELECT value FROM json_each(:ids))"
     };
@@ -853,40 +857,14 @@ fn apply(
                     Some(i),
                 );
             }
-            for edge in load_edge_heads(conn, pid, std::slice::from_ref(&before.id), true, true)? {
-                if edge.ty == "contradicts" && (edge.from_id == redirect || edge.to_id == redirect)
-                {
-                    run.push(
-                        "INVALID_MERGE",
-                        "Contradictory claims must remain separate.",
-                        Some(i),
-                    );
-                }
-                let redirected = |end: &str| {
-                    if end == before.id {
-                        redirect.clone()
-                    } else {
-                        end.to_owned()
-                    }
-                };
-                let explicit = input.edge_revisions.iter().any(|r| {
-                    r.edge_id == edge.id
-                        && r.expected_revision == edge.revision
-                        && r.edge_type.as_deref().unwrap_or(&edge.ty) == edge.ty
-                        && r.lifecycle.as_deref().unwrap_or(&edge.lifecycle) == "active"
-                        && r.from.as_deref().unwrap_or(&edge.from_id) == redirected(&edge.from_id)
-                        && r.to.as_deref().unwrap_or(&edge.to_id) == redirected(&edge.to_id)
-                });
-                if !explicit {
-                    run.push(
-                        "INVALID_MERGE",
-                        "Explicit edge revisions must preserve and redirect incident relationships.",
-                        Some(i),
-                    );
-                }
-            }
         }
     }
+
+    // A merge moves relations as ordinary edge revisions, so every later step sees them.
+    let explicit = input.edge_revisions.len();
+    let moved = merge_redirects(&mut run, input, &revisions)?;
+    let mut full = input.clone();
+    full.edge_revisions.extend(moved);
 
     // One probe for every node against existing heads.
     let mut probes: Vec<Probe> = new_nodes
@@ -1007,8 +985,8 @@ fn apply(
         );
     }
     let mut old_edges: HashMap<String, CurEdge> = HashMap::new();
-    if !input.edge_revisions.is_empty() {
-        let eids: Vec<String> = input
+    if !full.edge_revisions.is_empty() {
+        let eids: Vec<String> = full
             .edge_revisions
             .iter()
             .map(|e| e.edge_id.clone())
@@ -1026,7 +1004,7 @@ fn apply(
         }
     }
     let mut seen_edges: HashSet<&str> = HashSet::new();
-    for (i, rev) in input.edge_revisions.iter().enumerate() {
+    for (i, rev) in full.edge_revisions.iter().enumerate() {
         let Some(old_edge) = old_edges
             .get(&rev.edge_id)
             .filter(|_| !seen_edges.contains(rev.edge_id.as_str()))
@@ -1056,7 +1034,10 @@ fn apply(
             .properties
             .clone()
             .unwrap_or_else(|| old_edge.properties.clone());
-        run.validate_edge(&ty, &from, &to, &props, &from, &to, i);
+        // A relation the server withdraws is not judged again.
+        if i < explicit || rev.lifecycle.as_deref() != Some("withdrawn") {
+            run.validate_edge(&ty, &from, &to, &props, &from, &to, i);
+        }
     }
 
     // New status notes explicitly retire their predecessor.
@@ -1091,9 +1072,9 @@ fn apply(
         }
     }
 
-    let page_warnings = document_rules(&mut run, input, &new_nodes)?;
+    let page_warnings = document_rules(&mut run, &full, &new_nodes)?;
     let publish = publish_rules(&run, who, input, &new_nodes);
-    let mut warnings = authoring_warnings(&run, input, &new_nodes);
+    let mut warnings = authoring_warnings(&run, &full, explicit, &new_nodes, &old_edges)?;
     warnings.extend(page_warnings);
     warnings.extend(publish.1);
 
@@ -1210,7 +1191,7 @@ fn apply(
             )?;
             edge_ids.push(id);
         }
-        for rev in &input.edge_revisions {
+        for rev in &full.edge_revisions {
             let prev = old_edges
                 .get(&rev.edge_id)
                 .ok_or_else(|| GraphError::api(500, "INVALID_STATE", "Missing validated edge."))?;
@@ -1260,6 +1241,149 @@ fn apply(
         rusqlite::params![pid, input.contribution_id, who.actor_id, request_digest, receipt.to_string(), receipt["graphRevision"].as_i64(), ts],
     )?;
     Ok(receipt)
+}
+
+/// The edge revisions that move every active relation of a merged node to the surviving one,
+/// except those the contribution revises itself, which must already do the same.
+fn merge_redirects(
+    run: &mut Run<'_>,
+    input: &Contribution,
+    revisions: &[(Cur, &Revision)],
+) -> GResult<Vec<EdgeRevision>> {
+    let mut merges: HashMap<&str, (usize, &str, &Revision)> = HashMap::new();
+    for (i, (before, rev)) in revisions.iter().enumerate() {
+        if before.lifecycle == "merged_into" || rev.lifecycle.as_deref() != Some("merged_into") {
+            continue;
+        }
+        let Some(target) = rev.merged_into.as_deref() else {
+            continue;
+        };
+        if run
+            .projected
+            .get(target)
+            .is_some_and(|t| t.ty == before.ty && t.lifecycle == "active")
+        {
+            merges.insert(&before.id, (i, target, rev));
+        }
+    }
+    if merges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = dedup(
+        merges
+            .iter()
+            .flat_map(|(from, (_, to, _))| [(*from).to_owned(), (*to).to_owned()]),
+    );
+    let mut stored = load_edge_heads(run.conn, run.pid, &ids, true, true)?;
+    stored.sort_by(|a, b| a.id.cmp(&b.id));
+    let end = |id: &str| merges.get(id).map_or(id, |m| m.1).to_owned();
+    let revised: HashMap<&str, &EdgeRevision> = input
+        .edge_revisions
+        .iter()
+        .map(|r| (r.edge_id.as_str(), r))
+        .collect();
+    let (incident, others): (Vec<CurEdge>, Vec<CurEdge>) = stored.into_iter().partition(|e| {
+        merges.contains_key(e.from_id.as_str()) || merges.contains_key(e.to_id.as_str())
+    });
+
+    // The relations that are active next to the moved ones.
+    let mut taken: HashSet<(String, String, String)> = input
+        .edges
+        .iter()
+        .map(|e| {
+            (
+                e.edge_type.clone(),
+                run.resolve(&e.from),
+                run.resolve(&e.to),
+            )
+        })
+        .collect();
+    for e in others.iter().chain(&incident) {
+        match revised.get(e.id.as_str()) {
+            Some(r) if r.lifecycle.as_deref().unwrap_or(&e.lifecycle) == "active" => {
+                taken.insert((
+                    r.edge_type.clone().unwrap_or_else(|| e.ty.clone()),
+                    r.from.clone().unwrap_or_else(|| e.from_id.clone()),
+                    r.to.clone().unwrap_or_else(|| e.to_id.clone()),
+                ));
+            }
+            None if !merges.contains_key(e.from_id.as_str())
+                && !merges.contains_key(e.to_id.as_str()) =>
+            {
+                taken.insert((e.ty.clone(), e.from_id.clone(), e.to_id.clone()));
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    for edge in &incident {
+        let Some(&(item, _, merge)) = merges
+            .get(edge.from_id.as_str())
+            .or_else(|| merges.get(edge.to_id.as_str()))
+        else {
+            continue;
+        };
+        let (from, to) = (end(&edge.from_id), end(&edge.to_id));
+        if edge.ty == "contradicts" && from == to {
+            run.push(
+                "INVALID_MERGE",
+                "Contradictory claims must remain separate.",
+                Some(item),
+            );
+            continue;
+        }
+        let drop = if from == to {
+            Some("it would join a node to itself")
+        } else {
+            None
+        };
+        if let Some(r) = revised.get(edge.id.as_str()) {
+            let lifecycle = r.lifecycle.as_deref().unwrap_or(&edge.lifecycle);
+            // Withdrawing is right only for a relation that cannot move.
+            let repeats = taken.contains(&(edge.ty.clone(), from.clone(), to.clone()));
+            let ok = if lifecycle == "withdrawn" {
+                drop.is_some() || repeats
+            } else {
+                lifecycle == "active"
+                    && r.edge_type.as_deref().unwrap_or(&edge.ty) == edge.ty
+                    && r.from.as_deref().unwrap_or(&edge.from_id) == from
+                    && r.to.as_deref().unwrap_or(&edge.to_id) == to
+            };
+            if !ok || r.expected_revision != edge.revision {
+                run.push(
+                    "INVALID_MERGE",
+                    "Edge revisions of a merged node must preserve and redirect its relationships.",
+                    Some(item),
+                );
+            }
+            continue;
+        }
+        let drop = drop.or_else(|| {
+            (!taken.insert((edge.ty.clone(), from.clone(), to.clone())))
+                .then_some("the surviving node already has this relation")
+        });
+        let reason = merge.reason.clone();
+        out.push(EdgeRevision {
+            edge_id: edge.id.clone(),
+            expected_revision: edge.revision,
+            edge_type: None,
+            from: drop.is_none().then_some(from),
+            to: drop.is_none().then_some(to),
+            provenance: merge.provenance.clone(),
+            properties: None,
+            derivation: None,
+            lifecycle: drop.map(|_| "withdrawn".to_owned()),
+            reason: match drop {
+                Some(why) => Some(format!(
+                    "Withdrawn by a merge: {why}. {}",
+                    reason.unwrap_or_default()
+                )),
+                None => reason,
+            },
+        });
+    }
+    Ok(out)
 }
 
 /// The title trigram sets of one type's existing heads, back to back in one list.
@@ -1869,8 +1993,10 @@ fn document_rules(
 fn authoring_warnings(
     run: &Run<'_>,
     input: &Contribution,
+    explicit: usize,
     new_nodes: &[(&NodeInput, String)],
-) -> Vec<Value> {
+    old_edges: &HashMap<String, CurEdge>,
+) -> GResult<Vec<Value>> {
     let mut out = Vec::new();
     let touched: HashSet<String> = input
         .edges
@@ -1965,7 +2091,7 @@ fn authoring_warnings(
             Some(&e.to),
         );
     }
-    for (i, e) in input.edge_revisions.iter().enumerate() {
+    for (i, e) in input.edge_revisions.iter().take(explicit).enumerate() {
         weak(
             &mut out,
             "edgeRevisions",
@@ -1975,7 +2101,145 @@ fn authoring_warnings(
             e.to.as_deref(),
         );
     }
-    out
+    out.extend(link_warnings(run, input, explicit, new_nodes, old_edges)?);
+    Ok(out)
+}
+
+struct Rel<'a> {
+    /// `None` for a relation a merge moved: it counts, but the author did not write it.
+    at: Option<(&'static str, usize)>,
+    ty: &'a str,
+    from: String,
+    to: String,
+}
+
+/// Warnings for links that keep the graph poorly connected, on the state after the contribution.
+fn link_warnings(
+    run: &Run<'_>,
+    input: &Contribution,
+    explicit: usize,
+    new_nodes: &[(&NodeInput, String)],
+    old_edges: &HashMap<String, CurEdge>,
+) -> GResult<Vec<Value>> {
+    let note = |ty: &str| ["status_update", "handoff_note"].contains(&ty);
+    let mut rels: Vec<Rel<'_>> = Vec::new();
+    for (i, e) in input.edge_revisions.iter().enumerate() {
+        let Some(old) = old_edges.get(&e.edge_id) else {
+            continue;
+        };
+        if e.lifecycle.as_deref().unwrap_or(&old.lifecycle) == "active" {
+            rels.push(Rel {
+                at: (i < explicit).then_some(("edgeRevisions", i)),
+                ty: e.edge_type.as_deref().unwrap_or(&old.ty),
+                from: run.resolve(e.from.as_deref().unwrap_or(&old.from_id)),
+                to: run.resolve(e.to.as_deref().unwrap_or(&old.to_id)),
+            });
+        }
+    }
+    // Moved relations first, so an authored copy of one is the repeat.
+    rels.sort_by_key(|r| r.at.is_some());
+    rels.extend(input.edges.iter().enumerate().map(|(i, e)| Rel {
+        at: Some(("edges", i)),
+        ty: &e.edge_type,
+        from: run.resolve(&e.from),
+        to: run.resolve(&e.to),
+    }));
+
+    let mut out = Vec::new();
+    for (i, (node, id)) in new_nodes.iter().enumerate() {
+        if !is_knowledge_type(&node.node_type) || note(&node.node_type) {
+            continue;
+        }
+        let mut others = rels
+            .iter()
+            .filter_map(|r| match (r.from == *id, r.to == *id) {
+                (true, _) => Some(&r.to),
+                (_, true) => Some(&r.from),
+                _ => None,
+            })
+            .peekable();
+        if others.peek().is_some()
+            && others.all(|o| run.projected.get(o).is_some_and(|n| note(&n.ty)))
+        {
+            out.push(warning(
+                "NOTE_ONLY_LINK",
+                format!(
+                    "New {} \"{}\" is linked only to status or handoff notes, and that link disappears with the next note. Link it to a lasting node too.",
+                    node.node_type, node.title
+                ),
+                "nodes",
+                i,
+            ));
+        }
+    }
+
+    let knowledge: Vec<(&Rel<'_>, &Cur, &Cur)> = rels
+        .iter()
+        .filter_map(|r| {
+            let (f, t) = (run.projected.get(&r.from)?, run.projected.get(&r.to)?);
+            (is_knowledge_type(&f.ty) && is_knowledge_type(&t.ty)).then_some((r, f, t))
+        })
+        .collect();
+    if knowledge.is_empty() {
+        return Ok(out);
+    }
+    let ends = dedup(
+        knowledge
+            .iter()
+            .flat_map(|(r, _, _)| [r.from.clone(), r.to.clone()]),
+    );
+    let stored = load_edge_heads(run.conn, run.pid, &ends, true, true)?;
+    let revised: HashSet<&str> = input
+        .edge_revisions
+        .iter()
+        .map(|e| e.edge_id.as_str())
+        .collect();
+    let mut seen: HashSet<(&str, &str, &str)> = stored
+        .iter()
+        .filter(|e| !revised.contains(e.id.as_str()))
+        .map(|e| (e.ty.as_str(), e.from_id.as_str(), e.to_id.as_str()))
+        .collect();
+    for (rel, from, to) in knowledge {
+        let repeated = !seen.insert((rel.ty, &rel.from, &rel.to));
+        let Some((field, item)) = rel.at else {
+            continue;
+        };
+        if repeated {
+            out.push(warning(
+                "REPEATED_RELATION",
+                format!(
+                    "An active \"{}\" relation between these two nodes already exists.",
+                    rel.ty
+                ),
+                field,
+                item,
+            ));
+        }
+        if rel.ty == "supersedes" {
+            if from.ty == "decision" && to.ty == "decision" && to.lifecycle == "active" {
+                out.push(warning(
+                    "SUPERSEDED_STILL_ACTIVE",
+                    format!(
+                        "Decision \"{}\" is superseded but stays active. Retire it in the same contribution, or use \"amends\" if only part of it was replaced.",
+                        to.title
+                    ),
+                    field,
+                    item,
+                ));
+            }
+        } else if let Some(end) = [from, to].into_iter().find(|n| n.lifecycle != "active") {
+            out.push(warning(
+                "INACTIVE_TARGET",
+                format!(
+                    "\"{}\" is {}, not active. Link to the node that replaced it.",
+                    end.title, end.lifecycle
+                ),
+                field,
+                item,
+            ));
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
