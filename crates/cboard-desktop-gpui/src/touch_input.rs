@@ -10,8 +10,7 @@ use std::{
 use cboard_canvas::pointer::Action;
 use gpui_kit::{
     canvas, point, px, App, Context, DispatchPhase, Global, HitboxBehavior, IntoElement,
-    LongPressEvent, MouseDownEvent, MouseUpEvent, Pixels, Point, Styled, TouchDragEvent,
-    TouchPhase, Window,
+    LongPressEvent, MouseUpEvent, Pixels, Point, Styled, TouchDragEvent, TouchPhase, Window,
 };
 
 /// The smallest a control is where the last input was touch.
@@ -134,6 +133,9 @@ pub(crate) const SLOP: f32 = 8.0;
 const DOUBLE_TAP: Duration = Duration::from_millis(400);
 const DOUBLE_TAP_SLOP: f32 = 16.0;
 
+/// Hands one gesture to the view; whether it claims the finger.
+type Send = Rc<dyn Fn(Gesture, &mut Window, &mut App) -> bool>;
+
 /// The one finger gpui follows. A claimed drag gets no tap from gpui, so it is told here.
 #[derive(Default)]
 struct Finger {
@@ -176,10 +178,9 @@ pub(crate) fn gestures<V: 'static>(
     on: impl Fn(&mut V, &Gesture, &mut Window, &mut Context<V>) -> bool + 'static,
 ) -> impl IntoElement {
     let view = cx.entity();
-    let send: Rc<dyn Fn(Gesture, &mut Window, &mut App) -> bool> =
-        Rc::new(move |gesture, window, cx| {
-            view.update(cx, |view, cx| on(view, &gesture, window, cx))
-        });
+    let send: Send = Rc::new(move |gesture, window, cx| {
+        view.update(cx, |view, cx| on(view, &gesture, window, cx))
+    });
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
@@ -262,6 +263,9 @@ pub(crate) fn gestures<V: 'static>(
         },
     )
     .absolute()
+    // Also where it follows what it lies over.
+    .top_0()
+    .left_0()
     .size_full()
 }
 
