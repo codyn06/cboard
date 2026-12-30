@@ -2,7 +2,7 @@
 
 use super::contributions::near_duplicates_counted;
 use super::documents::load_documents;
-use super::read::Reader;
+use super::read::{Reader, Session};
 use super::visibility::{hand_written, marked};
 use super::*;
 use cboard_core::{
@@ -150,7 +150,9 @@ impl Reader<'_> {
                     d.pages.iter().filter(|p| !p.stale.is_empty()).map(|p| json!({"id": p.id, "title": p.title, "document": d.slug, "changed": p.stale.len()}))
                 })
                 .collect();
+            let totals = totals(s)?;
             Ok(json!({
+                "totals": totals,
                 "revision": s.revision,
                 "stalePages": {"count": stale_pages.len(), "examples": stale_pages.iter().take(EXAMPLES).collect::<Vec<_>>()},
                 "orphans": bucket(&orphans),
@@ -163,6 +165,61 @@ impl Reader<'_> {
             }))
         })
     }
+}
+
+/// Head nodes by type, lifecycle and status, and the stored revisions, over every layer and only
+/// what the reader may see.
+fn totals(s: &Session<'_>) -> GResult<Value> {
+    let visible = |row: &str| {
+        let layer = format!("(SELECT layer FROM graph_node_types WHERE type={row}.type)");
+        format!(
+            "(:ctx OR ({} AND {}))",
+            hand_written(row, &layer),
+            marked(row)
+        )
+    };
+    let rows = s.rows(
+        &format!(
+            "SELECT n.type, n.lifecycle, coalesce(nullif(n.status,''),'none'), count(*) FROM graph_node_heads h
+             JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+             WHERE n.project_id=:pid AND {} GROUP BY 1,2,3",
+            visible("n")
+        ),
+        vec![],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        },
+    )?;
+    let mut nodes = json!({});
+    for (ty, lifecycle, status, count) in rows {
+        nodes[ty][lifecycle][status] = count.into();
+    }
+    // An edge is seen when both of its ends are.
+    let end = |column: &str| {
+        format!(
+            "EXISTS (SELECT 1 FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+             WHERE h.project_id=e.project_id AND h.id=e.{column} AND {})",
+            visible("n")
+        )
+    };
+    let sql = format!(
+        "SELECT (SELECT count(*) FROM graph_nodes n WHERE n.project_id=:pid AND {}),
+           (SELECT count(*) FROM graph_edges e WHERE e.project_id=:pid AND (:ctx OR (
+              NOT EXISTS (SELECT 1 FROM graph_edge_provenance p WHERE p.project_id=e.project_id AND p.id=e.id AND p.revision=e.revision AND json_extract(p.locator,'$.kind')='repo')
+              AND {} AND {})))",
+        visible("n"),
+        end("from_id"),
+        end("to_id")
+    );
+    let stored = s.rows(&sql, vec![], |r| {
+        Ok(json!({"nodes": r.get::<_, i64>(0)?, "edges": r.get::<_, i64>(1)?}))
+    })?;
+    Ok(json!({"nodes": nodes, "storedRevisions": stored.into_iter().next()}))
 }
 
 #[cfg(test)]
