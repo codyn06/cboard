@@ -12,7 +12,8 @@ use common::*;
 use serde_json::{json, Value};
 
 async fn owner_app() -> (TestApp, String) {
-    let mut app = TestApp::new();
+    // No start-up catch-up: run late, it adds the two default boards to the counted scene.
+    let mut app = TestApp::with_config(|c| c.start_background = false);
     app.login().await;
     let p = app.project("Scene").await;
     (app, p)
