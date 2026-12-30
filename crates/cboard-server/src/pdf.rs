@@ -142,6 +142,13 @@ impl<K: Eq + Hash + Clone, V: Clone> Lru<K, V> {
     pub fn used(&self) -> usize {
         self.used
     }
+
+    /// Empties the map and hands over what it held, to be dropped where the caller likes.
+    #[cfg(feature = "pdf")]
+    fn take(&mut self) -> HashMap<K, (V, usize, u64)> {
+        self.used = 0;
+        std::mem::take(&mut self.map)
+    }
 }
 
 /// Why a PDF could not be parsed or rendered.
@@ -170,7 +177,7 @@ mod service {
             atomic::{AtomicU64, Ordering},
             Arc, Mutex, MutexGuard,
         },
-        time::Duration,
+        time::{Duration, Instant},
     };
     use tokio::sync::Semaphore;
 
@@ -200,6 +207,8 @@ mod service {
         /// of such a file starts, so one file cannot take every permit.
         overdue: Arc<Mutex<HashMap<String, usize>>>,
         docs: Mutex<Lru<String, Arc<Doc>>>,
+        /// When either cache was last read or filled. Locked after a cache lock, never before.
+        used_at: Arc<Mutex<Instant>>,
         renders: AtomicU64,
         page_hits: AtomicU64,
         timeout: Mutex<Duration>,
@@ -208,6 +217,10 @@ mod service {
 
     fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
         m.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    fn touch(used_at: &Mutex<Instant>) {
+        *lock(used_at) = Instant::now();
     }
 
     impl Default for PdfService {
@@ -223,6 +236,7 @@ mod service {
                 pages: Arc::new(Mutex::new(Lru::new(page_cache_bytes))),
                 overdue: Arc::default(),
                 docs: Mutex::new(Lru::new(DOC_CACHE_BYTES).with_max_len(DOC_CACHE_ENTRIES)),
+                used_at: Arc::new(Mutex::new(Instant::now())),
                 renders: AtomicU64::new(0),
                 page_hits: AtomicU64::new(0),
                 timeout: Mutex::new(RENDER_TIMEOUT),
@@ -256,20 +270,33 @@ mod service {
         }
 
         pub fn doc(&self, asset: &str) -> Option<Arc<Doc>> {
-            lock(&self.docs).get(&asset.to_owned())
+            let mut docs = lock(&self.docs);
+            touch(&self.used_at);
+            docs.get(&asset.to_owned())
         }
 
         pub fn keep_doc(&self, asset: &str, doc: Arc<Doc>) {
             let cost = doc.bytes;
-            lock(&self.docs).insert(asset.to_owned(), doc, cost);
+            let mut docs = lock(&self.docs);
+            touch(&self.used_at);
+            docs.insert(asset.to_owned(), doc, cost);
         }
 
         /// Empties both caches once nothing was read from or put into them for `idle`, and returns
         /// the bytes freed.
         /// INV: a page or document in use stays usable, because its user holds an `Arc`.
         pub fn free_idle(&self, idle: Duration) -> usize {
-            let _ = idle;
-            0
+            // Both caches stay locked, so no use can come between the check and the clearing.
+            let mut pages = lock(&self.pages);
+            let mut docs = lock(&self.docs);
+            if lock(&self.used_at).elapsed() < idle {
+                return 0;
+            }
+            let freed = pages.used() + docs.used();
+            let held = (pages.take(), docs.take());
+            drop((pages, docs));
+            drop(held);
+            freed
         }
 
         /// Bytes both caches hold.
@@ -332,7 +359,11 @@ mod service {
 
         /// A cached page, counting the hit.
         pub fn cached_page(&self, asset: &str, page: u32, bucket: u32) -> Option<Arc<Vec<u8>>> {
-            let hit = lock(&self.pages).get(&(asset.to_owned(), page, bucket));
+            let hit = {
+                let mut pages = lock(&self.pages);
+                touch(&self.used_at);
+                pages.get(&(asset.to_owned(), page, bucket))
+            };
             if hit.is_some() {
                 self.page_hits.fetch_add(1, Ordering::Relaxed);
             }
@@ -349,11 +380,15 @@ mod service {
             bucket: u32,
         ) -> Result<Arc<Vec<u8>>, PdfError> {
             let pages = Arc::clone(&self.pages);
+            let used_at = Arc::clone(&self.used_at);
             let key = (asset.to_owned(), index, bucket);
             let png = self
                 .run(Some(asset), move || {
                     let png = Arc::new(render_png(&doc, index, bucket)?);
-                    lock(&pages).insert(key, Arc::clone(&png), png.len());
+                    let mut pages = lock(&pages);
+                    touch(&used_at);
+                    pages.insert(key, Arc::clone(&png), png.len());
+                    drop(pages);
                     Ok(png)
                 })
                 .await?;
