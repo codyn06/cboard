@@ -1001,7 +1001,7 @@ async fn graph_http_query_filters_by_lifecycle() {
         assert_eq!(r.status, 200, "{list}");
         assert_eq!(r.json()["nodes"].as_array().unwrap().len(), count, "{list}");
     }
-    let long = vec!["active"; 11].join(",");
+    let long = ["active"; 11].join(",");
     let url = format!("/v1/graph/projects/{p}/query?lifecycles={long}");
     assert_eq!(w.app.get(&url).await.status, 400);
 }
