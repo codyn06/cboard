@@ -367,7 +367,7 @@ pub struct RemoteProject {
     pub title: String,
 }
 
-async fn local_session(server: &str) -> Result<(String, String), String> {
+pub(crate) async fn local_session(server: &str) -> Result<(String, String), String> {
     let client = http_client();
     let fail = |what: &str| format!("{server}: {what}");
     let session = client

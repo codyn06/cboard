@@ -402,6 +402,22 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
             })
             .await
         }
+        ["clean"] => {
+            let limit = match param("limit") {
+                None => 100,
+                Some(v) => js_int(&v).ok_or_else(invalid_bound)?,
+            };
+            let (check, cursor) = (param("check"), param("cursor"));
+            let now = st.now();
+            read_with(st, principal, project, move |r| {
+                match check {
+                    Some(name) => r.clean_check(&name, cursor.as_deref(), limit, now),
+                    None => r.clean_counts(now),
+                }
+                .map_err(rest_graph_error)
+            })
+            .await
+        }
         ["documents"] => {
             read_with(st, principal, project, |r| {
                 r.document_tree().map_err(rest_graph_error)
