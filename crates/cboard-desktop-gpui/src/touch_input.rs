@@ -114,8 +114,13 @@ pub enum DragOwner {
 /// The one rule for a drag. INV: a handle or a selected object first, then the active tool, then
 /// panning.
 pub fn drag_owner(on_handle_or_selected: bool, tool_takes_drags: bool) -> DragOwner {
-    let _ = (on_handle_or_selected, tool_takes_drags);
-    DragOwner::Pan
+    if on_handle_or_selected {
+        DragOwner::Object
+    } else if tool_takes_drags {
+        DragOwner::Tool
+    } else {
+        DragOwner::Pan
+    }
 }
 
 /// Lies over a view and hands it the touches that start there, not those on something that covers
