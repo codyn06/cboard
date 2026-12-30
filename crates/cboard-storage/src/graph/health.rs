@@ -6,11 +6,13 @@ use super::read::{Reader, Session};
 use super::visibility::{hand_written, marked, node_visible};
 use super::*;
 use cboard_core::{
-    graph::registry::{knowledge_types, vocabulary, OPEN_STATUSES, STALE_OPEN_TYPES},
+    graph::registry::{
+        knowledge_types, vocabulary, CLOSED_STATUSES, OPEN_STATUSES, STALE_OPEN_TYPES,
+    },
     time::Timestamp,
 };
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const EXAMPLES: usize = 5;
 const STALE_DAYS: i64 = 7;
@@ -29,6 +31,8 @@ struct K {
     title: String,
     status: Option<String>,
     created_at: String,
+    revision: i64,
+    namespace: String,
     aliases: Vec<String>,
     /// Body length in characters, as stored and without surrounding whitespace.
     chars: usize,
@@ -38,131 +42,305 @@ struct K {
     mirrored: bool,
 }
 
-fn bucket(rows: &[&K]) -> Value {
+/// A node finding: what a contribution needs to revise it.
+fn item(k: &K) -> Value {
+    json!({"id": k.id, "type": k.ty, "title": k.title, "status": k.status, "revision": k.revision})
+}
+
+fn items<'a>(rows: impl IntoIterator<Item = &'a K>) -> Vec<Value> {
+    rows.into_iter().map(item).collect()
+}
+
+fn pick(item: &Value, keys: &[&str]) -> Value {
+    keys.iter()
+        .map(|&k| (k.to_owned(), item[k].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+/// The count and first examples of one check, in the shape `graph_health` has for it.
+fn bucket(name: &str, found: &[Value]) -> Value {
+    let example = |f: &Value| match name {
+        "stalePages" => f.clone(),
+        "nearDuplicates" => {
+            let node = |i: usize| pick(&f["nodes"][i], &["id", "type", "title"]);
+            json!({"nodes": [node(0), node(1)]})
+        }
+        _ => pick(f, &["id", "type", "title", "status"]),
+    };
     json!({
-        "count": rows.len(),
-        "examples": rows.iter().take(EXAMPLES).map(|k| json!({"id": k.id, "type": k.ty, "title": k.title, "status": k.status})).collect::<Vec<_>>(),
+        "count": found.len(),
+        "examples": found.iter().take(EXAMPLES).map(example).collect::<Vec<_>>(),
     })
 }
 
-fn pair_bucket(rows: &[&K], pairs: &[(usize, usize)]) -> Value {
-    let node = |k: &K| json!({"id": k.id, "type": k.ty, "title": k.title});
-    json!({
-        "count": pairs.len(),
-        "examples": pairs.iter().take(EXAMPLES).map(|&(a, b)| json!({"nodes": [node(rows[a]), node(rows[b])]})).collect::<Vec<_>>(),
-    })
+/// Every finding of every check but `missingLinks`, by check name, oldest first. The one
+/// implementation behind `graph_health` and `cboard clean`.
+pub(crate) fn findings(
+    s: &Session<'_>,
+    now: Timestamp,
+) -> GResult<Vec<(&'static str, Vec<Value>)>> {
+    let types: Vec<String> = knowledge_types().iter().map(|t| (*t).to_owned()).collect();
+    let hw = hand_written(
+        "n",
+        "(SELECT layer FROM graph_node_types WHERE type=n.type)",
+    );
+    let mk = marked("n");
+    let mut ks = s.rows(
+        &format!(
+            "SELECT n.id, n.type, n.title, n.status, n.created_at, n.aliases, length(n.body),
+               length(trim(n.body, char(9,10,11,12,13,32))),
+               coalesce(json_extract(n.properties,'$.pointer')='repo', 0) OR n.namespace LIKE 'issues:%',
+               n.revision, n.namespace FROM graph_node_heads h
+             JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+             WHERE n.project_id=:pid AND n.lifecycle='active' AND n.type IN (SELECT value FROM json_each(:types))
+               AND (:ctx OR ({hw} AND {mk}))"
+        ),
+        vec![(":types", list(Some(&types)))],
+        |r| {
+            let aliases: String = r.get(5)?;
+            Ok(K {
+                id: r.get(0)?,
+                ty: r.get(1)?,
+                title: r.get(2)?,
+                status: r.get(3)?,
+                created_at: r.get(4)?,
+                aliases: serde_json::from_str(&aliases).unwrap_or_default(),
+                chars: r.get::<_, i64>(6)? as usize,
+                trimmed_chars: r.get::<_, i64>(7)? as usize,
+                mirrored: r.get(8)?,
+                revision: r.get(9)?,
+                namespace: r.get(10)?,
+            })
+        },
+    )?;
+    ks.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
+    let ends = ends(s)?;
+    let edges = s.rows(
+        "SELECT e.from_id, e.to_id, e.type FROM graph_edge_heads h JOIN graph_edges e ON e.project_id=h.project_id AND e.id=h.id AND e.revision=h.revision
+               WHERE e.project_id=:pid AND e.lifecycle='active' AND (:ctx OR NOT EXISTS (SELECT 1 FROM graph_edge_provenance p WHERE p.project_id=e.project_id AND p.id=e.id AND p.revision=e.revision AND json_extract(p.locator,'$.kind')='repo'))",
+        vec![],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+    )?;
+    // An edge to a node the reader cannot see does not exist for that reader.
+    let edges: Vec<_> = edges
+        .into_iter()
+        .filter(|(from, to, _)| ends.contains_key(from) && ends.contains_key(to))
+        .collect();
+    let active = |id: &str| ends[id].lifecycle == "active";
+    let known: HashMap<&str, &K> = ks.iter().map(|k| (k.id.as_str(), k)).collect();
+    let closed = |k: &K| {
+        k.status
+            .as_deref()
+            .is_some_and(|st| CLOSED_STATUSES.contains(&st))
+    };
+
+    let mut linked: HashSet<&str> = HashSet::new();
+    let mut awaited: HashSet<&str> = HashSet::new();
+    let mut superseders: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (from, to, ty) in &edges {
+        for (a, b) in [(from, to), (to, from)] {
+            if active(b) {
+                linked.insert(a);
+            }
+            // Open work on the other side keeps a finished item worth reading.
+            if ty != "mentions" && a != b && known.get(b.as_str()).is_some_and(|k| !closed(k)) {
+                awaited.insert(a);
+            }
+        }
+        if ty == "supersedes" && from != to && ends[from].lifecycle != "withdrawn" {
+            superseders.entry(to).or_default().push(from);
+        }
+    }
+    // Pairs kept apart on purpose, in both directions.
+    let kept: HashSet<(&str, &str)> = edges
+        .iter()
+        .filter(|(.., ty)| ty == "contradicts" || ty == "supersedes")
+        .flat_map(|(a, b, _)| [(a.as_str(), b.as_str()), (b.as_str(), a.as_str())])
+        .collect();
+    let newer = |k: &K| {
+        ks.iter()
+            .any(|n| n.ty == k.ty && (&n.created_at, &n.id) > (&k.created_at, &k.id))
+    };
+    let cutoff = Timestamp::from_unix_ms(now.unix_ms() - STALE_DAYS * 86_400_000).to_string();
+
+    // The newest note of each kind is the current one and waits for nothing to link to it.
+    let orphans = items(ks.iter().filter(|k| {
+        !linked.contains(k.id.as_str()) && (!HANDOFF_TYPES.contains(&k.ty.as_str()) || newer(k))
+    }));
+    let superseded: Vec<Value> = ks
+        .iter()
+        .filter_map(|k| {
+            let mut by = superseders.get(k.id.as_str())?.clone();
+            by.sort_unstable();
+            by.dedup();
+            let by: Vec<Value> = by
+                .iter()
+                .map(|&id| {
+                    let n = &ends[id];
+                    json!({"id": id, "type": n.ty, "title": n.title, "lifecycle": n.lifecycle})
+                })
+                .collect();
+            let mut found = item(k);
+            found["by"] = by.into();
+            Some(found)
+        })
+        .collect();
+    let closed_notes = items(ks.iter().filter(|k| {
+        HANDOFF_TYPES.contains(&k.ty.as_str()) && k.status.as_deref() == Some("closed")
+    }));
+    let missing_files = missing_files(s, &ks)?;
+    let finished = items(ks.iter().filter(|k| {
+        (k.ty == "task" || k.ty == "open_issue")
+            && closed(k)
+            && !k.namespace.starts_with("issues:")
+            && !awaited.contains(k.id.as_str())
+    }));
+    let stale_open = items(ks.iter().filter(|k| {
+        STALE_OPEN_TYPES.contains(&k.ty.as_str())
+            && k.status
+                .as_deref()
+                .is_some_and(|st| OPEN_STATUSES.contains(&st))
+            && k.created_at < cutoff
+    }));
+    // One active node per type is normal; report the older extra ones (to supersede).
+    let handoffs = items(
+        ks.iter()
+            .filter(|k| HANDOFF_TYPES.contains(&k.ty.as_str()) && newer(k)),
+    );
+    let unknown = items(
+        ks.iter()
+            .filter(|k| match (k.status.as_deref(), vocabulary(&k.ty)) {
+                (Some(st), Some(v)) if !st.is_empty() => !v.contains(&st),
+                _ => false,
+            }),
+    );
+    let own: Vec<&K> = ks.iter().filter(|k| !k.mirrored).collect();
+    let too_large = items(own.iter().copied().filter(|k| k.chars > TOO_LARGE_CHARS));
+    let too_thin = items(own.iter().copied().filter(|k| {
+        k.trimmed_chars < TOO_THIN_CHARS && !SHORT_BODY_TYPES.contains(&k.ty.as_str())
+    }));
+    let comparable: Vec<&K> = own
+        .iter()
+        .copied()
+        .filter(|k| !HANDOFF_TYPES.contains(&k.ty.as_str()))
+        .collect();
+    let names: Vec<(&str, &str, &[String])> = comparable
+        .iter()
+        .map(|k| (k.ty.as_str(), k.title.as_str(), k.aliases.as_slice()))
+        .collect();
+    let (pairs, _) = near_duplicates_counted(&names, |a, b| {
+        !kept.contains(&(comparable[a].id.as_str(), comparable[b].id.as_str()))
+    });
+    let duplicates: Vec<Value> = pairs
+        .iter()
+        .map(|&(a, b)| json!({"nodes": [item(comparable[a]), item(comparable[b])]}))
+        .collect();
+    let docs = load_documents(s)?;
+    let stale_pages: Vec<Value> = docs
+        .docs
+        .iter()
+        .flat_map(|d| {
+            d.pages.iter().filter(|p| !p.stale.is_empty()).map(|p| json!({"id": p.id, "title": p.title, "document": d.slug, "changed": p.stale.len()}))
+        })
+        .collect();
+    Ok(vec![
+        ("orphans", orphans),
+        ("supersededActive", superseded),
+        ("closedNotes", closed_notes),
+        ("missingFiles", missing_files),
+        ("finished", finished),
+        ("staleOpen", stale_open),
+        ("activeHandoffs", handoffs),
+        ("unknownStatus", unknown),
+        ("tooLarge", too_large),
+        ("tooThin", too_thin),
+        ("nearDuplicates", duplicates),
+        ("stalePages", stale_pages),
+    ])
+}
+
+struct End {
+    ty: String,
+    title: String,
+    lifecycle: String,
+}
+
+/// The head of every node the reader can see, of any type and lifecycle.
+fn ends(s: &Session<'_>) -> GResult<HashMap<String, End>> {
+    let rows = s.rows(
+        &format!(
+            "SELECT n.id, n.type, n.title, n.lifecycle FROM graph_node_heads r
+             JOIN graph_nodes n ON n.project_id=r.project_id AND n.id=r.id AND n.revision=r.revision
+             WHERE n.project_id=:pid AND (:ctx OR {})",
+            node_visible("n.id", true, "1")
+        ),
+        vec![],
+        |r| {
+            let end = End {
+                ty: r.get(1)?,
+                title: r.get(2)?,
+                lifecycle: r.get(3)?,
+            };
+            Ok((r.get::<_, String>(0)?, end))
+        },
+    )?;
+    Ok(rows.into_iter().collect())
+}
+
+/// Nodes citing repository files that are all deleted, each with those `files`.
+fn missing_files(s: &Session<'_>, ks: &[K]) -> GResult<Vec<Value>> {
+    let cited = s.rows(
+        "SELECT n.id, n.type, n.lifecycle, json_extract(p.locator,'$.path') FROM graph_node_heads h
+         JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
+         JOIN graph_node_provenance p ON p.project_id=n.project_id AND p.id=n.id AND p.revision=n.revision
+         WHERE n.project_id=:pid AND json_extract(p.locator,'$.kind')='repo'",
+        vec![],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Option<String>>(3)?,
+            ))
+        },
+    )?;
+    // By path: whether any file node for it is still active. A path without one is unknown.
+    let mut alive: HashMap<&str, bool> = HashMap::new();
+    let mut paths: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (id, ty, lifecycle, path) in &cited {
+        let Some(path) = path else { continue };
+        if ty == "file" {
+            *alive.entry(path).or_default() |= lifecycle == "active";
+        } else {
+            paths.entry(id).or_default().push(path);
+        }
+    }
+    Ok(ks
+        .iter()
+        .filter_map(|k| {
+            let mut files = paths.get(k.id.as_str())?.clone();
+            if !files.iter().all(|f| alive.get(f) == Some(&false)) {
+                return None;
+            }
+            files.sort_unstable();
+            files.dedup();
+            let mut found = item(k);
+            found["files"] = json!(files);
+            Some(found)
+        })
+        .collect())
 }
 
 impl Reader<'_> {
     /// `now` is the reference clock (graph rows are append-only, so tests inject it).
     pub fn health(&self, now: Timestamp) -> GResult<Value> {
         self.read(false, |s| {
-            let types: Vec<String> = knowledge_types().iter().map(|t| (*t).to_owned()).collect();
-            let hw = hand_written("n", "(SELECT layer FROM graph_node_types WHERE type=n.type)");
-            let mk = marked("n");
-            let mut ks = s.rows(
-                &format!(
-                    "SELECT n.id, n.type, n.title, n.status, n.created_at, n.aliases, length(n.body),
-                       length(trim(n.body, char(9,10,11,12,13,32))),
-                       coalesce(json_extract(n.properties,'$.pointer')='repo', 0) OR n.namespace LIKE 'issues:%' FROM graph_node_heads h
-                     JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
-                     WHERE n.project_id=:pid AND n.lifecycle='active' AND n.type IN (SELECT value FROM json_each(:types))
-                       AND (:ctx OR ({hw} AND {mk}))"
-                ),
-                vec![(":types", list(Some(&types)))],
-                |r| {
-                    let aliases: String = r.get(5)?;
-                    Ok(K {
-                        id: r.get(0)?,
-                        ty: r.get(1)?,
-                        title: r.get(2)?,
-                        status: r.get(3)?,
-                        created_at: r.get(4)?,
-                        aliases: serde_json::from_str(&aliases).unwrap_or_default(),
-                        chars: r.get::<_, i64>(6)? as usize,
-                        trimmed_chars: r.get::<_, i64>(7)? as usize,
-                        mirrored: r.get(8)?,
-                    })
-                },
-            )?;
-            ks.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
-            let edges = s.rows(
-                "SELECT e.from_id, e.to_id, e.type FROM graph_edge_heads h JOIN graph_edges e ON e.project_id=h.project_id AND e.id=h.id AND e.revision=h.revision
-                   WHERE e.project_id=:pid AND e.lifecycle='active'",
-                vec![],
-                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
-            )?;
-            let linked: HashSet<&str> = edges
-                .iter()
-                .flat_map(|(from, to, _)| [from.as_str(), to.as_str()])
-                .collect();
-            // Pairs kept apart on purpose, in both directions.
-            let kept: HashSet<(&str, &str)> = edges
-                .iter()
-                .filter(|(.., ty)| ty == "contradicts" || ty == "supersedes")
-                .flat_map(|(a, b, _)| [(a.as_str(), b.as_str()), (b.as_str(), a.as_str())])
-                .collect();
-            let cutoff = Timestamp::from_unix_ms(now.unix_ms() - STALE_DAYS * 86_400_000).to_string();
-            let orphans: Vec<&K> = ks.iter().filter(|k| !linked.contains(k.id.as_str())).collect();
-            let stale_open: Vec<&K> = ks
-                .iter()
-                .filter(|k| {
-                    STALE_OPEN_TYPES.contains(&k.ty.as_str())
-                        && k.status.as_deref().is_some_and(|st| OPEN_STATUSES.contains(&st))
-                        && k.created_at < cutoff
-                })
-                .collect();
-            // One active node per type is normal; report the older extra ones (to supersede).
-            let handoffs: Vec<&K> = ks
-                .iter()
-                .filter(|k| {
-                    HANDOFF_TYPES.contains(&k.ty.as_str())
-                        && ks.iter().any(|n| n.ty == k.ty && (&n.created_at, &n.id) > (&k.created_at, &k.id))
-                })
-                .collect();
-            let unknown: Vec<&K> = ks
-                .iter()
-                .filter(|k| match (k.status.as_deref(), vocabulary(&k.ty)) {
-                    (Some(st), Some(v)) if !st.is_empty() => !v.contains(&st),
-                    _ => false,
-                })
-                .collect();
-            let own: Vec<&K> = ks.iter().filter(|k| !k.mirrored).collect();
-            let too_large: Vec<&K> = own.iter().copied().filter(|k| k.chars > TOO_LARGE_CHARS).collect();
-            let too_thin: Vec<&K> = own
-                .iter()
-                .copied()
-                .filter(|k| k.trimmed_chars < TOO_THIN_CHARS && !SHORT_BODY_TYPES.contains(&k.ty.as_str()))
-                .collect();
-            let comparable: Vec<&K> = own.iter().copied().filter(|k| !HANDOFF_TYPES.contains(&k.ty.as_str())).collect();
-            let names: Vec<(&str, &str, &[String])> = comparable
-                .iter()
-                .map(|k| (k.ty.as_str(), k.title.as_str(), k.aliases.as_slice()))
-                .collect();
-            let (duplicates, _) = near_duplicates_counted(&names, |a, b| {
-                !kept.contains(&(comparable[a].id.as_str(), comparable[b].id.as_str()))
-            });
-            let docs = load_documents(s)?;
-            let stale_pages: Vec<Value> = docs
-                .docs
-                .iter()
-                .flat_map(|d| {
-                    d.pages.iter().filter(|p| !p.stale.is_empty()).map(|p| json!({"id": p.id, "title": p.title, "document": d.slug, "changed": p.stale.len()}))
-                })
-                .collect();
-            let totals = totals(s)?;
-            Ok(json!({
-                "totals": totals,
-                "revision": s.revision,
-                "stalePages": {"count": stale_pages.len(), "examples": stale_pages.iter().take(EXAMPLES).collect::<Vec<_>>()},
-                "orphans": bucket(&orphans),
-                "staleOpen": bucket(&stale_open),
-                "activeHandoffs": bucket(&handoffs),
-                "unknownStatus": bucket(&unknown),
-                "tooLarge": bucket(&too_large),
-                "tooThin": bucket(&too_thin),
-                "nearDuplicates": pair_bucket(&comparable, &duplicates),
-            }))
+            let mut out = json!({"totals": totals(s)?, "revision": s.revision});
+            for (name, found) in findings(s, now)? {
+                out[name] = bucket(name, &found);
+            }
+            Ok(out)
         })
     }
 }
