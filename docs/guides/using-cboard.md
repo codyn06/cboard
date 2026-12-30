@@ -265,6 +265,19 @@ Export works in a read-only project and includes text you are still typing. If y
 without its extension, cboard adds it; if a file with that longer name already exists, cboard does not
 replace it and says so.
 
+### The graph
+
+With cboard running, run `cboard graph export --out graph.json` in the repository to write the graph's
+nodes and relations as JSON. Without `--out` it goes to the terminal. A file that is already there is
+replaced, but only once the export is complete.
+
+- `--layers research,planning` writes only those layers. Without it, every layer is written.
+- `--lifecycles superseded,withdrawn` writes nodes in those lifecycles instead of the active ones.
+- `--skeleton` leaves out bodies and sources, for a much smaller file.
+
+Only active relations between two nodes in the file are written. A body too long to read in one piece is
+cut and marked `bodyTruncated`, and the command says how many were.
+
 ### A document
 
 In **Documents**, open a document and choose **Export** beside its title, or run **Export Document as

@@ -2,6 +2,7 @@ use super::AppThemeMode;
 use crate::{
     scene::fit_camera,
     theme::{hex, palette},
+    touch_input::{gestures, Gesture, SLOP},
 };
 use cboard_canvas::{Camera, Point as World};
 use cboard_graph_layout::{
@@ -18,8 +19,8 @@ use gpui_kit::{
     div, fill, font, point, px, quad, size, App, BorderStyle, Bounds, ContentMask, Context,
     CursorStyle, DispatchPhase, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, PinchEvent,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, StatefulInteractiveElement as _, Styled as _,
-    Task, TextAlign, TextRun, Window,
+    Pixels, Point, Render, ScrollDelta, ScrollEvent, ScrollSource, StatefulInteractiveElement as _,
+    Styled as _, Task, TextAlign, TextRun, Window,
 };
 use std::{
     cell::Cell,
@@ -36,6 +37,8 @@ pub(super) struct Pick(pub Option<String>);
 pub const BASE_NODE_SIZE_MULTIPLIER: f64 = 2.0;
 const NODE_DRAG_THRESHOLD: f64 = 4.0;
 const BACKGROUND_CLICK_THRESHOLD: f64 = 5.0;
+/// How near its centre a finger hits a small node.
+const TOUCH_HIT: f64 = 22.0;
 
 #[derive(Debug, Copy, Clone)]
 struct Drag {
@@ -43,6 +46,16 @@ struct Drag {
     last: World,
     node: Option<usize>,
     button: MouseButton,
+    moved: bool,
+}
+
+/// A finger that moves the graph.
+#[derive(Debug, Copy, Clone)]
+struct Finger {
+    from: World,
+    last: World,
+    /// The camera it found, to go back to.
+    camera: Camera,
     moved: bool,
 }
 
@@ -110,6 +123,9 @@ pub(super) struct Plot {
     bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(super) auto_fit: bool,
     drag: Option<Drag>,
+    finger: Option<Finger>,
+    /// Where the zoom buttons are; a finger there is theirs.
+    controls: Rc<Cell<Bounds<Pixels>>>,
     hovered: Option<usize>,
     dashed_edges: Vec<bool>,
     pub search_matches: HashSet<String>,
@@ -133,6 +149,8 @@ impl Plot {
             bounds: Default::default(),
             auto_fit: true,
             drag: None,
+            finger: None,
+            controls: Default::default(),
             hovered: None,
             dashed_edges: Vec::new(),
             search_matches: HashSet::new(),
@@ -593,6 +611,81 @@ impl Plot {
         Some(Pick(self.selected.map(|i| self.layout.ids[i].clone())))
     }
 
+    /// One finger pans the graph, and a tap selects. Returns whether it claims the finger.
+    fn finger(&mut self, gesture: &Gesture) -> (bool, Option<Pick>) {
+        let on_controls = |at| self.controls.get().contains(&at);
+        match *gesture {
+            Gesture::DragStart { from, at } if !on_controls(from) => {
+                let start = self.local(from);
+                self.finger = Some(Finger {
+                    from: start,
+                    last: start,
+                    camera: self.camera,
+                    moved: false,
+                });
+                self.finger_to(self.local(at));
+                return (true, None);
+            }
+            Gesture::DragMove(at) => self.finger_to(self.local(at)),
+            Gesture::DragEnd(at) => {
+                self.finger_to(self.local(at));
+                self.finger = None;
+            }
+            Gesture::DragCancel => {
+                if let Some(finger) = self.finger.take().filter(|finger| finger.moved) {
+                    self.camera = finger.camera;
+                }
+            }
+            Gesture::Tap(at) if !on_controls(at) => {
+                let node = self.touch_hit(self.local(at));
+                self.select(node);
+                // What the pointer would show over it.
+                self.hovered = node;
+                let id = node.map(|i| self.layout.ids[i].clone());
+                return (false, Some(Pick(id)));
+            }
+            _ => {}
+        }
+        (false, None)
+    }
+
+    fn finger_to(&mut self, point: World) {
+        let Some(mut finger) = self.finger else {
+            return;
+        };
+        // As far as a tap may move.
+        let strayed = (point.x - finger.from.x).hypot(point.y - finger.from.y) > f64::from(SLOP);
+        if !finger.moved && !strayed {
+            return;
+        }
+        finger.moved = true;
+        self.drop_aim();
+        self.camera
+            .pan_by(point.x - finger.last.x, point.y - finger.last.y);
+        finger.last = point;
+        self.finger = Some(finger);
+    }
+
+    /// The node whose centre is nearest, of those a finger at `point` reaches.
+    fn touch_hit(&self, point: World) -> Option<usize> {
+        if self.unshown() {
+            return None;
+        }
+        let zoom = self.camera.zoom();
+        let scale = self.effective_node_scale();
+        (0..self.layout.len())
+            .filter_map(|i| {
+                let at = self.camera.world_to_screen(self.layout.pos[i]);
+                let away = (point.x - at.x).hypot(point.y - at.y);
+                let radius = node_radius(self.layout.degrees[i], scale) * zoom;
+                (away <= radius.max(TOUCH_HIT)).then_some((i, away))
+            })
+            // The one drawn last is on top.
+            .rev()
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
     /// A wheel, or a Windows and Linux precision touchpad's Ctrl + wheel pinch, zooms about the
     /// pointer. Returns whether the view changed.
     fn wheel(&mut self, e: &ScrollEvent) -> bool {
@@ -600,6 +693,14 @@ impl Plot {
             ScrollDelta::Pixels(p) => f64::from(f32::from(p.y)),
             ScrollDelta::Lines(p) => f64::from(p.y) * 16.,
         };
+        // A finger whose drag could not be claimed scrolls, and still only pans.
+        if e.source == ScrollSource::Touch {
+            let by = e.delta.pixel_delta(px(16.));
+            self.drop_aim();
+            self.camera
+                .pan_by(f32::from(by.x).into(), f32::from(by.y).into());
+            return true;
+        }
         if !delta.is_finite() || delta == 0. {
             return false;
         }
@@ -1150,70 +1251,91 @@ impl Render for Plot {
         }
         let p = palette(self.mode);
         let zoom = self.zoom_percent();
-        div().relative().size_full().child(plot).child(
-            div()
-                .id("graph-zoom-controls")
-                .absolute()
-                .bottom(px(16.))
-                .right(px(16.))
-                .p(px(4.))
-                .rounded(px(10.))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.border)
-                .shadow_md()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .child(
-                    Button::new("graph-zoom-out")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(AssetIcon::Minus))
-                        .tooltip("Zoom out")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.zoom_out();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("graph-zoom-reset")
-                        .small()
-                        .ghost()
-                        .label(format!("{zoom}%"))
-                        .tooltip("Reset zoom to 100%")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.zoom_reset();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("graph-zoom-in")
-                        .small()
-                        .ghost()
-                        .icon(Icon::new(AssetIcon::Plus))
-                        .tooltip("Zoom in")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.zoom_in();
-                            cx.notify();
-                        })),
-                )
-                .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.border))
-                .child(
-                    Button::new("graph-fit")
-                        .small()
-                        .ghost()
-                        .label("Fit")
-                        .tooltip("Zoom to fit (Shift+1)")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.fit();
-                            cx.notify();
-                        })),
-                ),
-        )
+        let fingers = gestures(cx, |this: &mut Self, gesture, _, cx| {
+            let (claims, pick) = this.finger(gesture);
+            if let Some(pick) = pick {
+                cx.emit(pick);
+            }
+            cx.notify();
+            claims
+        });
+        let controls = self.controls.clone();
+        div()
+            .relative()
+            .size_full()
+            .child(plot)
+            .child(fingers)
+            .child(
+                div()
+                    .id("graph-zoom-controls")
+                    .absolute()
+                    .bottom(px(16.))
+                    .right(px(16.))
+                    .p(px(4.))
+                    .rounded(px(10.))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.border)
+                    .shadow_md()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        canvas(move |b, _, _| controls.set(b), |_, _, _, _| {})
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full(),
+                    )
+                    .child(
+                        Button::new("graph-zoom-out")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(AssetIcon::Minus))
+                            .tooltip("Zoom out")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.zoom_out();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("graph-zoom-reset")
+                            .small()
+                            .ghost()
+                            .label(format!("{zoom}%"))
+                            .tooltip("Reset zoom to 100%")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.zoom_reset();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("graph-zoom-in")
+                            .small()
+                            .ghost()
+                            .icon(Icon::new(AssetIcon::Plus))
+                            .tooltip("Zoom in")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.zoom_in();
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.border))
+                    .child(
+                        Button::new("graph-fit")
+                            .small()
+                            .ghost()
+                            .label("Fit")
+                            .tooltip("Zoom to fit (Shift+1)")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.fit();
+                                cx.notify();
+                            })),
+                    ),
+            )
     }
 }
 
@@ -1360,7 +1482,8 @@ mod tests {
 
     #[test]
     fn ctrl_wheel_and_pinch_zoom_about_the_pointer_and_stay_in_range() {
-        use gpui_kit::{Modifiers, TouchPhase};
+        use gpui_kit::Modifiers;
+        use gpui_kit::TouchPhase;
         let mut plot = Plot::new(AppThemeMode::Light);
         plot.bounds
             .set(bounds(point(px(0.), px(0.)), size(px(800.), px(600.))));
@@ -1412,6 +1535,160 @@ mod tests {
         assert!(plot.zoom_percent() >= 1);
     }
 
+    /// A plot in a window, with two small nodes 30 px apart on screen.
+    fn shown(cx: &mut TestAppContext) -> (Entity<Plot>, &mut VisualTestContext) {
+        cx.update(gpui_kit::init);
+        let (plot, cx) = cx.add_window_view(|_, _| Plot::new(AppThemeMode::Light));
+        let (nodes, _) = graph(2);
+        plot.update(cx, |p, cx| {
+            p.sync(nodes, &[], None);
+            p.layout.set_position(0, World::new(0., 0.));
+            p.layout.set_position(1, World::new(120., 0.));
+            p.layout.alpha = 0.;
+            p.set_camera(Camera::new(World::new(-1000., -1000.), 0.25));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        (plot, cx)
+    }
+
+    fn node_at(plot: &Entity<Plot>, cx: &mut VisualTestContext, i: usize) -> Point<Pixels> {
+        plot.update(cx, |p, _| {
+            let at = p.camera.world_to_screen(p.layout.pos[i]);
+            p.bounds.get().origin + point(px(at.x as f32), px(at.y as f32))
+        })
+    }
+
+    fn touch(cx: &mut VisualTestContext, phase: TouchPhase, position: Point<Pixels>) {
+        cx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            phase,
+            position,
+            ..TouchEvent::default()
+        });
+        cx.run_until_parked();
+    }
+
+    fn tap(cx: &mut VisualTestContext, at: Point<Pixels>) {
+        touch(cx, TouchPhase::Started, at);
+        touch(cx, TouchPhase::Ended, at);
+    }
+
+    fn camera(plot: &Entity<Plot>, cx: &mut VisualTestContext) -> Camera {
+        plot.update(cx, |p, _| p.camera)
+    }
+
+    #[gpui_kit::test]
+    fn one_finger_pans_in_any_direction_and_never_zooms(cx: &mut TestAppContext) {
+        let (plot, cx) = shown(cx);
+        // Also when it starts on a node, which stays where it is.
+        let from = node_at(&plot, cx, 0);
+        let before = camera(&plot, cx);
+        let pos = plot.update(cx, |p, _| p.layout.pos.clone());
+        let to = from + point(px(80.), px(60.));
+        touch(cx, TouchPhase::Started, from);
+        touch(cx, TouchPhase::Moved, to);
+        touch(cx, TouchPhase::Ended, to);
+        assert_eq!(camera(&plot, cx).zoom(), before.zoom());
+        let moved = node_at(&plot, cx, 0) - from;
+        assert_eq!(moved, point(px(80.), px(60.)));
+        plot.update(cx, |p, _| {
+            assert_eq!(p.layout.pos, pos);
+            assert_eq!(p.selected, None, "a drag is no tap");
+        });
+    }
+
+    #[test]
+    fn a_pan_or_a_touch_scroll_replaces_a_fit_that_still_waits() {
+        let at = point(px(100.), px(100.));
+        let to = at + point(px(40.), px(0.));
+        let mut plot = Plot::new(AppThemeMode::Light);
+        assert!(plot.auto_fit);
+        plot.finger(&Gesture::DragStart { from: at, at });
+        assert!(plot.auto_fit, "it has not moved yet");
+        plot.finger(&Gesture::DragMove(to));
+        assert!(!plot.auto_fit);
+
+        let mut plot = Plot::new(AppThemeMode::Light);
+        plot.focus = Some(0);
+        let before = plot.camera;
+        plot.wheel(&ScrollEvent {
+            delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
+            source: ScrollSource::Touch,
+            ..Default::default()
+        });
+        assert!(!plot.auto_fit && plot.focus.is_none());
+        assert_ne!(plot.camera, before);
+        assert_eq!(plot.camera.zoom(), before.zoom(), "a finger never zooms");
+    }
+
+    #[gpui_kit::test]
+    fn a_tap_selects_the_nearest_node_within_22_px(cx: &mut TestAppContext) {
+        let (plot, cx) = shown(cx);
+        let before = camera(&plot, cx);
+        let (a, b) = (node_at(&plot, cx, 0), node_at(&plot, cx, 1));
+        assert_eq!(b.x - a.x, px(30.));
+        let selected = |plot: &Entity<Plot>, cx: &mut VisualTestContext| {
+            plot.update(cx, |p, _| (p.selected, p.hovered))
+        };
+        // The mouse does not reach as far.
+        plot.update(cx, |p, _| {
+            assert_eq!(p.hit(p.local(a - point(px(20.), px(0.)))), None)
+        });
+        tap(cx, a - point(px(20.), px(0.)));
+        assert_eq!(selected(&plot, cx), (Some(0), Some(0)));
+        tap(cx, a + point(px(17.), px(0.)));
+        assert_eq!(selected(&plot, cx), (Some(1), Some(1)), "nearest wins");
+        tap(cx, a - point(px(30.), px(0.)));
+        assert_eq!(selected(&plot, cx), (None, None));
+        assert_eq!(camera(&plot, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_pan_the_system_takes_is_undone(cx: &mut TestAppContext) {
+        let (plot, cx) = shown(cx);
+        let before = camera(&plot, cx);
+        let from = node_at(&plot, cx, 0);
+        touch(cx, TouchPhase::Started, from);
+        touch(cx, TouchPhase::Moved, from + point(px(50.), px(50.)));
+        assert_ne!(camera(&plot, cx), before);
+        touch(cx, TouchPhase::Cancelled, from);
+        assert_eq!(camera(&plot, cx), before);
+        plot.update(cx, |p, _| assert_eq!(p.selected, None));
+    }
+
+    #[gpui_kit::test]
+    fn a_finger_on_the_zoom_buttons_does_not_pan(cx: &mut TestAppContext) {
+        let (plot, cx) = shown(cx);
+        let controls = plot.update(cx, |p, _| p.controls.get());
+        assert!(controls.size.width > px(0.));
+        // A tap works the button at the right end, "Fit". It goes first: the swipe flings, and
+        // a finger that stops a fling is no tap.
+        let start = camera(&plot, cx);
+        tap(cx, point(controls.right() - px(16.), controls.center().y));
+        assert_ne!(camera(&plot, cx), start);
+        let before = camera(&plot, cx);
+        let from = controls.center();
+        touch(cx, TouchPhase::Started, from);
+        touch(cx, TouchPhase::Moved, from - point(px(0.), px(90.)));
+        touch(cx, TouchPhase::Ended, from - point(px(0.), px(90.)));
+        assert_eq!(camera(&plot, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn the_wheel_still_zooms_after_a_touch(cx: &mut TestAppContext) {
+        let (plot, cx) = shown(cx);
+        let at = node_at(&plot, cx, 0);
+        tap(cx, at);
+        let before = camera(&plot, cx);
+        cx.simulate_event(ScrollEvent {
+            position: at,
+            delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+            ..Default::default()
+        });
+        assert!(camera(&plot, cx).zoom() > before.zoom());
+    }
+
     #[test]
     fn reshowing_hidden_nodes_at_2x_scale_resolves_overlap() {
         let mut plot = Plot::new(AppThemeMode::Light);
@@ -1457,7 +1734,9 @@ mod tests {
         assert_eq!(plot.hovered, None);
     }
 
-    use gpui_kit::{AppContext as _, Entity, TestAppContext};
+    use gpui_kit::{
+        AppContext as _, Entity, TestAppContext, TouchEvent, TouchId, TouchPhase, VisualTestContext,
+    };
 
     fn graph(n: usize) -> (Vec<GraphSkeletonNode>, Vec<GraphSkeletonEdge>) {
         let node = |i: usize| json!({"id": format!("n{i}"), "type": "decision"});

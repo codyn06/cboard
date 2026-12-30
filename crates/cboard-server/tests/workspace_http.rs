@@ -886,3 +886,42 @@ fn startup_workspace_binds_replaces_and_rejects_bad_input() {
         .unwrap();
     assert!(err.contains("--project"), "{err}");
 }
+
+#[tokio::test]
+async fn a_later_listing_shows_edits_renames_and_deletions() {
+    let ws_repo = repo();
+    let root = ws_repo.path().to_owned();
+    // Old change times, so that the titles are remembered between listings.
+    let put = |rel: &str, text: &str, age: u64| {
+        put_file(&root, rel, text.as_bytes());
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+        let f = fs::File::options()
+            .write(true)
+            .open(root.join(rel))
+            .unwrap();
+        f.set_modified(at).unwrap();
+    };
+    put("docs/a.md", "# One", 60);
+    put("docs/b.md", "# Bee", 60);
+    put("docs/c.md", "# Sea", 60);
+    let mut ws = Ws::with_repo(ws_repo).await;
+    let titles = |r: &Resp| -> Vec<String> {
+        r.json()["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["title"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(titles(&ws.list().await), ["One", "Bee", "Sea"]);
+
+    put("docs/a.md", "# Two", 30);
+    fs::rename(root.join("docs/b.md"), root.join("docs/d.md")).unwrap();
+    fs::remove_file(root.join("docs/c.md")).unwrap();
+    let r = ws.list().await;
+    assert_eq!(paths(&r), ["docs/a.md", "docs/d.md"]);
+    assert_eq!(titles(&r), ["Two", "Bee"]);
+
+    put("docs/b.md", "# New", 60);
+    assert_eq!(titles(&ws.list().await), ["Two", "New", "Bee"]);
+}

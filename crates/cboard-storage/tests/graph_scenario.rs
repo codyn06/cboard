@@ -306,7 +306,11 @@ fn graph_golden_scenario_replays_with_equal_results() {
                     "graph_activity" => {
                         reader.activity(Some(&fx.actor), a["limit"].as_i64().unwrap_or(30), None)
                     }
-                    "graph_health" => reader.health(fx.last()),
+                    // The recorded answers are older than `totals` (tested in graph_overview.rs).
+                    "graph_health" => reader.health(fx.last()).map(|mut v| {
+                        v.as_object_mut().unwrap().remove("totals");
+                        v
+                    }),
                     "render_view" => reader.render_document(a["view"].as_str().unwrap(), None),
                     t => panic!("tool {t}"),
                 }

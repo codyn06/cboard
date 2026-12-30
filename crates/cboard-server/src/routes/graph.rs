@@ -519,6 +519,7 @@ fn parse_query(params: &[(String, String)]) -> Result<GraphQuery, ()> {
             "statuses" => q.statuses = Some(list(v, 30)?),
             "relations" => q.relations = Some(list(v, 20)?),
             "derivations" => q.derivations = Some(list(v, 3)?),
+            "lifecycles" => q.lifecycles = Some(list(v, 10)?),
             "node_id" => q.node_id = Some(uuid(v)?),
             // `<uuid>` or `<rank>:<uuid>`: an opaque `nextCursor` passed back.
             "cursor" => {

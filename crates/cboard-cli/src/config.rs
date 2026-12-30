@@ -43,6 +43,9 @@ pub const USAGE: &str = "usage:
   cboard pack <target> [--budget N] [--format markdown|json]
                         print the graph context pack for a file, symbol or node
   cboard graph up|status|down
+  cboard graph export [--out FILE] [--layers A,B] [--lifecycles A,B] [--skeleton]
+                        write the graph as JSON (active nodes unless --lifecycles names others;
+                        --skeleton leaves out bodies and sources)
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
   cboard sync join <INVITE_URI> [--data-dir PATH]
   cboard sync status [--data-dir PATH]
@@ -94,7 +97,7 @@ pub enum ContextCommand {
     Pack,
     /// `cboard headers`: the MCP headers helper.
     Headers,
-    /// `cboard graph up|status|down`.
+    /// `cboard graph up|status|down|export`.
     Graph,
     /// `cboard setup`: the once-per-machine agent configuration.
     Setup,

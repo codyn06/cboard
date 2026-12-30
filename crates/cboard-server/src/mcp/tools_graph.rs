@@ -3,7 +3,7 @@
 //! already validated against the definition's `inputSchema` (`schema::validate`).
 
 use super::{
-    budget::{cut_text, fit_budget, fit_list, fits_budget, shrink_node_body, List, BUDGET},
+    budget::{cut_text, fit_budget, fit_list, fit_node, fit_nodes, fits_budget, List, BUDGET},
     fail_result, ok_result, ToolFail,
 };
 use crate::{
@@ -326,13 +326,13 @@ fn graph_query(a: &Args) -> GraphQuery {
         relations: strings(a, "relations"),
         direction: text(a, "direction"),
         include_inactive: flag(a, "include_inactive"),
+        lifecycles: strings(a, "lifecycles"),
         since: int(a, "since"),
         derivations: strings(a, "derivations"),
         client_key: text(a, "client_key"),
         namespace: text(a, "namespace"),
         incident_edges: flag(a, "incident_edges"),
-        // Skeleton reads are HTTP-only (#312); MCP keeps full reads within its tool budget.
-        skeleton: false,
+        skeleton: a.get("fields").is_some_and(|f| f == "skeleton"),
     }
 }
 
@@ -504,25 +504,22 @@ fn ids_of(result: &Value, key: &str) -> Vec<String> {
 }
 
 async fn get_graph_node(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
-    let node = uuid(&a, "node_id").unwrap_or_default();
     let (cursor, inactive) = (uuid(&a, "edge_cursor"), flag(&a, "include_inactive"));
+    let many = strings(&a, "node_ids");
+    let node = match (uuid(&a, "node_id"), many) {
+        (Some(node), None) => node,
+        (None, Some(ids)) if cursor.is_none() => {
+            let r = read(st, p, id, move |r| r.get_nodes(&ids, inactive)).await?;
+            return Ok(fit_nodes(r));
+        }
+        (None, Some(_)) => return Err(invalid_request("Give edge_cursor only with node_id.")),
+        _ => return Err(invalid_request("Give exactly one of node_id or node_ids.")),
+    };
     let r = read(st, p, id, move |r| {
         r.get_node(&node, cursor.as_deref(), inactive)
     })
     .await?;
-    let ids = ids_of(&r, "edges");
-    let at = |n: usize| ids.get(n - 1).cloned().unwrap_or_default();
-    Ok(fit_list(
-        r,
-        &List {
-            key: "edges",
-            notice:
-                "Edges trimmed to fit the size budget; continue with nextEdgeCursor as edge_cursor.",
-            cursor_field: Some("nextEdgeCursor"),
-            cursor_at: Some(&at),
-            shrink: Some(&shrink_node_body),
-        },
-    ))
+    Ok(fit_node(r, BUDGET))
 }
 
 async fn query_graph_edges(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {

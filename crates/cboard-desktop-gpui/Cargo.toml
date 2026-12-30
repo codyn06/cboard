@@ -50,10 +50,10 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.27", default-features = false }
 
-[target.'cfg(not(windows))'.dependencies]
+[target.'cfg(not(any(windows, target_os = "ios", target_os = "android")))'.dependencies]
 png = "0.18"
 
-[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+[target.'cfg(not(any(windows, target_os = "macos", target_os = "ios", target_os = "android")))'.dependencies]
 ksni = { version = "0.4", features = ["blocking"] }
 
 [target.'cfg(windows)'.build-dependencies]

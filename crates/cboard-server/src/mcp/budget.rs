@@ -187,7 +187,12 @@ pub struct List<'a> {
 /// Generalised [`fit_budget`] for the other reads: drops trailing items of `list.key` until the
 /// wrapped result fits. One item is always kept.
 pub fn fit_list(result: Value, list: &List<'_>) -> Value {
-    let fits = |r: &Value| fits_budget(r, BUDGET);
+    fit_list_within(result, list, BUDGET)
+}
+
+/// [`fit_list`] for a result that must leave room for more around it.
+fn fit_list_within(result: Value, list: &List<'_>, budget: usize) -> Value {
+    let fits = |r: &Value| fits_budget(r, budget);
     if fits(&result) {
         return result;
     }
@@ -235,6 +240,42 @@ pub fn fit_list(result: Value, list: &List<'_>) -> Value {
     out["truncated"] = true.into();
     out["notice"] = join_notice(&[out["notice"].as_str(), Some(NOTE_BODY)]).into();
     out
+}
+
+/// One `get_graph_node` result under `budget`: trailing edges are dropped, then the body is cut.
+pub fn fit_node(result: Value, budget: usize) -> Value {
+    let ids: Vec<String> = items(&result, "edges")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let at = |n: usize| ids.get(n - 1).cloned().unwrap_or_default();
+    let list = List {
+        key: "edges",
+        notice:
+            "Edges trimmed to fit the size budget; continue with nextEdgeCursor as edge_cursor.",
+        cursor_field: Some("nextEdgeCursor"),
+        cursor_at: Some(&at),
+        shrink: Some(&shrink_node_body),
+    };
+    fit_list_within(result, &list, budget)
+}
+
+/// Several `get_graph_node` results under [`BUDGET`]: the longest prefix that fits, at least one.
+/// The ids of the nodes left out are in `remaining`, to ask for again.
+pub fn fit_nodes(result: Value) -> Value {
+    let all = items(&result, "nodes").to_vec();
+    let ids: Vec<Value> = all.iter().map(|n| n["node"]["id"].clone()).collect();
+    let page = |nodes: &[Value], remaining: &[Value]| json!({"nodes": nodes, "notFound": result["notFound"], "truncated": !remaining.is_empty(), "remaining": remaining});
+    let room = BUDGET.saturating_sub(bytes(&page(&[], &ids)));
+    let mut kept: Vec<Value> = Vec::new();
+    for node in all {
+        kept.push(fit_node(node, room));
+        if kept.len() > 1 && !fits_budget(&page(&kept, &ids[kept.len()..]), BUDGET) {
+            kept.pop();
+            break;
+        }
+    }
+    page(&kept, &ids[kept.len()..])
 }
 
 /// `get_graph_node`'s shrink: cuts the body of `result.node` by a fifth per call.
