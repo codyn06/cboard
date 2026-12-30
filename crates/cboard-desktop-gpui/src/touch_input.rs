@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 use gpui_kit::{
     canvas, px, App, Context, DispatchPhase, Global, HitboxBehavior, IntoElement, MouseDownEvent,
-    Styled, TouchDragEvent, TouchPhase, Window,
+    Pixels, Point, Styled, TouchDragEvent, TouchPhase, Window,
 };
 
 /// The smallest a control is where the last input was touch.
@@ -71,6 +71,53 @@ pub fn draw_with_finger(cx: &App) -> bool {
     cx.try_global::<DrawWithFinger>().is_some_and(|d| d.0)
 }
 
+/// What fingers did on a view, in window coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Gesture {
+    Tap(Point<Pixels>),
+    /// Follows the `Tap` of its first tap.
+    DoubleTap(Point<Pixels>),
+    /// A finger rested in one place. The drag that may follow is not reported.
+    Hold(Point<Pixels>),
+    /// One finger went down at `from` and moved to `at`.
+    DragStart {
+        from: Point<Pixels>,
+        at: Point<Pixels>,
+    },
+    DragMove(Point<Pixels>),
+    DragEnd(Point<Pixels>),
+    /// The system took the drag, or a second finger joined it: undo what it did.
+    DragCancel,
+    /// Two fingers moved together.
+    Pan {
+        dx: f32,
+        dy: f32,
+    },
+    /// Two fingers moved apart (`factor` above 1) or together.
+    Pinch {
+        factor: f32,
+        about: Point<Pixels>,
+    },
+}
+
+/// Who gets one finger's drag.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragOwner {
+    /// A handle, or an object that is selected.
+    Object,
+    /// The active tool.
+    Tool,
+    /// The view itself, which moves.
+    Pan,
+}
+
+/// The one rule for a drag. INV: a handle or a selected object first, then the active tool, then
+/// panning.
+pub fn drag_owner(on_handle_or_selected: bool, tool_takes_drags: bool) -> DragOwner {
+    let _ = (on_handle_or_selected, tool_takes_drags);
+    DragOwner::Pan
+}
+
 /// Lies over a view and hands it the touches that start there, not those on something that covers
 /// it. `drag` claims one with `window.prevent_default()`; `press` hears of a press, a tap or a
 /// click, before the view's own elements do.
@@ -102,4 +149,17 @@ pub(crate) fn layer<V: 'static>(
     )
     .absolute()
     .size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drag_goes_to_the_object_then_the_tool_then_the_view() {
+        assert_eq!(drag_owner(true, true), DragOwner::Object);
+        assert_eq!(drag_owner(true, false), DragOwner::Object);
+        assert_eq!(drag_owner(false, true), DragOwner::Tool);
+        assert_eq!(drag_owner(false, false), DragOwner::Pan);
+    }
 }

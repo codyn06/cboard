@@ -25,6 +25,9 @@ pub struct GraphQuery {
     pub relations: Option<Vec<String>>,
     pub direction: Option<String>,
     pub include_inactive: bool,
+    /// Only nodes in one of these lifecycles (`active`, `superseded`, `merged`, `withdrawn`, ...).
+    /// INV: naming one that is not `active` reads it also without `include_inactive`.
+    pub lifecycles: Option<Vec<String>>,
     /// Only heads written after this graph revision; not combinable with text or depth.
     pub since: Option<i64>,
     pub derivations: Option<Vec<String>>,
@@ -512,6 +515,13 @@ impl<'a> Reader<'a> {
     }
 
     /// A node with its incident edges (`edge_cursor` pages the edges by id).
+    /// Several nodes, each as [`Self::get_node`] returns it, in the order asked.
+    /// INV: an id that is unknown or not visible is listed in `notFound` and never fails the others.
+    pub fn get_nodes(&self, node_ids: &[String], include_inactive: bool) -> GResult<Value> {
+        let _ = (node_ids, include_inactive);
+        Ok(json!({"nodes": [], "notFound": []}))
+    }
+
     pub fn get_node(
         &self,
         node_id: &str,

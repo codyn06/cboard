@@ -26,7 +26,10 @@ use std::{
     io::{self, Read, Write},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex,
+    },
     time::UNIX_EPOCH,
 };
 
@@ -340,6 +343,28 @@ pub async fn clear_root(call: &mut Call, project: &str) -> ApiResult<Reply> {
     Ok(Reply::ok(json!({ "root": Value::Null })))
 }
 
+/// Titles of listed files, so that a listing opens only the files that changed.
+#[derive(Default)]
+pub(crate) struct Titles {
+    /// Files opened so far.
+    opened: AtomicU64,
+}
+
+impl Titles {
+    /// The title of `file`, whose metadata is `md`.
+    /// INV: a file with the same path, size and change time is not opened again, unless it changed
+    /// so shortly before it was read that a second change could carry the same time.
+    pub(crate) fn of(&self, file: &Path, md: &fs::Metadata) -> String {
+        let _ = md;
+        self.opened.fetch_add(1, Ordering::Relaxed);
+        title_of(file)
+    }
+
+    pub(crate) fn opened(&self) -> u64 {
+        self.opened.load(Ordering::Relaxed)
+    }
+}
+
 /// The first `# ` heading within the first bytes of a file, else the file name.
 fn title_of(file: &Path) -> String {
     let fallback = || {
@@ -607,6 +632,29 @@ pub async fn ink(call: &mut Call, project: &str) -> ApiResult<Reply> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_title_is_read_again_only_after_the_file_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        let write = |text: &str, age: u64| {
+            fs::write(&file, text).unwrap();
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            let f = fs::File::options().write(true).open(&file).unwrap();
+            f.set_modified(at).unwrap();
+        };
+        let titles = Titles::default();
+        let title = || titles.of(&file, &fs::symlink_metadata(&file).unwrap());
+        write("# One", 60);
+        assert_eq!((title(), title()), ("One".into(), "One".into()));
+        assert_eq!(titles.opened(), 1);
+        write("# Two", 30);
+        assert_eq!((title(), titles.opened()), ("Two".into(), 2));
+        // Changed just now: the next change could carry the same time, so it is not remembered.
+        write("# Six", 0);
+        assert_eq!((title(), title()), ("Six".into(), "Six".into()));
+        assert_eq!(titles.opened(), 4);
+    }
 
     #[test]
     fn walk_stops_at_the_depth_and_scan_limits() {

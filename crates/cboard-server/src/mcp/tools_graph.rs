@@ -326,6 +326,7 @@ fn graph_query(a: &Args) -> GraphQuery {
         relations: strings(a, "relations"),
         direction: text(a, "direction"),
         include_inactive: flag(a, "include_inactive"),
+        lifecycles: strings(a, "lifecycles"),
         since: int(a, "since"),
         derivations: strings(a, "derivations"),
         client_key: text(a, "client_key"),

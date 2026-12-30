@@ -384,4 +384,22 @@ mod with_pdf {
         assert!(one.cached_page("a", 1, 100).is_some());
         assert_eq!((one.renders(), one.page_hits()), (2, 2));
     }
+    #[tokio::test]
+    async fn the_caches_are_freed_only_after_an_idle_time() {
+        let doc = Arc::new(srv::parse(Arc::new(tiny_pdf(&[(100.0, 100.0)]))).unwrap());
+        let svc = PdfService::default();
+        svc.keep_doc("a", Arc::clone(&doc));
+        let png = svc.render("a", Arc::clone(&doc), 0, 100).await.unwrap();
+        let held = svc.cached_bytes();
+        assert!(held > 0);
+        assert_eq!(svc.free_idle(std::time::Duration::from_secs(3600)), 0);
+        assert_eq!(svc.cached_bytes(), held);
+        assert_eq!(svc.free_idle(std::time::Duration::ZERO), held);
+        assert_eq!(svc.cached_bytes(), 0);
+        assert!(svc.doc("a").is_none() && svc.cached_page("a", 0, 100).is_none());
+        // What is in use stays usable, and is cached again.
+        assert!(png.starts_with(b"\x89PNG"));
+        svc.render("a", doc, 0, 100).await.unwrap();
+        assert!(svc.cached_page("a", 0, 100).is_some());
+    }
 }

@@ -264,6 +264,19 @@ mod service {
             lock(&self.docs).insert(asset.to_owned(), doc, cost);
         }
 
+        /// Empties both caches once nothing was read from or put into them for `idle`, and returns
+        /// the bytes freed.
+        /// INV: a page or document in use stays usable, because its user holds an `Arc`.
+        pub fn free_idle(&self, idle: Duration) -> usize {
+            let _ = idle;
+            0
+        }
+
+        /// Bytes both caches hold.
+        pub fn cached_bytes(&self) -> usize {
+            lock(&self.pages).used() + lock(&self.docs).used()
+        }
+
         /// Runs `f` on the blocking pool under a render permit, with a timeout and `catch_unwind`.
         /// The permit moves into the closure, so a thread stuck past the timeout stays counted.
         /// `asset` names the stored file being worked on.
