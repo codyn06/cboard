@@ -35,7 +35,7 @@ pub fn resolve_data_dir_with_env(env: impl Fn(&str) -> Option<String>) -> PathBu
     if let Some(v) = env("CBOARD_DATA_DIR") {
         return PathBuf::from(v);
     }
-    os_default_data_dir(&env)
+    data_dir_for(Os::current(), &env)
 }
 
 /// Resolves the OS config directory for `gpui-prefs.json`.
@@ -44,78 +44,69 @@ pub fn resolve_config_dir() -> PathBuf {
 }
 
 pub fn resolve_config_dir_with_env(env: impl Fn(&str) -> Option<String>) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(roaming) = env("APPDATA") {
-            return PathBuf::from(roaming).join("cboard");
+    config_dir_for(Os::current(), &env)
+}
+
+/// Whose rules say where the folders are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Windows,
+    /// macOS and iOS.
+    Apple,
+    /// Linux and the rest.
+    Other,
+}
+
+impl Os {
+    fn of(name: &str) -> Self {
+        match name {
+            "windows" => Self::Windows,
+            "macos" | "ios" => Self::Apple,
+            _ => Self::Other,
         }
-        if let Some(local) = env("LOCALAPPDATA") {
-            return PathBuf::from(local).join("cboard");
-        }
-        if let Some(profile) = env("USERPROFILE") {
-            return PathBuf::from(profile).join(".cboard");
-        }
-        PathBuf::from("cboard-config")
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("cboard");
-        }
-        PathBuf::from("cboard-config")
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Some(xdg) = env("XDG_CONFIG_HOME") {
-            return PathBuf::from(xdg).join("cboard");
-        }
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home).join(".config").join("cboard");
-        }
-        PathBuf::from("cboard-config")
+
+    fn current() -> Self {
+        Self::of(std::env::consts::OS)
     }
 }
 
-fn os_default_data_dir(env: &impl Fn(&str) -> Option<String>) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(local) = env("LOCALAPPDATA") {
-            return PathBuf::from(local).join("cboard");
-        }
-        if let Some(roaming) = env("APPDATA") {
-            return PathBuf::from(roaming).join("cboard");
-        }
-        if let Some(profile) = env("USERPROFILE") {
-            return PathBuf::from(profile).join(".cboard");
-        }
-        PathBuf::from("cboard-data")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("cboard");
-        }
-        PathBuf::from("cboard-data")
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Some(xdg) = env("XDG_DATA_HOME") {
-            return PathBuf::from(xdg).join("cboard");
-        }
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("cboard");
-        }
-        PathBuf::from("cboard-data")
-    }
+fn application_support(home: String) -> PathBuf {
+    PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("cboard")
+}
+
+fn config_dir_for(os: Os, env: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    let dir = match os {
+        Os::Windows => env("APPDATA")
+            .or_else(|| env("LOCALAPPDATA"))
+            .map(|app_data| PathBuf::from(app_data).join("cboard"))
+            .or_else(|| env("USERPROFILE").map(|home| PathBuf::from(home).join(".cboard"))),
+        Os::Apple => env("HOME").map(application_support),
+        Os::Other => env("XDG_CONFIG_HOME")
+            .map(|xdg| PathBuf::from(xdg).join("cboard"))
+            .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".config").join("cboard"))),
+    };
+    dir.unwrap_or_else(|| PathBuf::from("cboard-config"))
+}
+
+fn data_dir_for(os: Os, env: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    let dir = match os {
+        Os::Windows => env("LOCALAPPDATA")
+            .or_else(|| env("APPDATA"))
+            .map(|app_data| PathBuf::from(app_data).join("cboard"))
+            .or_else(|| env("USERPROFILE").map(|home| PathBuf::from(home).join(".cboard"))),
+        Os::Apple => env("HOME").map(application_support),
+        Os::Other => env("XDG_DATA_HOME")
+            .map(|xdg| PathBuf::from(xdg).join("cboard"))
+            .or_else(|| {
+                let home = PathBuf::from(env("HOME")?);
+                Some(home.join(".local").join("share").join("cboard"))
+            }),
+    };
+    dir.unwrap_or_else(|| PathBuf::from("cboard-data"))
 }
 
 /// Loads or creates the persistent 32-byte session signing key in `dir/session.key`.
@@ -341,6 +332,77 @@ mod tests {
         };
         assert!(resolve_data_dir_with_env(os_env).ends_with("cboard"));
         assert!(resolve_config_dir_with_env(os_env).ends_with("cboard"));
+    }
+
+    fn home_and_xdg(k: &str) -> Option<String> {
+        match k {
+            "HOME" => Some("/home/test".into()),
+            "XDG_DATA_HOME" => Some("/xdg/data".into()),
+            "XDG_CONFIG_HOME" => Some("/xdg/config".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn each_system_has_its_folder_rules() {
+        assert_eq!(Os::of("windows"), Os::Windows);
+        assert_eq!(Os::of("macos"), Os::Apple);
+        assert_eq!(Os::of("ios"), Os::Apple);
+        for other in ["linux", "freebsd", "android"] {
+            assert_eq!(Os::of(other), Os::Other);
+        }
+    }
+
+    #[test]
+    fn an_apple_system_keeps_both_folders_in_application_support() {
+        let dir = PathBuf::from("/home/test")
+            .join("Library")
+            .join("Application Support")
+            .join("cboard");
+        assert_eq!(data_dir_for(Os::Apple, &home_and_xdg), dir);
+        assert_eq!(config_dir_for(Os::Apple, &home_and_xdg), dir);
+    }
+
+    #[test]
+    fn other_systems_follow_xdg_and_then_home() {
+        let data = data_dir_for(Os::Other, &home_and_xdg);
+        assert_eq!(data, PathBuf::from("/xdg/data").join("cboard"));
+        let config = config_dir_for(Os::Other, &home_and_xdg);
+        assert_eq!(config, PathBuf::from("/xdg/config").join("cboard"));
+        let home = |k: &str| (k == "HOME").then(|| "/home/test".to_owned());
+        let data = PathBuf::from("/home/test/.local/share/cboard");
+        assert_eq!(data_dir_for(Os::Other, &home), data);
+        let config = PathBuf::from("/home/test/.config/cboard");
+        assert_eq!(config_dir_for(Os::Other, &home), config);
+    }
+
+    #[test]
+    fn windows_keeps_data_local_and_config_roaming() {
+        let env = |k: &str| match k {
+            "LOCALAPPDATA" => Some("local".into()),
+            "APPDATA" => Some("roaming".into()),
+            "USERPROFILE" => Some("me".into()),
+            _ => None,
+        };
+        let local = PathBuf::from("local").join("cboard");
+        let roaming = PathBuf::from("roaming").join("cboard");
+        assert_eq!(data_dir_for(Os::Windows, &env), local);
+        assert_eq!(config_dir_for(Os::Windows, &env), roaming);
+        let profile = |k: &str| (k == "USERPROFILE").then(|| "me".to_owned());
+        let dir = PathBuf::from("me").join(".cboard");
+        assert_eq!(data_dir_for(Os::Windows, &profile), dir);
+        assert_eq!(config_dir_for(Os::Windows, &profile), dir);
+    }
+
+    #[test]
+    fn a_system_that_says_nothing_gets_a_folder_here() {
+        for os in [Os::Windows, Os::Apple, Os::Other] {
+            assert_eq!(data_dir_for(os, &|_| None), PathBuf::from("cboard-data"));
+            assert_eq!(
+                config_dir_for(os, &|_| None),
+                PathBuf::from("cboard-config")
+            );
+        }
     }
 
     #[test]
