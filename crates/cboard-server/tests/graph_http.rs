@@ -986,3 +986,22 @@ async fn graph_http_edges_by_layer_leave_out_edges_to_other_layers() {
         .collect();
     assert_eq!(got, want);
 }
+
+#[tokio::test]
+async fn graph_http_query_filters_by_lifecycle() {
+    let mut w = seeded_world(3, 0).await;
+    let p = w.p.clone();
+    for (list, count) in [
+        ("active", 3),
+        ("superseded,merged", 0),
+        ("superseded,active", 3),
+    ] {
+        let url = format!("/v1/graph/projects/{p}/query?lifecycles={list}");
+        let r = w.app.get(&url).await;
+        assert_eq!(r.status, 200, "{list}");
+        assert_eq!(r.json()["nodes"].as_array().unwrap().len(), count, "{list}");
+    }
+    let long = vec!["active"; 11].join(",");
+    let url = format!("/v1/graph/projects/{p}/query?lifecycles={long}");
+    assert_eq!(w.app.get(&url).await.status, 400);
+}
