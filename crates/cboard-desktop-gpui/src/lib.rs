@@ -5,6 +5,7 @@ pub mod canvas_view;
 pub mod cli_tool;
 pub mod color_picker;
 pub mod context_menu;
+pub mod desktop;
 pub mod device;
 pub mod doc_editor;
 pub mod doc_text;
