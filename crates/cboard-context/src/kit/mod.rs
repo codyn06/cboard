@@ -15,6 +15,7 @@ pub mod config;
 pub mod connect;
 pub mod device;
 pub mod drift;
+pub mod graph_export;
 pub mod graph_up;
 pub mod headers;
 pub mod init;
