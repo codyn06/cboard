@@ -1598,6 +1598,30 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_pan_or_a_touch_scroll_replaces_a_fit_that_still_waits() {
+        let at = point(px(100.), px(100.));
+        let to = at + point(px(40.), px(0.));
+        let mut plot = Plot::new(AppThemeMode::Light);
+        assert!(plot.auto_fit);
+        plot.finger(&Gesture::DragStart { from: at, at });
+        assert!(plot.auto_fit, "it has not moved yet");
+        plot.finger(&Gesture::DragMove(to));
+        assert!(!plot.auto_fit);
+
+        let mut plot = Plot::new(AppThemeMode::Light);
+        plot.focus = Some(0);
+        let before = plot.camera;
+        plot.wheel(&ScrollEvent {
+            delta: ScrollDelta::Pixels(point(px(0.), px(40.))),
+            source: ScrollSource::Touch,
+            ..Default::default()
+        });
+        assert!(!plot.auto_fit && plot.focus.is_none());
+        assert_ne!(plot.camera, before);
+        assert_eq!(plot.camera.zoom(), before.zoom(), "a finger never zooms");
+    }
+
     #[gpui_kit::test]
     fn a_tap_selects_the_nearest_node_within_22_px(cx: &mut TestAppContext) {
         let (plot, cx) = shown(cx);
