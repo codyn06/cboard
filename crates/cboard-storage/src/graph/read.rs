@@ -25,7 +25,7 @@ pub struct GraphQuery {
     pub relations: Option<Vec<String>>,
     pub direction: Option<String>,
     pub include_inactive: bool,
-    /// Only nodes in one of these lifecycles (`active`, `superseded`, `merged`, `withdrawn`, ...).
+    /// Only nodes in one of these lifecycles (`active`, `superseded`, `merged_into`, `withdrawn`).
     /// INV: naming one that is not `active` reads it also without `include_inactive`.
     pub lifecycles: Option<Vec<String>>,
     /// Only heads written after this graph revision; not combinable with text or depth.
@@ -518,7 +518,8 @@ impl<'a> Reader<'a> {
 
     /// Several nodes, each as [`Self::get_node`] returns it, in the order asked, from one snapshot.
     /// A repeated id is answered once.
-    /// INV: an id that is unknown or not visible is listed in `notFound` and never fails the others.
+    /// INV: an id that is unknown or not visible is listed in `notFound`; neither that nor a node
+    /// too large for [`Self::get_node`] fails the others. The caller fits the answer to its budget.
     pub fn get_nodes(&self, node_ids: &[String], include_inactive: bool) -> GResult<Value> {
         let mut ids = Vec::with_capacity(node_ids.len());
         for id in node_ids {
@@ -551,7 +552,15 @@ impl<'a> Reader<'a> {
         self.read(include_inactive, |s| {
             let node = visible_node(s, &node_id)?
                 .ok_or_else(|| GraphError::api(404, "not_found", "Node not found"))?;
-            node_entry(s, node, &node_id, ecur.as_deref())
+            let out = node_entry(s, node, &node_id, ecur.as_deref())?;
+            if bytes(&out) > 75000 {
+                return Err(GraphError::api(
+                    413,
+                    "node_too_large",
+                    "Node exceeds read budget",
+                ));
+            }
+            Ok(out)
         })
     }
 
@@ -1004,15 +1013,7 @@ fn node_entry(s: &Session<'_>, node: Value, node_id: &str, ecur: Option<&str>) -
     if let (true, Some(l)) = (truncated_now, last) {
         out.insert("nextEdgeCursor".into(), l.into());
     }
-    let out = Value::Object(out);
-    if bytes(&out) > 75000 {
-        return Err(GraphError::api(
-            413,
-            "node_too_large",
-            "Node exceeds read budget",
-        ));
-    }
-    Ok(out)
+    Ok(Value::Object(out))
 }
 
 fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {

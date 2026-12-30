@@ -721,7 +721,7 @@ async fn mcp_graph_skeleton_and_lifecycle_reads() {
         code(&tool(&mut w, "query_graph", both).await),
         "invalid_query"
     );
-    for (lifecycle, count) in [("active", 5), ("superseded", 0), ("no-such", 0)] {
+    for (lifecycle, count) in [("active", 5), ("superseded", 0), ("merged_into", 0)] {
         let args = json!({"limit": 5, "lifecycles": [lifecycle]});
         let got = data(&tool(&mut w, "query_graph", args).await);
         assert_eq!(got["nodes"].as_array().unwrap().len(), count, "{lifecycle}");
@@ -729,6 +729,8 @@ async fn mcp_graph_skeleton_and_lifecycle_reads() {
     for args in [
         json!({"lifecycles": []}),
         json!({"lifecycles": vec!["active"; 11]}),
+        // A misspelt one would find nothing and say nothing.
+        json!({"lifecycles": ["merged"]}),
         json!({"fields": "all"}),
     ] {
         let message = fail(&tool(&mut w, "query_graph", args.clone()).await);

@@ -12,6 +12,11 @@ use test_seed::{seed_edges, seed_id, seed_rows, SeedRow};
 
 /// Three active claims and two superseded ones.
 fn seeded() -> Fixture {
+    seeded_with(vec![])
+}
+
+/// [`seeded`] and `more`.
+fn seeded_with(more: Vec<SeedRow>) -> Fixture {
     let fx = Fixture::new();
     let rows: Vec<SeedRow> = (0..5)
         .map(|i| SeedRow {
@@ -24,6 +29,7 @@ fn seeded() -> Fixture {
             properties: None,
             namespace: None,
         })
+        .chain(more)
         .collect();
     fx.db
         .write(|conn| seed_rows(conn, &fx.project, &fx.actor, &rows))
@@ -175,4 +181,61 @@ fn a_public_reader_is_refused_retired_nodes_and_counts_none_that_are_hidden() {
     );
     let got = public.get_nodes(&[seed_id(0x66, 0)], false).unwrap();
     assert_eq!(got["notFound"], json!([seed_id(0x66, 0)]));
+}
+
+#[test]
+fn a_public_reader_counts_only_the_nodes_it_may_read() {
+    // A page that cites a hidden node is hidden too.
+    let page = SeedRow {
+        id: seed_id(0x67, 0),
+        ty: "document_page".into(),
+        title: "A page".into(),
+        aliases: vec![],
+        lifecycle: "active".into(),
+        body: format!("Known. [[cite:{}]]", seed_id(0x66, 1)),
+        properties: None,
+        namespace: None,
+    };
+    let fx = seeded_with(vec![page]);
+    let conn = fx.db.writer();
+    for id in [seed_id(0x66, 0), seed_id(0x66, 3), seed_id(0x67, 0)] {
+        conn.execute(
+            "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,graph_revision) VALUES(?1,?2,'agent',?3,1)",
+            (&fx.project, &id, &fx.actor),
+        )
+        .unwrap();
+    }
+    let public = Reader::new(&conn, &fx.project, false).unwrap();
+    let totals = public.health(SystemClock.now()).unwrap()["totals"].take();
+    let claims = totals["nodes"]["claim"].as_object().unwrap();
+    assert_eq!(claims.keys().collect::<Vec<_>>(), ["active"], "{totals}");
+    assert!(totals["nodes"]["document_page"].is_null(), "{totals}");
+    assert_eq!(totals["storedRevisions"], json!({"nodes": 1, "edges": 0}));
+}
+
+#[test]
+fn a_node_too_large_to_read_alone_does_not_fail_the_others() {
+    // JSON writes each of these characters in six bytes.
+    let big = SeedRow {
+        id: seed_id(0x67, 1),
+        ty: "document_page".into(),
+        title: "Big".into(),
+        aliases: vec![],
+        lifecycle: "active".into(),
+        body: "\u{1}".repeat(32_000),
+        properties: None,
+        namespace: None,
+    };
+    let fx = seeded_with(vec![big]);
+    assert!(
+        read(&fx, |r| json!(r
+            .get_node(&seed_id(0x67, 1), None, false)
+            .is_err()))
+            == true
+    );
+    let asked = [seed_id(0x66, 0), seed_id(0x67, 1), seed_id(0x66, 1)];
+    let got = read(&fx, |r| r.get_nodes(&asked, false).unwrap());
+    let nodes = got["nodes"].as_array().unwrap();
+    let found: Vec<_> = nodes.iter().map(|n| &n["node"]["id"]).collect();
+    assert_eq!(found, [&asked[0], &asked[1], &asked[2]]);
 }

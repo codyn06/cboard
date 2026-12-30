@@ -3,7 +3,7 @@
 use super::contributions::near_duplicates_counted;
 use super::documents::load_documents;
 use super::read::{Reader, Session};
-use super::visibility::{hand_written, marked};
+use super::visibility::{hand_written, marked, node_visible};
 use super::*;
 use cboard_core::{
     graph::registry::{knowledge_types, vocabulary, OPEN_STATUSES, STALE_OPEN_TYPES},
@@ -167,23 +167,17 @@ impl Reader<'_> {
     }
 }
 
-/// Head nodes by type, lifecycle and status, and the stored revisions, over every layer and only
-/// what the reader may see.
+/// Head nodes by type, lifecycle and status, and the stored revisions, over every layer.
+/// INV: a reader without project context counts only the nodes it can read, and only edges between
+/// two of them.
 fn totals(s: &Session<'_>) -> GResult<Value> {
-    let visible = |row: &str| {
-        let layer = format!("(SELECT layer FROM graph_node_types WHERE type={row}.type)");
-        format!(
-            "(:ctx OR ({} AND {}))",
-            hand_written(row, &layer),
-            marked(row)
-        )
-    };
+    let visible = |id: &str| node_visible(id, true, "1");
     let rows = s.rows(
         &format!(
-            "SELECT n.type, n.lifecycle, coalesce(nullif(n.status,''),'none'), count(*) FROM graph_node_heads h
-             JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
-             WHERE n.project_id=:pid AND {} GROUP BY 1,2,3",
-            visible("n")
+            "SELECT n.type, n.lifecycle, coalesce(nullif(n.status,''),'none'), count(*) FROM graph_node_heads r
+             JOIN graph_nodes n ON n.project_id=r.project_id AND n.id=r.id AND n.revision=r.revision
+             WHERE n.project_id=:pid AND (:ctx OR {}) GROUP BY 1,2,3",
+            visible("n.id")
         ),
         vec![],
         |r| {
@@ -199,22 +193,15 @@ fn totals(s: &Session<'_>) -> GResult<Value> {
     for (ty, lifecycle, status, count) in rows {
         nodes[ty][lifecycle][status] = count.into();
     }
-    // An edge is seen when both of its ends are.
-    let end = |column: &str| {
-        format!(
-            "EXISTS (SELECT 1 FROM graph_node_heads h JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
-             WHERE h.project_id=e.project_id AND h.id=e.{column} AND {})",
-            visible("n")
-        )
-    };
     let sql = format!(
-        "SELECT (SELECT count(*) FROM graph_nodes n WHERE n.project_id=:pid AND {}),
+        "SELECT (SELECT count(*) FROM graph_nodes n WHERE n.project_id=:pid AND (:ctx OR ({} AND {}))),
            (SELECT count(*) FROM graph_edges e WHERE e.project_id=:pid AND (:ctx OR (
               NOT EXISTS (SELECT 1 FROM graph_edge_provenance p WHERE p.project_id=e.project_id AND p.id=e.id AND p.revision=e.revision AND json_extract(p.locator,'$.kind')='repo')
               AND {} AND {})))",
-        visible("n"),
-        end("from_id"),
-        end("to_id")
+        hand_written("n", "(SELECT layer FROM graph_node_types WHERE type=n.type)"),
+        visible("n.id"),
+        visible("e.from_id"),
+        visible("e.to_id")
     );
     let stored = s.rows(&sql, vec![], |r| {
         Ok(json!({"nodes": r.get::<_, i64>(0)?, "edges": r.get::<_, i64>(1)?}))
