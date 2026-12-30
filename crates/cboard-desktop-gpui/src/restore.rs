@@ -2,19 +2,22 @@
 //! saved, leaves a request in the data folder and starts again; the new process restores before it
 //! opens the database.
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use crate::{
     install::{self, Restart, Target},
+    update,
+};
+use crate::{
     lifecycle,
     prefs::ThemePreference,
     runtime::{self, copies::CopyInfo, Damaged, DbError},
     startup_error,
     theme::{apply_theme, palette, AppThemeMode, Palette},
-    update,
 };
-use cboard_core::{
-    seams::{Clock, SystemClock},
-    time::Timestamp,
-};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use cboard_core::seams::{Clock, SystemClock};
+use cboard_core::time::Timestamp;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 use cboard_release::update::Downloaded;
 use gpui_kit::{
     component::{
@@ -26,10 +29,11 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, WindowBounds,
     WindowOptions,
 };
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use std::process::Command;
 use std::{
     fs,
     path::{Path, PathBuf},
-    process::Command,
 };
 use tokio::sync::oneshot;
 
@@ -143,6 +147,7 @@ pub fn take_confirmed(cx: &mut App) -> Option<(PathBuf, String)> {
     Some((pending.data_dir, pending.name))
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 /// Runs as the app ends, after the server and the instance lock are gone.
 pub fn restart_on_exit(cx: &mut App) {
     let Some((data_dir, name)) = take_confirmed(cx) else {
@@ -164,6 +169,7 @@ pub fn restart_on_exit(cx: &mut App) {
     }
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn start_again() -> std::io::Result<()> {
     let exe = std::env::current_exe()?;
     let args = update::restart_args(std::env::args_os().skip(1));
