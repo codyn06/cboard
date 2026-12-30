@@ -54,6 +54,7 @@ pub struct ServerConfig {
     /// in-process calls (`cboard mcp` without a running server) turns this off.
     pub start_background: bool,
     /// How long a project's scene stays in memory after its last use. The open project's stays.
+    /// The PDF caches are emptied after as long without use.
     pub scene_idle_time: Duration,
 }
 
@@ -120,6 +121,8 @@ pub struct AppState {
     pub scene: Arc<cboard_sync::scene_store::SceneStore>,
     /// Replies of recent `scene/ops` writes, for clients that lost one.
     pub(crate) scene_replies: routes::scene::replies::Replies,
+    /// Titles of listed Workspace Docs.
+    pub(crate) titles: routes::workspace::Titles,
     pub(crate) mcp_body_timeout: Duration,
     /// Currently open project in the UI (or pinned via CLI), scoped for local MCP tools.
     pub active_project_id: Arc<RwLock<Option<String>>>,
@@ -379,6 +382,18 @@ async fn free_idle_scenes(st: Weak<AppState>, idle: Duration) {
     }
 }
 
+/// Empties the PDF caches when nobody has used them for `idle`, until the server ends.
+#[cfg(feature = "pdf")]
+async fn free_idle_pdfs(st: Weak<AppState>, idle: Duration) {
+    let every = (idle / 10).clamp(Duration::from_millis(1), MERGE_QUIET);
+    loop {
+        tokio::time::sleep(every).await;
+        let Some(st) = st.upgrade() else { return };
+        // Dropping many pages and documents takes a while.
+        let _ = tokio::task::spawn_blocking(move || st.pdf.free_idle(idle)).await;
+    }
+}
+
 /// The router and its state (for callers outside HTTP).
 pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>), StartupError> {
     let key = SessionKey::new(cfg.session_key).map_err(StartupError)?;
@@ -423,6 +438,7 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             sync,
             scene,
             scene_replies: Default::default(),
+            titles: Default::default(),
             mcp_body_timeout: cfg.mcp_body_timeout,
             active_project_id: Arc::new(RwLock::new(initial_active)),
             #[cfg(feature = "pdf")]
@@ -434,6 +450,8 @@ pub fn build_app_with_state(cfg: ServerConfig) -> Result<(Router, Arc<AppState>)
             Arc::downgrade(&state),
             cfg.scene_idle_time,
         ));
+        #[cfg(feature = "pdf")]
+        tokio::spawn(free_idle_pdfs(Arc::downgrade(&state), cfg.scene_idle_time));
     }
     if start_background && tokio::runtime::Handle::try_current().is_ok() {
         state.sync.start_all();
