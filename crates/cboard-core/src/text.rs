@@ -115,6 +115,65 @@ pub fn jaccard(shared: usize, a: usize, b: usize) -> f64 {
     f64::from(shared as f32 / (a + b - shared) as f32)
 }
 
+/// One side of `similarity`, prepared once to be compared with many strings.
+///
+/// INV: `Probe::new(a).similarity(b) == similarity(a, b)`, bit for bit, for all `a` and `b`.
+pub struct Probe {
+    /// One bit per trigram of the set.
+    bits: Box<[u64; TRIGRAMS.div_ceil(64)]>,
+    len: usize,
+}
+
+impl Probe {
+    pub fn new(s: &str) -> Self {
+        let mut bits = Box::new([0u64; TRIGRAMS.div_ceil(64)]);
+        let mut len = 0;
+        each_trigram(s, |t| {
+            let (word, bit) = (usize::from(t / 64), 1 << (t % 64));
+            len += usize::from(bits[word] & bit == 0);
+            bits[word] |= bit;
+        });
+        Self { bits, len }
+    }
+
+    fn has(&self, t: Trigram) -> bool {
+        self.bits[usize::from(t / 64)] & (1 << (t % 64)) != 0
+    }
+
+    pub fn similarity(&self, s: &str) -> f64 {
+        let mut hit = false;
+        each_trigram(s, |t| hit |= self.has(t));
+        if !hit {
+            return 0.0;
+        }
+        // A string has at most `len + 1` trigrams.
+        let mut buf = [0; 256];
+        let long;
+        let set = if s.len() < buf.len() {
+            let mut n = 0;
+            each_trigram(s, |t| {
+                buf[n] = t;
+                n += 1;
+            });
+            let all = &mut buf[..n];
+            all.sort_unstable();
+            let mut kept = 0;
+            for i in 0..all.len() {
+                if kept == 0 || all[i] != all[kept - 1] {
+                    all[kept] = all[i];
+                    kept += 1;
+                }
+            }
+            &all[..kept]
+        } else {
+            long = trigrams(s);
+            &long[..]
+        };
+        let shared = set.iter().filter(|t| self.has(**t)).count();
+        jaccard(shared, set.len(), self.len)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -236,6 +295,48 @@ mod tests {
             assert_eq!(norm_title(&s), general, "{s:?}");
         }
         assert!(trigrams("zzz").iter().all(|t| usize::from(*t) < TRIGRAMS));
+    }
+
+    #[test]
+    fn probe_equals_similarity() {
+        let check = |a: &str, b: &str| {
+            let (got, want) = (Probe::new(a).similarity(b), similarity(a, b));
+            assert_eq!(got.to_bits(), want.to_bits(), "{a:?} {b:?}");
+        };
+        let v: Value = serde_json::from_str(include_str!("../tests/fixtures/pairs.json")).unwrap();
+        for p in v["pairs"].as_array().unwrap() {
+            let (a, b) = (p["a"].as_str().unwrap(), p["b"].as_str().unwrap());
+            check(a, b);
+            check(b, a);
+        }
+        // Lengths around and far beyond any fixed buffer, with many and few distinct trigrams.
+        let long: String = (0..400).map(|i| format!("w{i} ")).collect();
+        let repeats = "ab ".repeat(500);
+        let mut crafted = vec!["", " ", "a", "ab", "abc", "--", "aaaa", "zzz zzz", "Ab-AB"];
+        crafted.extend(["é", "aéb", "日本語", "a\u{1F600}b", "x\0y", &long, &repeats]);
+        let edges: Vec<String> = (250..262).map(|n| "q".repeat(n)).collect();
+        crafted.extend(edges.iter().map(String::as_str));
+        for a in &crafted {
+            for b in &crafted {
+                check(a, b);
+            }
+        }
+        let mut state = 461u64;
+        let mut next = |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695);
+            (state >> 33) % n
+        };
+        // A small alphabet, so that random strings share trigrams.
+        let alphabet = ['a', 'b', 'c', 'A', '1', ' ', '-', 'é'];
+        for i in 0..5_000 {
+            let max = if i % 50 == 0 { 600 } else { 40 };
+            let mut word =
+                || -> String { (0..next(max)).map(|_| alphabet[next(8) as usize]).collect() };
+            let (a, b) = (word(), word());
+            check(&a, &b);
+        }
     }
 
     #[test]
