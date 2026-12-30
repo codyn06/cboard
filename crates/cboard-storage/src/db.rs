@@ -4,7 +4,7 @@
 use crate::in_use;
 use cboard_core::{
     error::DbCode,
-    text::{norm_title, similarity},
+    text::{norm_title, Probe},
 };
 use rusqlite::{functions::FunctionFlags, Connection, OpenFlags};
 use std::{
@@ -164,11 +164,12 @@ impl Db {
     pub(crate) fn register_functions(conn: &Connection) -> Result<(), DbError> {
         let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
         conn.create_scalar_function("similarity", 2, flags, |ctx| {
-            let (a, b) = (ctx.get_raw(0), ctx.get_raw(1));
-            Ok(match (a.as_str_or_null()?, b.as_str_or_null()?) {
-                (Some(a), Some(b)) => Some(similarity(a, b)),
-                _ => None,
-            })
+            let a = ctx.get_raw(0).as_str_or_null()?;
+            // SQLite keeps this between rows for as long as the second argument is constant.
+            let probe =
+                ctx.get_or_create_aux(1, |b| b.as_str_or_null().map(|b| b.map(Probe::new)))?;
+            Ok(a.zip(probe.as_ref().as_ref())
+                .map(|(a, probe)| probe.similarity(a)))
         })?;
         conn.create_scalar_function("norm_title", 1, flags, |ctx| {
             Ok(ctx.get_raw(0).as_str_or_null()?.map(norm_title))
@@ -315,6 +316,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cboard_core::text::similarity;
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::Barrier;
 
@@ -345,6 +347,64 @@ mod tests {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .unwrap()
+    }
+
+    #[test]
+    fn similarity_in_sql_with_a_constant_or_varying_second_argument() {
+        let (_dir, _path, db) = open_temp_db();
+        let conn = Connection::open_in_memory().unwrap();
+        Db::register_functions(&conn).unwrap();
+        drop(db);
+        conn.execute_batch(
+            "CREATE TABLE p(a TEXT, b TEXT);
+             INSERT INTO p VALUES ('alpha beta','alpha'), ('alpha beta','gamma'),
+               ('gamma ray','gamma'), ('x',NULL), (NULL,'x'), ('delta','delta'),
+               ('delta',''), ('', 'delta'), ('Delta','DELTA');",
+        )
+        .unwrap();
+        type Row = (Option<String>, Option<String>, Option<f64>);
+        let run = |sql: &str, text: Option<&str>| -> Vec<Row> {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let params: &[&dyn rusqlite::ToSql] = if stmt.parameter_count() == 0 {
+                &[]
+            } else {
+                &[&text]
+            };
+            let rows = stmt
+                .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let check = |rows: Vec<Row>| {
+            assert_eq!(rows.len(), 9);
+            for (a, b, got) in rows {
+                let want = a.as_deref().zip(b.as_deref());
+                let want = want.map(|(a, b)| similarity(a, b));
+                assert_eq!(got, want, "{a:?} {b:?}");
+            }
+        };
+        check(run("SELECT a, b, similarity(a, b) FROM p", None));
+        check(run(
+            "SELECT a, b, similarity(a, lower(b)) FROM p ORDER BY b",
+            None,
+        ));
+        for text in [Some("alpha"), Some("GAMMA"), Some(""), None] {
+            let sql = "SELECT a, ?1, similarity(a, lower(?1)) FROM p";
+            let rows = run(sql, text);
+            for (a, _, got) in rows {
+                let want = a.as_deref().zip(text);
+                let want = want.map(|(a, t)| similarity(a, &t.to_lowercase()));
+                assert_eq!(got, want, "{a:?} {text:?}");
+            }
+        }
+        // One prepared statement, rebound.
+        let mut stmt = conn
+            .prepare("SELECT similarity('alpha', lower(?1))")
+            .unwrap();
+        for (text, want) in [("ALPHA", 1.0), ("zzz", 0.0), ("alpha", 1.0)] {
+            let got: f64 = stmt.query_row([text], |r| r.get(0)).unwrap();
+            assert_eq!(got, want, "{text}");
+        }
     }
 
     #[test]
