@@ -156,9 +156,23 @@ no goal, ask the owner for one line first. Rerunning with a different text revis
 
 ## 3. Read the warnings, check health
 
-Fix the `warnings` of `submit_contribution` (`ORPHAN_NODE`, `STATUS_UNKNOWN`, `WEAK_RELATION`) with a
-follow-up contribution. `graph_health` lists orphans, stale open items, extra active status/handoff
-nodes and unknown statuses with examples; when asked to clean up, link, close or supersede them.
+Fix the `warnings` of `submit_contribution` (`ORPHAN_NODE`, `STATUS_UNKNOWN`, `WEAK_RELATION`,
+`SUPERSEDED_STILL_ACTIVE`, `NOTE_ONLY_LINK`, `INACTIVE_TARGET`, `REPEATED_RELATION`) with a follow-up
+contribution. `graph_health` lists orphans, stale open items, extra active status/handoff nodes and
+unknown statuses with examples.
+
+## 4. Clean up
+
+`cboard clean` lists what to clean up and changes nothing. `cboard clean --check <NAME>` lists one
+check. `--check missingLinks` suggests links; you pick the relation, or add none.
+
+- Supersede a node that is replaced as a whole. Retire the old node in the same contribution.
+- Amend a node when only part of it is replaced.
+- Merge two nodes that say the same thing. The server moves the relations of the merged node itself,
+  unless they contradict.
+- Withdraw a node that is wrong or no longer needed, with a reason.
+- Ask the owner before you retire a decision of the owner.
+- `missingFiles` is a list to review, not to retire.
 
 ## Reference projects (read-only)
 
