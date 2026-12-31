@@ -787,3 +787,42 @@ fn a_back_swipe_ends_a_presentation_first(cx: &mut TestAppContext) {
     assert!(find(cx, &ui, "present-stage").is_none());
     assert_eq!(surface(cx, &ui), Surface::Canvas);
 }
+
+#[gpui_kit::test]
+fn the_list_of_projects_fits_a_phone(cx: &mut TestAppContext) {
+    let ui = open(cx, 390.0, 844.0);
+    go(cx, &ui, Surface::Home);
+    let card = format!("project-card-{PROJECT}");
+    for width in [390.0, 360.0] {
+        resize_to(cx, &ui, width, 844.0);
+        for id in [
+            "refresh-projects",
+            "new-project-btn",
+            "home-search",
+            "scope-All",
+            "scope-Owned",
+            "scope-Shared",
+            "scope-Public",
+            "scope-Archived",
+            card.as_str(),
+        ] {
+            let b = bounds(cx, &ui, id);
+            assert!(
+                b.left() >= px(16.0) && b.right() <= px(width - 16.0),
+                "{width}: {id} at {b:?}"
+            );
+        }
+    }
+
+    ui.app
+        .update(cx, |a, cx| a.seed_for_test(Vec::new(), None, None, cx));
+    for width in [390.0, 360.0] {
+        resize_to(cx, &ui, width, 844.0);
+        let empty = bounds(cx, &ui, "home-empty");
+        let text = bounds(cx, &ui, "home-empty-text");
+        assert!(
+            text.left() >= empty.left() + px(16.0) && text.right() <= empty.right() - px(16.0),
+            "{width}: {text:?} in {empty:?}"
+        );
+    }
+}

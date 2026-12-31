@@ -235,7 +235,7 @@ fn render_toolbar(
         .gap(px(12.0))
         .flex_wrap()
         .child(
-            div().w(px(320.0)).child(
+            div().w(px(320.0)).max_w_full().child(
                 Input::new(search_input)
                     .id("home-search")
                     .aria_label("Search projects")
@@ -246,75 +246,81 @@ fn render_toolbar(
                     ),
             ),
         )
-        .child(div().flex().items_center().gap(px(6.0)).children(
-            ProjectScope::ALL.into_iter().map(|(s, label)| {
-                let active = scope == s;
-                let count = project_scope_count(projects, s, viewer);
-                div()
-                    .id(format!("scope-{}", label))
-                    .test_support()
-                    .px(px(12.0))
-                    .py(px(6.0))
-                    .rounded(px(6.0))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.0))
-                    .text_size(px(13.0))
-                    .font_weight(if active {
-                        gpui_kit::FontWeight::MEDIUM
-                    } else {
-                        gpui_kit::FontWeight::NORMAL
-                    })
-                    .bg(if active {
-                        palette.accent_soft
-                    } else {
-                        palette.surface
-                    })
-                    .border_1()
-                    .border_color(if active {
-                        palette.accent
-                    } else {
-                        palette.border
-                    })
-                    .text_color(if active {
-                        palette.accent_text
-                    } else {
-                        palette.text_2
-                    })
-                    .hover(|st| {
-                        if active {
-                            st
+        .child(
+            div()
+                .min_w_0()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(6.0))
+                .children(ProjectScope::ALL.into_iter().map(|(s, label)| {
+                    let active = scope == s;
+                    let count = project_scope_count(projects, s, viewer);
+                    div()
+                        .id(format!("scope-{}", label))
+                        .test_support()
+                        .px(px(12.0))
+                        .py(px(6.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(13.0))
+                        .font_weight(if active {
+                            gpui_kit::FontWeight::MEDIUM
                         } else {
-                            st.bg(palette.surface_2).border_color(palette.border_strong)
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_project_scope(s, cx);
-                    }))
-                    .child(label)
-                    .child(
-                        div()
-                            .id(format!("scope-count-{label}"))
-                            .test_support()
-                            .px(px(6.0))
-                            .py(px(1.0))
-                            .rounded(px(999.0))
-                            .bg(if active {
-                                palette.surface
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .bg(if active {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        })
+                        .border_1()
+                        .border_color(if active {
+                            palette.accent
+                        } else {
+                            palette.border
+                        })
+                        .text_color(if active {
+                            palette.accent_text
+                        } else {
+                            palette.text_2
+                        })
+                        .hover(|st| {
+                            if active {
+                                st
                             } else {
-                                palette.surface_2
-                            })
-                            .text_size(px(11.0))
-                            .text_color(if active {
-                                palette.accent_text
-                            } else {
-                                palette.text_3
-                            })
-                            .child(format!("{count}")),
-                    )
-            }),
-        ))
+                                st.bg(palette.surface_2).border_color(palette.border_strong)
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_project_scope(s, cx);
+                        }))
+                        .child(label)
+                        .child(
+                            div()
+                                .id(format!("scope-count-{label}"))
+                                .test_support()
+                                .px(px(6.0))
+                                .py(px(1.0))
+                                .rounded(px(999.0))
+                                .bg(if active {
+                                    palette.surface
+                                } else {
+                                    palette.surface_2
+                                })
+                                .text_size(px(11.0))
+                                .text_color(if active {
+                                    palette.accent_text
+                                } else {
+                                    palette.text_3
+                                })
+                                .child(format!("{count}")),
+                        )
+                })),
+        )
         .into_any_element()
 }
 
@@ -405,6 +411,7 @@ fn render_project_grid(
         return div()
             .id("home-empty")
             .test_support()
+            .px(px(24.0))
             .py(px(48.0))
             .flex_col()
             .gap(px(12.0))
@@ -417,7 +424,14 @@ fn render_project_grid(
             .justify_center()
             .text_size(px(14.0))
             .text_color(palette.text_2)
-            .child(message)
+            .child(
+                div()
+                    .id("home-empty-text")
+                    .test_support()
+                    .max_w_full()
+                    .text_center()
+                    .child(message),
+            )
             .when(offer_create, |this| {
                 this.child(
                     Button::new("home-empty-create")
@@ -455,6 +469,7 @@ fn render_project_grid(
                 .id(format!("project-card-{}", project.id))
                 .test_support()
                 .w(px(330.0))
+                .max_w_full()
                 .p(px(16.0))
                 .rounded(px(10.0))
                 .bg(palette.surface)
