@@ -1021,6 +1021,55 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_phone_layout_marks_its_menu_and_offers_the_update_there(cx: &mut TestAppContext) {
+        let releases = Releases::serving("v999.0.0");
+        let (window, app) = mount_at(cx, 390.0, asking(&releases.url));
+        let up = updater(cx, &app);
+        answered(cx, &up, &releases, 1);
+        let show = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        };
+        show(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(window.try_find("phone-menu-mark").is_some());
+            assert_eq!(
+                window.find("phone-menu").label(),
+                Some("Menu, a new version is available")
+            );
+            window.click("phone-menu", cx);
+        })
+        .unwrap();
+        show(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            let button = window.find("update-btn");
+            assert_eq!(button.label(), Some("Update to 999.0.0"));
+            let b = button.bounds();
+            assert!(b.left() >= px(0.0) && b.right() <= px(390.0), "{b:?}");
+            window.click("update-btn", cx);
+        })
+        .unwrap();
+        assert_eq!(cx.opened_url().as_deref(), Some(DOWNLOAD_URL));
+
+        // Without a newer release the menu, still open, has neither.
+        releases.publish("v0.0.1");
+        up.update(cx, |up, cx| up.check_now(cx));
+        answered(cx, &up, &releases, 2);
+        show(cx);
+        cx.update_window(window.into(), |_, window, _| {
+            assert!(window.try_find("phone-menu-settings").is_some());
+            assert!(window.try_find("update-btn").is_none());
+            assert!(window.try_find("phone-menu-mark").is_none());
+            assert_eq!(window.find("phone-menu").label(), Some("Menu"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn settings_shows_the_version_checks_now_and_saves_the_switch(cx: &mut TestAppContext) {
         let releases = Releases::serving("v0.0.1");
         let dir = tempfile::tempdir().unwrap();
