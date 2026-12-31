@@ -2221,7 +2221,7 @@ impl Render for GraphView {
         let mode = self.plot.read(cx).mode;
         let p = palette(mode);
         let width = f32::from(window.viewport_size().width);
-        let narrow = crate::narrow::is_narrow(width);
+        let narrow = crate::narrow::SizeClass::of_window(window).is_narrow();
         self.narrow_drawer.apply(narrow, &mut self.drawer_open);
         let drawer_shade = (narrow && self.drawer_open).then(|| {
             let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {

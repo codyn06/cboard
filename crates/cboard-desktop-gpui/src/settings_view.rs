@@ -1361,6 +1361,7 @@ mod tests {
     fn a_device_without_them_shows_no_such_rows_and_no_repository_binding() {
         let none = Device {
             tray: false,
+            title_bar: false,
             updates: false,
             cli_tool: false,
             reveal_in_folder: false,

@@ -342,7 +342,7 @@ mod tests {
     fn the_window_has_a_smallest_size(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let options = cx.update(|cx| window_options(&LaunchConfig::default(), cx));
-        assert_eq!(options.window_min_size, Some(size(px(640.0), px(480.0))));
+        assert_eq!(options.window_min_size, Some(size(px(360.0), px(360.0))));
     }
 
     fn embedded() -> LaunchConfig {

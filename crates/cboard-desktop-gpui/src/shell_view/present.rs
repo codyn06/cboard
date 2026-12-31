@@ -129,7 +129,7 @@ impl CboardApp {
         cx.notify();
     }
 
-    fn end_presenting(&mut self, notice: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn end_presenting(&mut self, notice: Option<&str>, cx: &mut Context<Self>) {
         if self.presenting.take().is_none() {
             return;
         }
@@ -283,6 +283,7 @@ impl CboardApp {
                 this.end_presenting(None, cx);
             }))
             .on_key_down(cx.listener(|this, ev, _, cx| this.present_key(ev, cx)))
+            .child(self.back_swipes(cx))
             .child(
                 TitleBar::new()
                     .on_close_window(cx.listener(|this, _, window, cx| {

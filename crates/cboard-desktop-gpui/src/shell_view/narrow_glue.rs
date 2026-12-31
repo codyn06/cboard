@@ -1,7 +1,7 @@
 //! The shell's part of narrow windows (see [`crate::narrow`]).
 
 use super::*;
-use crate::narrow::{backdrop, panel, panel_width, NARROW_WIDTH, VERY_NARROW_WIDTH};
+use crate::narrow::{backdrop, panel, panel_width, SizeClass, NARROW_WIDTH, VERY_NARROW_WIDTH};
 
 impl CboardApp {
     /// Which side panels show now. The saved layout is `sidebar_state`.
@@ -22,14 +22,17 @@ impl CboardApp {
         }
     }
 
-    pub(super) fn follow_window_width(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let width = f32::from(window.viewport_size().width);
-        // A value typed in the inspector goes with it when it leaves the row.
+    pub(super) fn follow_window_size(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let class = SizeClass::of_window(window);
+        if class != SizeClass::Phone {
+            self.sheet = None;
+        }
+        // A value typed in the inspector is kept when the new layout does not show it.
         let typing = self.surface == Surface::Canvas
             && self.inspector.read(cx).is_any_input_focused(window, cx);
-        if self.narrow.resize(width) {
+        if self.narrow.resize(class) {
             self.sidebar_drag = None;
-            if typing && self.narrow.active() {
+            if typing && !self.shown_sidebar().right_open {
                 self.flush_pending_canvas_edits(cx);
                 self.focus_handle.focus(window, cx);
             }
@@ -55,6 +58,7 @@ impl CboardApp {
                 self.flush_pending_canvas_edits(cx);
             }
             self.narrow.toggle(side);
+            self.sheet = None;
             self.sync_sidebar_entities(cx);
             cx.notify();
         }

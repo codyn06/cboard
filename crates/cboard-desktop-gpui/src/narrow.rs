@@ -10,16 +10,54 @@ use gpui_kit::{
 
 /// Below this window width the side panels lie over the page.
 pub const NARROW_WIDTH: f32 = 960.0;
+/// Below this one the window is a phone.
+const PHONE_WIDTH: f32 = 600.0;
+/// A narrow window below this height is a phone that lies on its side.
+const PHONE_HEIGHT: f32 = 480.0;
 /// Below this one the top bar keeps only icons where it can.
 pub const VERY_NARROW_WIDTH: f32 = 780.0;
-/// The smallest window the app allows.
-pub const MIN_WINDOW: (f32, f32) = (640.0, 480.0);
+/// The smallest window the app allows. A phone's layout can be tried in it.
+pub const MIN_WINDOW: (f32, f32) = (360.0, 360.0);
 /// Page left uncovered beside an open panel, to click on to close it.
 const PANEL_MARGIN: f32 = 48.0;
 
-/// False for a width of 0, which is a window not measured yet.
-pub fn is_narrow(window_width: f32) -> bool {
-    window_width > 0.0 && window_width < NARROW_WIDTH
+/// What the layout is made for. Views ask for it and do not compare widths.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SizeClass {
+    /// Tabs at the bottom or the left, and sheets.
+    Phone,
+    /// The desktop's layout, with side panels that lie over the page.
+    Tablet,
+    #[default]
+    Desktop,
+}
+
+impl SizeClass {
+    /// A window not measured yet, of width 0, is a desktop's.
+    pub fn of(width: f32, height: f32) -> Self {
+        if width <= 0.0 || width >= NARROW_WIDTH {
+            Self::Desktop
+        } else if width < PHONE_WIDTH || height < PHONE_HEIGHT {
+            Self::Phone
+        } else {
+            Self::Tablet
+        }
+    }
+
+    pub fn of_window(window: &Window) -> Self {
+        let size = window.viewport_size();
+        Self::of(size.width.into(), size.height.into())
+    }
+
+    /// The side panels lie over the page.
+    pub fn is_narrow(self) -> bool {
+        self != Self::Desktop
+    }
+}
+
+/// Whether the window lacks height, as a phone on its side does.
+pub fn is_low(window: &Window) -> bool {
+    window.viewport_size().height < px(PHONE_HEIGHT)
 }
 
 pub fn panel_width(saved: f32, window_width: f32) -> f32 {
@@ -53,15 +91,15 @@ pub fn panel(side: ResizeSide, width: f32, p: Palette, child: AnyElement) -> Any
 pub fn left_panel(
     open: bool,
     saved_width: f32,
-    window_width: f32,
+    window: &Window,
     p: Palette,
     child: AnyElement,
 ) -> (Option<AnyElement>, Option<AnyElement>) {
-    match (open, is_narrow(window_width)) {
+    match (open, SizeClass::of_window(window).is_narrow()) {
         (false, _) => (None, None),
         (true, false) => (Some(child), None),
         (true, true) => {
-            let width = panel_width(saved_width, window_width);
+            let width = panel_width(saved_width, window.viewport_size().width.into());
             (None, Some(panel(ResizeSide::Left, width, p, child)))
         }
     }
@@ -102,25 +140,28 @@ pub fn backdrop(
 /// The side panel lying over the page.
 #[derive(Debug, Default)]
 pub struct Panels {
-    active: bool,
+    class: SizeClass,
     open: Option<ResizeSide>,
 }
 
 impl Panels {
+    pub fn class(&self) -> SizeClass {
+        self.class
+    }
+
     pub fn active(&self) -> bool {
-        self.active
+        self.class.is_narrow()
     }
 
     pub fn open(&self) -> Option<ResizeSide> {
         self.open
     }
 
-    /// Follows the window's width. True when it crossed between narrow and wide.
-    pub fn resize(&mut self, window_width: f32) -> bool {
-        let narrow = is_narrow(window_width);
-        let crossed = narrow != self.active;
+    /// Follows the window. True when it crossed between narrow and wide.
+    pub fn resize(&mut self, class: SizeClass) -> bool {
+        let crossed = class.is_narrow() != self.active();
+        self.class = class;
         if crossed {
-            self.active = narrow;
             self.open = None;
         }
         crossed
@@ -137,7 +178,7 @@ impl Panels {
 
     /// Which panels show, inline when wide and over the page when narrow.
     pub fn shown(&self, saved: SidebarState) -> SidebarState {
-        if !self.active {
+        if !self.active() {
             return saved;
         }
         SidebarState {
@@ -182,11 +223,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn narrow_is_below_960_and_an_unmeasured_window_is_not() {
-        assert!(is_narrow(959.0));
-        assert!(is_narrow(640.0));
-        assert!(!is_narrow(960.0));
-        assert!(!is_narrow(0.0));
+    fn a_window_is_a_phone_a_tablet_or_a_desktop() {
+        use SizeClass::*;
+        for (width, height, class) in [
+            (390.0, 844.0, Phone),
+            (599.0, 900.0, Phone),
+            (844.0, 390.0, Phone),
+            (956.0, 440.0, Phone),
+            (600.0, 900.0, Tablet),
+            (640.0, 480.0, Tablet),
+            (820.0, 1180.0, Tablet),
+            (959.0, 700.0, Tablet),
+            (960.0, 700.0, Desktop),
+            (1280.0, 400.0, Desktop),
+            (0.0, 0.0, Desktop),
+        ] {
+            assert_eq!(SizeClass::of(width, height), class, "{width} by {height}");
+            assert_eq!(class.is_narrow(), class != Desktop);
+        }
     }
 
     #[test]
@@ -200,8 +254,9 @@ mod tests {
         let saved = SidebarState::default();
         let mut panels = Panels::default();
         assert_eq!(panels.shown(saved), saved);
-        assert!(panels.resize(800.0));
-        assert!(!panels.resize(700.0), "still narrow");
+        assert!(panels.resize(SizeClass::Tablet));
+        assert!(!panels.resize(SizeClass::Phone), "still narrow");
+        assert_eq!(panels.class(), SizeClass::Phone);
         let shown = panels.shown(saved);
         assert!(!shown.left_open && !shown.right_open);
         panels.toggle(ResizeSide::Left);
@@ -215,9 +270,11 @@ mod tests {
         assert!(panels.close());
         assert!(!panels.close());
         panels.toggle(ResizeSide::Left);
-        assert!(panels.resize(1200.0));
+        assert!(!panels.resize(SizeClass::Tablet));
+        assert_eq!(panels.open(), Some(ResizeSide::Left), "still narrow");
+        assert!(panels.resize(SizeClass::Desktop));
         assert_eq!(panels.shown(saved), saved);
-        panels.resize(800.0);
+        panels.resize(SizeClass::Tablet);
         assert_eq!(
             panels.open(),
             None,

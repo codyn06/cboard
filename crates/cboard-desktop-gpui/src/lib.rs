@@ -94,6 +94,7 @@ pub mod runtime;
 pub mod scene;
 pub mod settings_view;
 pub mod share_view;
+pub mod sheet;
 pub mod shell_view;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod startup_error;

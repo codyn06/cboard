@@ -2,12 +2,14 @@
 
 use cboard_desktop_gpui::{
     model::{ProjectEntry, SidebarState, Surface},
+    narrow::{SizeClass, MIN_WINDOW},
     scene::{DesignPage, SceneNode, SceneResponse},
     shell_view::{register_keybindings, CboardApp, LaunchConfig},
 };
 use gpui_kit::{
-    base::Root, point, px, size, test::TestWindowExt, AppContext as _, Bounds, Entity, Modifiers,
-    MouseButton, Pixels, TestAppContext, VisualTestContext, WindowHandle,
+    base::Root, point, px, size, test::TestWindowExt, AppContext as _, BackGestureEvent,
+    BackGesturePhase, Bounds, Edges, Entity, Modifiers, MouseButton, Pixels, TestAppContext,
+    TouchEvent, TouchId, TouchPhase, VisualTestContext, WindowHandle, WindowInsets,
 };
 use serde_json::json;
 
@@ -102,7 +104,11 @@ fn frame(cx: &mut TestAppContext, ui: &Ui) {
 }
 
 fn resize(cx: &mut TestAppContext, ui: &Ui, width: f32) {
-    cx.simulate_window_resize(ui.window.into(), size(px(width), px(700.0)));
+    resize_to(cx, ui, width, 700.0);
+}
+
+fn resize_to(cx: &mut TestAppContext, ui: &Ui, width: f32, height: f32) {
+    cx.simulate_window_resize(ui.window.into(), size(px(width), px(height)));
     cx.run_until_parked();
     frame(cx, ui);
 }
@@ -350,4 +356,434 @@ fn settings_and_dialogs_fit_the_smallest_window(cx: &mut TestAppContext) {
     press(cx, &ui, "escape");
     go(cx, &ui, Surface::Settings);
     inside(bounds(cx, &ui, "settings-body"), "settings");
+}
+
+const TABS: [&str; 4] = [
+    "nav-tab-Canvas",
+    "nav-tab-Notebooks",
+    "nav-tab-Documents",
+    "nav-tab-Graph",
+];
+
+/// An upright phone, one on its side, and the smallest window.
+const PHONES: [(f32, f32); 3] = [(390.0, 844.0), (844.0, 390.0), MIN_WINDOW];
+
+fn surface(cx: &mut TestAppContext, ui: &Ui) -> Surface {
+    cx.read(|cx| ui.app.read(cx).place().surface)
+}
+
+/// Moves one finger along `path`, down at its first point and up at its last.
+fn finger(cx: &mut TestAppContext, ui: &Ui, path: &[(f32, f32)]) {
+    let last = path.len() - 1;
+    for (i, &(x, y)) in path.iter().enumerate() {
+        let phase = match i {
+            0 => TouchPhase::Started,
+            i if i == last => TouchPhase::Ended,
+            _ => TouchPhase::Moved,
+        };
+        let mut vcx = VisualTestContext::from_window(ui.window.into(), cx);
+        vcx.simulate_event(TouchEvent {
+            id: TouchId(1),
+            phase,
+            position: point(px(x), px(y)),
+            ..TouchEvent::default()
+        });
+        cx.run_until_parked();
+        frame(cx, ui);
+    }
+}
+
+fn swipe_back(cx: &mut TestAppContext, ui: &Ui) {
+    for phase in [BackGesturePhase::Started, BackGesturePhase::Committed] {
+        let mut vcx = VisualTestContext::from_window(ui.window.into(), cx);
+        vcx.simulate_event(BackGestureEvent {
+            phase,
+            start_position: point(px(2.0), px(200.0)),
+            progress: 1.0,
+        });
+        cx.run_until_parked();
+    }
+    frame(cx, ui);
+}
+
+#[gpui_kit::test]
+fn a_phone_has_its_tabs_in_reach_and_the_page_beside_them(cx: &mut TestAppContext) {
+    // Without a client, a graph tab has no graph and notebooks show their seeded page.
+    let ui = open(cx, 390.0, 844.0);
+    for (width, height) in PHONES {
+        resize_to(cx, &ui, width, height);
+        let what = format!("{width} by {height}");
+        for tab in TABS {
+            click(cx, &ui, tab);
+            let bar = bounds(cx, &ui, "phone-tabs");
+            let top = bounds(cx, &ui, "topbar");
+            if height < 480.0 && width > height {
+                assert!(
+                    bar.left() == px(0.0) && bar.bottom() == px(height),
+                    "{what}"
+                );
+                assert_eq!(top.left(), bar.right(), "{what}");
+            } else {
+                assert_eq!(bar.bottom(), px(height), "{what} {tab}");
+                assert_eq!(width_of(bar), width, "{what}");
+            }
+            assert!(top.right() <= px(width), "{what}");
+            assert!(width_of(bounds(cx, &ui, "phone-title")) >= 100.0, "{what}");
+            for id in TABS.into_iter().chain(["phone-menu"]) {
+                let b = bounds(cx, &ui, id);
+                assert!(
+                    b.size.width >= px(44.0) && b.size.height >= px(44.0),
+                    "{what} {id}: {b:?}"
+                );
+                assert!(
+                    b.left() >= px(0.0) && b.right() <= px(width) && b.bottom() <= px(height),
+                    "{what} {id}: {b:?}"
+                );
+            }
+            let page = match tab {
+                "nav-tab-Canvas" => "canvas-viewport",
+                "nav-tab-Notebooks" => "nb-page-scroll",
+                _ => continue,
+            };
+            let page = bounds(cx, &ui, page);
+            assert!(page.top() >= top.bottom(), "{what} {tab}: {page:?}");
+            assert!(!page.intersects(&bar), "{what} {tab}: {page:?}");
+            assert!(page.right() <= px(width), "{what} {tab}: {page:?}");
+        }
+    }
+    assert!(find(cx, &ui, "share-btn").is_none(), "it is in the menu");
+}
+
+#[gpui_kit::test]
+fn a_phones_graph_leaves_room_for_the_tabs(cx: &mut TestAppContext) {
+    let ui = open_live(cx, 390.0, 844.0, true);
+    go(cx, &ui, Surface::Graph);
+    for (width, height) in PHONES {
+        resize_to(cx, &ui, width, height);
+        let stage = bounds(cx, &ui, "graph-stage");
+        assert!(stage.top() >= bounds(cx, &ui, "topbar").bottom());
+        assert!(!stage.intersects(&bounds(cx, &ui, "phone-tabs")));
+        assert!(stage.right() <= px(width), "{width} by {height}: {stage:?}");
+    }
+}
+
+#[gpui_kit::test]
+fn a_tablet_keeps_the_layout_of_a_narrow_window(cx: &mut TestAppContext) {
+    let ui = open(cx, 820.0, 1180.0);
+    assert!(find(cx, &ui, "phone-tabs").is_none());
+    assert!(find(cx, &ui, "phone-menu").is_none());
+    for id in TABS.into_iter().chain(["share-btn", "settings-btn"]) {
+        assert!(bounds(cx, &ui, id).bottom() < px(100.0), "{id}");
+    }
+    assert_eq!(width_of(bounds(cx, &ui, "canvas-viewport")), 820.0);
+}
+
+#[gpui_kit::test]
+fn the_menu_sheet_has_two_heights_and_closes_every_way(cx: &mut TestAppContext) {
+    let ui = open(cx, 390.0, 844.0);
+    let bar = bounds(cx, &ui, "topbar");
+    let open_menu = |cx: &mut TestAppContext| {
+        click(cx, &ui, "phone-menu");
+        bounds(cx, &ui, "sheet")
+    };
+    let half = open_menu(cx);
+    assert_eq!(half.bottom(), px(844.0));
+    assert!(half.top() > bar.bottom() + px(100.0));
+    click(cx, &ui, "sheet-handle");
+    assert_eq!(
+        bounds(cx, &ui, "sheet").top(),
+        bar.bottom(),
+        "the name shows"
+    );
+    click(cx, &ui, "sheet-handle");
+    assert_eq!(bounds(cx, &ui, "sheet"), half);
+
+    press(cx, &ui, "escape");
+    assert!(find(cx, &ui, "sheet").is_none(), "Escape");
+    open_menu(cx);
+    click(cx, &ui, "sheet-close");
+    assert!(find(cx, &ui, "sheet").is_none(), "the button");
+    open_menu(cx);
+    click_at(cx, &ui, 200.0, f32::from(bar.bottom()) + 20.0);
+    assert!(find(cx, &ui, "sheet").is_none(), "the shade");
+
+    // A panel and a sheet are never open together.
+    click(cx, &ui, "toggle-left-sidebar-btn");
+    assert!(find(cx, &ui, "narrow-panel").is_some());
+    click(cx, &ui, "phone-menu");
+    assert!(find(cx, &ui, "narrow-panel").is_none());
+
+    // On its side, the phone's sheet stays under the top bar too.
+    resize_to(cx, &ui, 844.0, 390.0);
+    let (sheet, bar) = (bounds(cx, &ui, "sheet"), bounds(cx, &ui, "topbar"));
+    assert!(sheet.top() >= bar.bottom() && sheet.bottom() == px(390.0));
+}
+
+#[gpui_kit::test]
+fn a_finger_pulls_the_sheet_up_down_and_shut(cx: &mut TestAppContext) {
+    let ui = open(cx, 390.0, 844.0);
+    click(cx, &ui, "phone-menu");
+    let half = bounds(cx, &ui, "sheet");
+    let y = f32::from(half.top()) + 20.0;
+
+    finger(
+        cx,
+        &ui,
+        &[
+            (195.0, y),
+            (195.0, y - 60.0),
+            (195.0, y - 200.0),
+            (195.0, y - 200.0),
+        ],
+    );
+    let full = bounds(cx, &ui, "sheet");
+    assert_eq!(full.top(), bounds(cx, &ui, "topbar").bottom());
+
+    let y = f32::from(full.top()) + 20.0;
+    finger(
+        cx,
+        &ui,
+        &[
+            (195.0, y),
+            (195.0, y + 60.0),
+            (195.0, y + 200.0),
+            (195.0, y + 200.0),
+        ],
+    );
+    assert_eq!(bounds(cx, &ui, "sheet"), half);
+
+    let y = f32::from(half.top()) + 20.0;
+    finger(
+        cx,
+        &ui,
+        &[
+            (195.0, y),
+            (195.0, y + 60.0),
+            (195.0, y + 200.0),
+            (195.0, y + 200.0),
+        ],
+    );
+    assert!(find(cx, &ui, "sheet").is_none());
+}
+
+#[gpui_kit::test]
+fn the_menu_reaches_what_the_top_bar_has_no_room_for(cx: &mut TestAppContext) {
+    let ui = open(cx, 390.0, 844.0);
+    click(cx, &ui, "phone-menu");
+    assert!(find(cx, &ui, "phone-menu-status").is_some());
+    for theme in [
+        "phone-theme-Light",
+        "phone-theme-Dark",
+        "phone-theme-System",
+    ] {
+        click(cx, &ui, theme);
+        let on = cx.read(|cx| ui.app.read(cx).theme_preference());
+        assert!(theme.ends_with(&format!("{on:?}")), "{theme}: {on:?}");
+    }
+    click(cx, &ui, "phone-menu-share");
+    assert!(find(cx, &ui, "sheet").is_none());
+    let share = bounds(cx, &ui, "share-dialog");
+    assert!(
+        share.left() >= px(0.0) && share.right() <= px(390.0),
+        "{share:?}"
+    );
+    press(cx, &ui, "escape");
+
+    go(cx, &ui, Surface::Notebooks);
+    click(cx, &ui, "phone-menu");
+    click(cx, &ui, "phone-menu-settings");
+    assert_eq!(surface(cx, &ui), Surface::Settings);
+    click(cx, &ui, "phone-back");
+    assert_eq!(surface(cx, &ui), Surface::Notebooks, "where it came from");
+
+    click(cx, &ui, "phone-menu");
+    click(cx, &ui, "phone-menu-projects");
+    assert_eq!(surface(cx, &ui), Surface::Home);
+    assert!(find(cx, &ui, "phone-tabs").is_none(), "no project, no tabs");
+    click(cx, &ui, "phone-menu");
+    assert!(find(cx, &ui, "phone-menu-share").is_none());
+    assert!(find(cx, &ui, "phone-menu-settings").is_some());
+}
+
+#[gpui_kit::test]
+fn a_back_swipe_closes_what_lies_over_the_page_and_then_leaves_it(cx: &mut TestAppContext) {
+    let ui = open(cx, 390.0, 844.0);
+    click(cx, &ui, "phone-menu");
+    swipe_back(cx, &ui);
+    assert!(find(cx, &ui, "sheet").is_none());
+    assert_eq!(surface(cx, &ui), Surface::Canvas);
+
+    click(cx, &ui, "toggle-left-sidebar-btn");
+    swipe_back(cx, &ui);
+    assert!(find(cx, &ui, "narrow-panel").is_none());
+    assert_eq!(surface(cx, &ui), Surface::Canvas);
+
+    go(cx, &ui, Surface::Settings);
+    swipe_back(cx, &ui);
+    assert_eq!(surface(cx, &ui), Surface::Canvas);
+    swipe_back(cx, &ui);
+    assert_eq!(surface(cx, &ui), Surface::Home);
+    swipe_back(cx, &ui);
+    assert_eq!(surface(cx, &ui), Surface::Home);
+}
+
+#[gpui_kit::test]
+fn the_notch_and_the_keyboard_cover_nothing(cx: &mut TestAppContext) {
+    let ui = open(cx, 390.0, 844.0);
+    let edges = |top: f32, right: f32, bottom: f32, left: f32| Edges {
+        top: px(top),
+        right: px(right),
+        bottom: px(bottom),
+        left: px(left),
+    };
+    let set = |cx: &mut TestAppContext, safe_area, ime| {
+        let insets = WindowInsets {
+            safe_area,
+            ime,
+            ..WindowInsets::default()
+        };
+        ui.app.update(cx, |a, cx| a.set_insets_for_test(insets, cx));
+        frame(cx, &ui);
+    };
+    let upright = edges(47.0, 0.0, 34.0, 0.0);
+    set(cx, upright, Edges::default());
+    assert!(bounds(cx, &ui, "topbar").top() >= px(47.0));
+    assert_eq!(bounds(cx, &ui, "phone-tabs").bottom(), px(810.0));
+    click(cx, &ui, "phone-menu");
+    assert_eq!(bounds(cx, &ui, "sheet").bottom(), px(810.0));
+    press(cx, &ui, "escape");
+
+    set(cx, upright, edges(0.0, 0.0, 336.0, 0.0));
+    assert!(find(cx, &ui, "phone-tabs").is_none(), "room for the text");
+    assert_eq!(bounds(cx, &ui, "canvas-viewport").bottom(), px(508.0));
+    ui.app.update(cx, |a, cx| a.open_share(cx));
+    frame(cx, &ui);
+    assert!(bounds(cx, &ui, "share-dialog").bottom() <= px(508.0));
+    press(cx, &ui, "escape");
+    set(cx, upright, Edges::default());
+    assert!(
+        find(cx, &ui, "phone-tabs").is_some(),
+        "back with the keyboard gone"
+    );
+
+    resize_to(cx, &ui, 844.0, 390.0);
+    set(cx, edges(0.0, 47.0, 21.0, 47.0), Edges::default());
+    assert_eq!(bounds(cx, &ui, "phone-tabs").left(), px(47.0));
+    let page = bounds(cx, &ui, "canvas-viewport");
+    assert_eq!((page.right(), page.bottom()), (px(797.0), px(369.0)));
+}
+
+#[gpui_kit::test]
+fn turning_or_splitting_the_screen_keeps_the_place_and_the_selection(cx: &mut TestAppContext) {
+    let ui = open(cx, 1400.0, 900.0);
+    let before = saved(cx, &ui);
+    ui.app
+        .update(cx, |a, cx| a.select_layer(Some("box".into()), cx));
+    let page = cx.read(|cx| ui.app.read(cx).active_page_id().map(str::to_owned));
+    for (width, height, class) in [
+        (820.0, 1180.0, SizeClass::Tablet),
+        (390.0, 844.0, SizeClass::Phone),
+        (844.0, 390.0, SizeClass::Phone),
+        (640.0, 900.0, SizeClass::Tablet),
+        (1400.0, 900.0, SizeClass::Desktop),
+    ] {
+        resize_to(cx, &ui, width, height);
+        cx.read(|cx| {
+            let app = ui.app.read(cx);
+            assert_eq!(app.size_class(), class);
+            assert_eq!(app.selected_layer_ids(), ["box"], "{width} by {height}");
+            assert_eq!(app.active_page_id(), page.as_deref());
+            assert_eq!(app.place().surface, Surface::Canvas);
+        });
+        assert_eq!(
+            find(cx, &ui, "phone-tabs").is_some(),
+            class == SizeClass::Phone
+        );
+        if class == SizeClass::Phone {
+            click(cx, &ui, "phone-menu");
+        } else {
+            assert!(find(cx, &ui, "sheet").is_none(), "a sheet is a phone's");
+        }
+    }
+    assert_eq!(saved(cx, &ui), before);
+}
+
+#[gpui_kit::test]
+fn a_sheet_over_little_room_keeps_its_buttons_in_reach(cx: &mut TestAppContext) {
+    let ui = open(cx, 844.0, 390.0);
+    ui.app.update(cx, |a, cx| {
+        let ime = Edges {
+            bottom: px(200.0),
+            ..Edges::default()
+        };
+        let insets = WindowInsets {
+            ime,
+            ..WindowInsets::default()
+        };
+        a.set_insets_for_test(insets, cx);
+    });
+    frame(cx, &ui);
+    click(cx, &ui, "phone-menu");
+    let top = bounds(cx, &ui, "topbar").bottom();
+    for id in ["sheet-handle", "sheet-close"] {
+        let b = bounds(cx, &ui, id);
+        assert!(b.top() >= top && b.bottom() <= px(190.0), "{id}: {b:?}");
+    }
+    click(cx, &ui, "sheet-close");
+    assert!(find(cx, &ui, "sheet").is_none());
+}
+
+#[gpui_kit::test]
+fn a_sheet_makes_way_for_another_tab_or_a_panel(cx: &mut TestAppContext) {
+    let ui = open(cx, 844.0, 390.0);
+    click(cx, &ui, "phone-menu");
+    click(cx, &ui, "nav-tab-Notebooks");
+    assert_eq!(surface(cx, &ui), Surface::Notebooks);
+    assert!(find(cx, &ui, "sheet").is_none(), "the tabs lie beside it");
+
+    go(cx, &ui, Surface::Canvas);
+    for button in ["toggle-left-sidebar-btn", "toggle-right-sidebar-btn"] {
+        click(cx, &ui, "phone-menu");
+        click(cx, &ui, button);
+        assert!(find(cx, &ui, "sheet").is_none(), "{button}");
+        assert!(find(cx, &ui, "narrow-panel").is_some(), "{button}");
+        press(cx, &ui, "escape");
+    }
+}
+
+/// The inspector is hidden in the wide layout, so its field goes away with the panel.
+#[gpui_kit::test]
+fn a_value_typed_over_a_narrow_page_is_kept_when_the_window_widens(cx: &mut TestAppContext) {
+    let ui = open(cx, 1400.0, 700.0);
+    click(cx, &ui, "toggle-right-sidebar-btn");
+    assert!(!saved(cx, &ui).right_open);
+    ui.app
+        .update(cx, |a, cx| a.select_layer(Some("box".into()), cx));
+    resize(cx, &ui, 820.0);
+    click(cx, &ui, "toggle-right-sidebar-btn");
+    click(cx, &ui, "inspector-x");
+    for key in ["ctrl-a", "7", "7"] {
+        press(cx, &ui, key);
+    }
+    resize(cx, &ui, 1400.0);
+    assert!(find(cx, &ui, "inspector-x").is_none());
+    let x = cx.read(|cx| {
+        let scene = ui.app.read(cx).scene().unwrap();
+        scene.get("box").unwrap().local.unwrap().min.x
+    });
+    assert_eq!(x, 77.0);
+    // The window has the keyboard again.
+    assert!(saved(cx, &ui).left_open);
+    press(cx, &ui, "ctrl-\\");
+    assert!(!saved(cx, &ui).left_open);
+}
+
+#[gpui_kit::test]
+fn a_back_swipe_ends_a_presentation_first(cx: &mut TestAppContext) {
+    let ui = open(cx, 390.0, 844.0);
+    press(cx, &ui, "ctrl-alt-enter");
+    assert!(find(cx, &ui, "present-stage").is_some());
+    swipe_back(cx, &ui);
+    assert!(find(cx, &ui, "present-stage").is_none());
+    assert_eq!(surface(cx, &ui), Surface::Canvas);
 }

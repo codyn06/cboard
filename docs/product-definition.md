@@ -34,8 +34,10 @@ itself never calls an AI model.
 - **Updates.** The app checks for a newer release at start and once a day; a setting turns this off. One
   click downloads the release and a second one restarts the app to install it. Only files covered by the
   release signature are installed. Copies that cannot replace themselves open the download page.
-- **Window size.** The window shrinks to 640 by 480. Below 960 wide, side panels lie over the page. Touch
-  and pen act as a mouse on Windows, macOS and Linux.
+- **Window size.** The window shrinks to 360 by 360. Below 960 wide, side panels lie over the page. Below
+  600 wide, or below 960 wide and 480 high, it has a phone's layout: tabs at the bottom or the left, and a
+  menu sheet. The screens themselves are not fitted to a phone yet. Touch and pen act as a mouse on
+  Windows, macOS and Linux.
 - **Other computers.** Projects sync through a relay, which anyone can host (section 9).
 
 ### Not built yet
