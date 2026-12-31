@@ -69,6 +69,8 @@ struct Parts {
     tray: bool,
     updates: bool,
     cli_tool: bool,
+    /// The buttons that open the folder of the log or of the database copies.
+    reveal_in_folder: bool,
     /// The repository binding, which has a section of its own.
     folders: bool,
 }
@@ -85,6 +87,7 @@ fn parts_for(device: Device, embedded_server: bool) -> Parts {
         tray: device.tray && embedded_server,
         updates: device.updates,
         cli_tool: device.cli_tool,
+        reveal_in_folder: device.reveal_in_folder,
         folders: device.folders,
     }
 }
@@ -414,12 +417,14 @@ fn render_general_card(
                     ),
             )
         })
-        .when(props.data_dir.is_some(), |this| {
+        .when(props.data_dir.is_some() && parts.reveal_in_folder, |this| {
             this.child(render_log_row(p, cx))
         })
         .when_some(
             props.copies.as_ref().filter(|_| props.data_dir.is_some()),
-            |this, (last, error)| this.child(render_copies_row(p, *last, error.as_deref(), cx)),
+            |this, (last, error)| {
+                this.child(render_copies_row(p, *last, error.as_deref(), parts, cx))
+            },
         )
         .when(parts.tray, |this| this.child(render_tray_row(p, props, cx)))
         .when(parts.updates, |this| {
@@ -462,6 +467,7 @@ fn render_copies_row(
     p: Palette,
     last: Option<Timestamp>,
     error: Option<&str>,
+    parts: &Parts,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let id = if error.is_some() {
@@ -512,13 +518,15 @@ fn render_copies_row(
                             cx.listener(|this, _, window, cx| this.open_restore_dialog(window, cx)),
                         ),
                 )
-                .child(
-                    Button::new("settings-open-copies")
-                        .secondary()
-                        .small()
-                        .label("Open copies folder")
-                        .on_click(cx.listener(|this, _, _, cx| this.open_copies_folder(cx))),
-                ),
+                .when(parts.reveal_in_folder, |this| {
+                    this.child(
+                        Button::new("settings-open-copies")
+                            .secondary()
+                            .small()
+                            .label("Open copies folder")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_copies_folder(cx))),
+                    )
+                }),
         )
         .into_any_element()
 }
@@ -1341,6 +1349,7 @@ mod tests {
     fn a_desktop_has_every_part_of_settings() {
         let parts = parts_for(device(), true);
         assert!(parts.tray && parts.updates && parts.cli_tool && parts.folders);
+        assert!(parts.reveal_in_folder);
         for (section, _) in SettingsSection::ALL {
             assert!(parts.has_section(section));
         }
@@ -1354,12 +1363,12 @@ mod tests {
             tray: false,
             updates: false,
             cli_tool: false,
-            several_windows: false,
             reveal_in_folder: false,
             folders: false,
         };
         let parts = parts_for(none, true);
         assert!(!parts.tray && !parts.updates && !parts.cli_tool && !parts.folders);
+        assert!(!parts.reveal_in_folder);
         for (section, _) in SettingsSection::ALL {
             assert_eq!(
                 parts.has_section(section),

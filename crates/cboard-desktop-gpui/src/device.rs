@@ -9,8 +9,6 @@ pub struct Device {
     pub updates: bool,
     /// The `cboard` command can be put on the PATH.
     pub cli_tool: bool,
-    /// More than one window can be open.
-    pub several_windows: bool,
     /// A file can be shown in the system's file manager.
     pub reveal_in_folder: bool,
     /// A project can be bound to a folder, such as a repository.
@@ -28,7 +26,6 @@ const fn device_for(mobile: bool) -> Device {
         tray: all,
         updates: all,
         cli_tool: all,
-        several_windows: all,
         reveal_in_folder: all,
         folders: all,
     }
@@ -42,7 +39,6 @@ mod tests {
         tray: true,
         updates: true,
         cli_tool: true,
-        several_windows: true,
         reveal_in_folder: true,
         folders: true,
     };
@@ -58,7 +54,6 @@ mod tests {
             tray: false,
             updates: false,
             cli_tool: false,
-            several_windows: false,
             reveal_in_folder: false,
             folders: false,
         };
