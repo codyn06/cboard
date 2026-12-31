@@ -60,7 +60,7 @@ async fn wait_for_room_loops(a: &common::Peer, b: &common::Peer, pid: &str) {
 
 #[tokio::test]
 async fn p1_4_remote_update_preserves_uncaptured_local_edits() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -233,7 +233,7 @@ async fn p1_4_remote_update_preserves_uncaptured_local_edits() {
 
 #[tokio::test]
 async fn p1_5_concurrent_archive_of_both_human_boards_resolves_deterministically() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -355,7 +355,7 @@ async fn p1_5_concurrent_archive_of_both_human_boards_resolves_deterministically
 
 #[tokio::test]
 async fn p1_5_failed_projection_surfaces_error_and_blocks_stale_capture() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -484,7 +484,7 @@ async fn p1_5_failed_projection_surfaces_error_and_blocks_stale_capture() {
 
 #[tokio::test]
 async fn p1_6_projection_rejects_foreign_rows_and_never_takes_visibility() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let a = peer(&tmp.path().join("a.db"));
     let pid_a = a.new_project("Project A");
     let pid_b = a.new_project("Project B");
@@ -672,7 +672,7 @@ async fn p1_6_projection_rejects_foreign_rows_and_never_takes_visibility() {
 
 #[tokio::test]
 async fn p1_6_join_refuses_takeover_of_existing_project_and_ignores_visibility() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let victim = peer(&tmp.path().join("victim.db"));
     let attacker = peer(&tmp.path().join("attacker.db"));
@@ -930,7 +930,7 @@ fn p2_1_chunked_export_handles_multi_peer_causal_history_and_indivisible_limit()
 
 #[tokio::test]
 async fn p2_1_share_and_join_project_over_8mib_succeeds() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -974,7 +974,7 @@ async fn p2_1_share_and_join_project_over_8mib_succeeds() {
 
 #[tokio::test]
 async fn p2_1_scene_room_syncs_backlog_over_8mib() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -1031,7 +1031,7 @@ async fn p2_1_scene_room_syncs_backlog_over_8mib() {
 
 #[tokio::test]
 async fn p2_2_legacy_room_loop_backs_off_when_relay_accepts_and_closes() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let a = peer(&tmp.path().join("a.db"));
     let pid = a.new_project("Flaky Legacy Relay");
 

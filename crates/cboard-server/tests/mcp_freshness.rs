@@ -41,7 +41,7 @@ async fn status(w: &mut World, head: Option<&str>) -> Value {
 
 #[tokio::test]
 async fn query_graph_reports_fresh_stale_and_worktree_mismatch() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = cboard_testdir::tempdir().unwrap();
     let dir = repo.path();
     git(dir, &["init", "-b", "main"]);
     let base = commit(dir, "base");

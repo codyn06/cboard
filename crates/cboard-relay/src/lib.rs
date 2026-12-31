@@ -1142,8 +1142,8 @@ mod idle_room_tests {
     use std::sync::{atomic::AtomicUsize, mpsc as std_mpsc};
 
     /// A relay with the room `r`, which has three stored updates.
-    fn relay(idle: Duration) -> (tempfile::TempDir, Arc<AppState>) {
-        let tmp = tempfile::tempdir().unwrap();
+    fn relay(idle: Duration) -> (cboard_testdir::TempDir, Arc<AppState>) {
+        let tmp = cboard_testdir::tempdir().unwrap();
         let cfg = RelayConfig {
             db_path: tmp.path().join("relay.db"),
             admin_key: None,

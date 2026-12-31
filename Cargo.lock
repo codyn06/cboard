@@ -1161,6 +1161,7 @@ dependencies = [
  "cboard-server",
  "cboard-storage",
  "cboard-sync",
+ "cboard-testdir",
  "getrandom 0.4.3",
  "serde_json",
  "tempfile",
@@ -1178,6 +1179,7 @@ dependencies = [
  "cboard-release",
  "cboard-server",
  "cboard-storage",
+ "cboard-testdir",
  "flate2",
  "form_urlencoded",
  "futures-util",
@@ -1308,6 +1310,7 @@ version = "0.6.0"
 dependencies = [
  "axum",
  "cboard-core",
+ "cboard-testdir",
  "futures-util",
  "getrandom 0.4.3",
  "loro",
@@ -1315,7 +1318,6 @@ dependencies = [
  "rusqlite",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "time",
  "tokio",
  "tokio-tungstenite",
@@ -1351,6 +1353,7 @@ dependencies = [
  "cboard-relay",
  "cboard-storage",
  "cboard-sync",
+ "cboard-testdir",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
@@ -1392,6 +1395,7 @@ dependencies = [
  "cboard-core",
  "cboard-relay",
  "cboard-storage",
+ "cboard-testdir",
  "form_urlencoded",
  "futures-util",
  "getrandom 0.4.3",
@@ -1401,10 +1405,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tokio-tungstenite",
+]
+
+[[package]]
+name = "cboard-testdir"
+version = "0.6.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

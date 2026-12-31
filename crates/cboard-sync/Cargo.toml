@@ -21,7 +21,7 @@ thiserror.workspace = true
 serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]
+cboard-testdir.workspace = true
 cboard-core.workspace = true
 cboard-relay = { path = "../cboard-relay" }
-tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

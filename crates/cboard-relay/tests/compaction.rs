@@ -160,7 +160,7 @@ async fn wait_for_fewer_rows(db: &Path, room: &Room, than: i64) -> (i64, i64) {
 
 #[tokio::test]
 async fn many_small_edits_are_merged_and_an_offline_device_still_syncs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db = tmp.path().join("relay.db");
     let relay = Relay::start(&db).await;
     let room = relay.new_room().await;
@@ -216,7 +216,7 @@ async fn many_small_edits_are_merged_and_an_offline_device_still_syncs() {
 /// An update can arrive before the one it builds on. A snapshot does not contain it yet.
 #[tokio::test]
 async fn an_update_that_waits_for_an_earlier_one_survives_the_merge() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db = tmp.path().join("relay.db");
     let relay = Relay::start(&db).await;
     let room = relay.new_room().await;
@@ -246,7 +246,7 @@ async fn an_update_that_waits_for_an_earlier_one_survives_the_merge() {
 /// Relays that ran before updates were merged have one row per edit.
 #[tokio::test]
 async fn an_existing_room_is_merged_when_it_is_opened_and_stays_the_same_after() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db = tmp.path().join("relay.db");
     let relay = Relay::start(&db).await;
     let room = relay.new_room().await;
@@ -297,7 +297,7 @@ async fn an_existing_room_is_merged_when_it_is_opened_and_stays_the_same_after()
 
 #[tokio::test]
 async fn a_merge_that_fails_keeps_every_update_and_the_room_works_on() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db = tmp.path().join("relay.db");
     let relay = Relay::start(&db).await;
     let room = relay.new_room().await;

@@ -56,7 +56,7 @@ fn content(doc: &LoroDoc) -> (Value, Vec<String>) {
 
 #[tokio::test]
 async fn edits_after_a_restore_still_merge() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let path = dir.path().join("cboard.db");
     let db = Db::open(&path).unwrap();
     migrate_all(&db).unwrap();

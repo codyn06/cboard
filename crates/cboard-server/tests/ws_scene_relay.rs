@@ -197,7 +197,7 @@ async fn hint(ws: &mut Socket) -> Value {
 
 #[tokio::test]
 async fn a_remote_scene_commit_sends_a_changed_hint_and_noops_and_rejects_do_not() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let (b, addr) = app_b().await;
     let (a, project, room) = share_and_join(tmp.path(), &relay, &b).await;
@@ -236,7 +236,7 @@ async fn a_remote_scene_commit_sends_a_changed_hint_and_noops_and_rejects_do_not
 
 #[tokio::test]
 async fn an_imported_remote_update_is_not_echoed_back_to_the_relay() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let (b, addr) = app_b().await;
     let (a, project, room) = share_and_join(tmp.path(), &relay, &b).await;

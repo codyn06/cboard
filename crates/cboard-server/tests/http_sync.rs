@@ -9,7 +9,7 @@ use tokio::sync::oneshot;
 
 #[tokio::test]
 async fn http_sync_status_share_join_and_error_mapping() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay_app = build_router(RelayConfig {
         db_path: tmp.path().join("relay.db"),
         admin_key: None,

@@ -14,7 +14,7 @@ use std::{sync::Arc, time::Duration};
 
 /// A project that still has legacy boards the scene has not imported, and a state built over it.
 async fn catch_up_after_build(start_background: bool) -> usize {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let db = Db::open(dir.path().join("t.db")).unwrap();
     migrate(&db).unwrap();
     let now = SystemClock.now();
@@ -65,7 +65,7 @@ async fn start_background_false_skips_the_legacy_scene_catch_up() {
 async fn start_background_defaults_to_the_catch_up_at_startup() {
     assert!(
         ServerConfig::new(
-            Arc::new(Db::open(tempfile::tempdir().unwrap().path().join("d.db")).unwrap()),
+            Arc::new(Db::open(cboard_testdir::tempdir().unwrap().path().join("d.db")).unwrap()),
             vec![9u8; 32],
             String::new()
         )
@@ -108,7 +108,7 @@ const LONG: Duration = Duration::from_secs(3600);
 
 #[tokio::test]
 async fn a_start_loads_only_projects_with_new_older_rows() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let (st, _) = server(dir.path(), &["One", "Two"], LONG);
     until("the import of both", || {
         st.scene.projects_to_catch_up().unwrap().is_empty()
@@ -127,7 +127,7 @@ async fn a_start_loads_only_projects_with_new_older_rows() {
 
 #[tokio::test]
 async fn a_project_that_is_not_open_leaves_memory() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let (st, projects) = server(dir.path(), &["One", "Two"], Duration::from_millis(100));
     *st.active_project_id.write().unwrap() = Some(projects[0].clone());
     until("the import of both", || {
@@ -150,7 +150,7 @@ async fn a_project_that_is_not_open_leaves_memory() {
 /// start deletes what an import left when it was cut off.
 #[tokio::test]
 async fn a_start_clears_up_an_unfinished_import() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let db = Arc::new(Db::open(dir.path().join("t.db")).unwrap());
     migrate(&db).unwrap();
     let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
@@ -204,7 +204,7 @@ async fn a_start_clears_up_an_unfinished_import() {
 #[cfg(feature = "pdf")]
 #[tokio::test]
 async fn idle_pdf_caches_are_emptied() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let (st, _) = server(dir.path(), &[], Duration::from_millis(100));
     let bytes = Arc::new(pdf_fixture::tiny_pdf(&[(100.0, 100.0)]));
     let doc = cboard_server::pdf::parse(bytes).unwrap();

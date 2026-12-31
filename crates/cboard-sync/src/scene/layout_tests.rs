@@ -84,7 +84,7 @@ fn a_write_lays_its_stacks_out_in_the_same_change() {
 #[tokio::test]
 async fn conflicting_edits_end_in_one_layout_with_nothing_left_to_write() {
     for flipped in [false, true] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = cboard_testdir::tempdir().unwrap();
         let mut sides = Vec::new();
         for name in ["a.db", "b.db"] {
             let db = Db::open(tmp.path().join(name)).unwrap();

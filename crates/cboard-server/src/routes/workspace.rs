@@ -699,7 +699,7 @@ mod tests {
 
     #[test]
     fn a_title_is_read_again_only_after_the_file_changed() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = cboard_testdir::tempdir().unwrap();
         let file = dir.path().join("a.md");
         let write = |text: &str, age: u64| {
             fs::write(&file, text).unwrap();
@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn a_listing_forgets_the_files_it_no_longer_returns_and_the_memory_is_bounded() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = cboard_testdir::tempdir().unwrap();
         let old = std::time::SystemTime::now() - Duration::from_secs(60);
         let files = ["a/x.md", "a/y.md", "b/z.md"].map(|name| {
             let file = dir.path().join(name);
@@ -757,7 +757,7 @@ mod tests {
 
     #[test]
     fn walk_stops_at_the_depth_and_scan_limits() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = cboard_testdir::tempdir().unwrap();
         let mut deep = dir.path().to_path_buf();
         for i in 0..4 {
             fs::write(deep.join(format!("l{i}.md")), "x").unwrap();

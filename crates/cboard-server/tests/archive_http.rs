@@ -1234,7 +1234,7 @@ async fn an_imported_project_can_be_shared() {
     b.login().await;
     let id = imported(&mut b, file).await;
 
-    let relay_dir = tempfile::tempdir().unwrap();
+    let relay_dir = cboard_testdir::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = cboard_relay::build_router(cboard_relay::RelayConfig {

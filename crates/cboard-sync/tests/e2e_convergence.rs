@@ -59,7 +59,7 @@ fn journal_titles_map(db: &Db, project_id: &str) -> BTreeMap<String, String> {
 
 #[tokio::test]
 async fn e2e_offline_and_live_convergence_across_two_peers() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
 
     // 0. Start in-process cboard-relay
     let relay_app = build_router(RelayConfig {
@@ -486,7 +486,7 @@ async fn e2e_offline_and_live_convergence_across_two_peers() {
 
 #[tokio::test]
 async fn join_archived_project_preserves_whiteboard_blobs() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay_app = build_router(RelayConfig {
         db_path: tmp.path().join("relay.db"),
         admin_key: None,

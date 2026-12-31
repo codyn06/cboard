@@ -41,8 +41,8 @@ fn put_file(root: &Path, rel: &str, bytes: &[u8]) {
 }
 
 /// A temp git checkout (a `.git` folder is all the server checks).
-fn repo() -> tempfile::TempDir {
-    let d = tempfile::tempdir().unwrap();
+fn repo() -> cboard_testdir::TempDir {
+    let d = cboard_testdir::tempdir().unwrap();
     fs::create_dir(d.path().join(".git")).unwrap();
     d
 }
@@ -81,7 +81,7 @@ fn link_file(target: &Path, link: &Path) -> bool {
 struct Ws {
     app: TestApp,
     project: String,
-    repo: tempfile::TempDir,
+    repo: cboard_testdir::TempDir,
 }
 
 impl Ws {
@@ -89,7 +89,7 @@ impl Ws {
         Self::with_repo(repo()).await
     }
 
-    async fn with_repo(repo: tempfile::TempDir) -> Self {
+    async fn with_repo(repo: cboard_testdir::TempDir) -> Self {
         let mut app = TestApp::new();
         app.login().await;
         let project = app.project("Workspace").await;
@@ -235,7 +235,7 @@ async fn binding_is_loopback_only_owner_validated_and_reported_for_display() {
     assert_eq!((r.status, r.error().0.as_str()), (409, "WORKSPACE_UNBOUND"));
 
     // Root validation.
-    let plain = tempfile::tempdir().unwrap();
+    let plain = cboard_testdir::tempdir().unwrap();
     fs::write(plain.path().join("f.txt"), "x").unwrap();
     for bad in [
         "relative/repo".to_owned(),
@@ -252,7 +252,7 @@ async fn binding_is_loopback_only_owner_validated_and_reported_for_display() {
         let r = ws.bind(&root, Some(from)).await;
         assert_eq!(r.status, 200, "{from}");
     }
-    let worktree = tempfile::tempdir().unwrap();
+    let worktree = cboard_testdir::tempdir().unwrap();
     fs::write(worktree.path().join(".git"), "gitdir: elsewhere").unwrap();
     let r = ws.bind(worktree.path().to_str().unwrap(), Some(LO)).await;
     assert_eq!(r.status, 200);
@@ -530,7 +530,7 @@ async fn links_never_lead_out_of_a_section() {
     put_file(&root, "docs/a.md", b"a");
     put_file(&root, "src/x.md", b"secret");
     put_file(&root, ".git/x.md", b"git secret");
-    let outside = tempfile::tempdir().unwrap();
+    let outside = cboard_testdir::tempdir().unwrap();
     put_file(outside.path(), "o.md", b"outside");
     let mut ws = Ws::with_repo(ws_repo).await;
 
@@ -566,7 +566,7 @@ async fn links_never_lead_out_of_a_section() {
     }
 
     // .cboard itself a junction: Active Runs is empty and its files are refused.
-    let runs_elsewhere = tempfile::tempdir().unwrap();
+    let runs_elsewhere = cboard_testdir::tempdir().unwrap();
     put_file(runs_elsewhere.path(), "runs/r.md", b"r");
     assert!(link_dir(runs_elsewhere.path(), &root.join(".cboard")));
     assert!(!paths(&ws.list().await)
@@ -575,7 +575,7 @@ async fn links_never_lead_out_of_a_section() {
     assert_eq!(ws.read(".cboard/runs/r.md").await.status, 400);
 
     // docs/ itself a junction: the section is empty and reads are refused.
-    let docs_elsewhere = tempfile::tempdir().unwrap();
+    let docs_elsewhere = cboard_testdir::tempdir().unwrap();
     put_file(docs_elsewhere.path(), "d.md", b"d");
     fs::remove_dir_all(root.join("docs")).unwrap();
     assert!(link_dir(docs_elsewhere.path(), &root.join("docs")));
@@ -746,7 +746,7 @@ async fn ink_refuses_bad_paths_missing_files_unbound_projects_and_readers() {
     put_file(&root, "docs/a.md", b"a");
     put_file(&root, "docs/notes.txt", b"t");
     put_file(&root, "src/x.md", b"secret");
-    let outside = tempfile::tempdir().unwrap();
+    let outside = cboard_testdir::tempdir().unwrap();
     put_file(outside.path(), "o.md", b"outside");
     let mut ws = Ws::with_repo(ws_repo).await;
     assert!(link_dir(outside.path(), &root.join("docs/out")));
@@ -834,7 +834,7 @@ fn startup(
 
 #[test]
 fn startup_workspace_binds_replaces_and_rejects_bad_input() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let project = {
         let db = Db::open(dir.path().join("t.db")).unwrap();
         cboard_sync::scene_store::migrate_all(&db).unwrap();
@@ -864,7 +864,7 @@ fn startup_workspace_binds_replaces_and_rejects_bad_input() {
     );
     drop(db);
 
-    let not_git = tempfile::tempdir().unwrap();
+    let not_git = cboard_testdir::tempdir().unwrap();
     let err = startup(
         dir.path(),
         Some(&project),

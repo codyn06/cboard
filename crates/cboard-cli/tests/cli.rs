@@ -114,7 +114,7 @@ fn version_flag_prints_package_version() {
 
 #[test]
 fn db_migrate_is_idempotent_and_respects_env() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let data_dir = tmp.path().join("nested").join("data");
 
     // First run with --data-dir creates dir and applies migration 1.
@@ -151,7 +151,7 @@ fn serve_cold_start_under_one_second_and_persists_session_secret() {
     // The promise is about the binary, not a busy machine: one of a few cold starts has to meet it.
     let mut times = Vec::new();
     let (tmp, guard1, host_port1) = loop {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = cboard_testdir::tempdir().unwrap();
         let (guard, host_port, ready_ms) = spawn_and_wait_url(&tmp.path().join("fresh-data"));
         times.push(ready_ms);
         if ready_ms < 1000 {
@@ -210,7 +210,7 @@ fn serve_cold_start_under_one_second_and_persists_session_secret() {
 
 #[test]
 fn serve_refuses_the_removed_web_flags_before_touching_data() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let data_dir = tmp.path().join("data");
     let out = Command::new(bin())
         .args(["serve", "--port", "0", "--open", "--data-dir"])
@@ -229,7 +229,7 @@ fn serve_refuses_the_removed_web_flags_before_touching_data() {
 #[test]
 fn serve_refuses_non_loopback_host() {
     for host in ["0.0.0.0", "::", "192.168.1.10", "example.com"] {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = cboard_testdir::tempdir().unwrap();
         let data_dir = tmp.path().join("data");
         let out = Command::new(bin())
             .args([
@@ -261,7 +261,7 @@ fn serve_refuses_non_loopback_host() {
 
 #[test]
 fn a_project_is_exported_and_imported_and_no_file_is_replaced() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let dir = tmp.path().join("data");
     let dir = dir.to_str().unwrap();
     let run = |args: &[&str]| {

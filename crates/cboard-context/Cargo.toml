@@ -49,6 +49,7 @@ regex = "1"
 url = "2"
 
 [dev-dependencies]
+cboard-testdir.workspace = true
 axum.workspace = true
 cboard-server = { path = "../cboard-server" }
 cboard-storage = { path = "../cboard-storage" }
