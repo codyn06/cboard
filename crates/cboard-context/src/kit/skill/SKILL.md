@@ -168,8 +168,9 @@ check. `--check missingLinks` suggests links; you pick the relation, or add none
 
 - Supersede a node that is replaced as a whole. Retire the old node in the same contribution.
 - Amend a node when only part of it is replaced.
-- Merge two nodes that say the same thing. The server moves the relations of the merged node itself,
-  unless they contradict.
+- Merge two nodes that say the same thing. The server moves the relations of the merged node itself.
+  It refuses when they contradict, or when readers would see a relation that was hidden from them:
+  move or withdraw that relation yourself with `edgeRevisions`.
 - Withdraw a node that is wrong or no longer needed, with a reason.
 - Ask the owner before you retire a decision of the owner.
 - `missingFiles` is a list to review, not to retire.
