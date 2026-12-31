@@ -278,6 +278,16 @@ replaced, but only once the export is complete.
 Only active relations between two nodes in the file are written. A body too long to read in one piece is
 cut and marked `bodyTruncated`, and the command says how many were.
 
+### Clean up
+
+With cboard running, run `cboard clean` in the repository to see how many items each graph check found.
+It changes nothing.
+
+- `cboard clean --check orphans` lists every item of one check.
+- `--format json` prints the result as one JSON object.
+
+Ask your agent to clean up what you find. Treat `missingFiles` as a list to review, not to delete.
+
 ### A document
 
 In **Documents**, open a document and choose **Export** beside its title, or run **Export Document as

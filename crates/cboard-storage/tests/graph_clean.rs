@@ -1,0 +1,264 @@
+//! The checks behind `cboard clean --check` (#463, part 1).
+mod common;
+
+#[path = "../src/graph/test_seed.rs"]
+mod test_seed;
+
+use cboard_storage::graph::{clean::CHECKS, read::Reader};
+use common::{prov, Fixture};
+use serde_json::{json, Value};
+use test_seed::{seed_id, seed_rows, SeedRow};
+
+fn read(fx: &Fixture, f: impl Fn(&Reader<'_>) -> Value) -> Value {
+    let conn = fx.db.writer();
+    f(&Reader::new(&conn, &fx.project, true).unwrap())
+}
+
+fn check(fx: &Fixture, name: &str) -> Value {
+    read(fx, |r| r.clean_check(name, None, 200, fx.last()).unwrap())
+}
+
+fn titles(page: &Value) -> Vec<&str> {
+    let items = page["items"].as_array().unwrap();
+    items.iter().map(|i| i["title"].as_str().unwrap()).collect()
+}
+
+fn node(r: &str, ty: &str, title: &str, status: &str) -> Value {
+    json!({"ref": r, "type": ty, "title": title, "status": status, "provenance": prov()})
+}
+
+fn edge(ty: &str, from: &str, to: &str) -> Value {
+    json!({"type": ty, "from": from, "to": to, "provenance": prov()})
+}
+
+fn retire(fx: &Fixture, contribution: &str, id: &Value) {
+    fx.apply(&json!({"contributionId": contribution, "revisions": [
+        {"nodeId": id, "expectedRevision": 1, "lifecycle": "withdrawn", "reason": "gone", "provenance": prov()}]}));
+}
+
+#[test]
+fn a_node_linked_only_to_retired_nodes_is_an_orphan() {
+    let fx = Fixture::new();
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("cut", "claim", "Cut off finding about herons", "recorded"),
+        node("old", "question", "Which bird was it", "open"),
+        node("kept", "claim", "Linked zebra observation", "recorded"),
+        node("live", "question", "What do stripes do", "open")],
+        "edges": [edge("answers", "cut", "old"), edge("answers", "kept", "live")]}));
+    assert_eq!(check(&fx, "orphans")["count"], 0);
+    retire(&fx, "b", &r["nodeIds"][1]);
+    let page = check(&fx, "orphans");
+    assert_eq!(titles(&page), ["Cut off finding about herons"]);
+    assert_eq!(page["items"][0]["id"], r["nodeIds"][0]);
+    assert_eq!(page["items"][0]["revision"], 1);
+}
+
+#[test]
+fn the_current_status_note_is_not_an_orphan() {
+    let fx = Fixture::new();
+    fx.apply(
+        &json!({"contributionId": "a", "nodes": [node("s", "status_update", "Week one", "open")]}),
+    );
+    assert_eq!(check(&fx, "orphans")["count"], 0);
+}
+
+#[test]
+fn an_active_node_that_another_supersedes_is_listed_with_it() {
+    let fx = Fixture::new();
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("old", "decision", "Publish nothing on npm", "accepted"),
+        node("new", "decision", "Ship an installer package", "accepted")],
+        "edges": [edge("supersedes", "new", "old")]}));
+    let page = check(&fx, "supersededActive");
+    assert_eq!(titles(&page), ["Publish nothing on npm"]);
+    assert_eq!(page["items"][0]["by"][0]["id"], r["nodeIds"][1]);
+}
+
+#[test]
+fn a_closed_note_that_is_still_active_is_listed() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("h", "handoff_note", "Finished handoff", "closed"),
+        node("s", "status_update", "Week one", "open")]}));
+    assert_eq!(titles(&check(&fx, "closedNotes")), ["Finished handoff"]);
+}
+
+#[test]
+fn counts_and_pages_agree_for_every_check() {
+    let fx = Fixture::new();
+    let nodes: Vec<Value> = [
+        "alpha herons",
+        "brisk zebras",
+        "candid otters",
+        "dusty moles",
+        "eager wrens",
+    ]
+    .iter()
+    .map(|t| node(t.split(' ').next().unwrap(), "claim", t, "recorded"))
+    .collect();
+    fx.apply(&json!({"contributionId": "a", "nodes": nodes}));
+    let counts = read(&fx, |r| r.clean_counts(fx.last()).unwrap());
+    assert_eq!(counts["checks"]["orphans"], 5);
+    for name in CHECKS {
+        assert_eq!(counts["checks"][name], check(&fx, name)["count"], "{name}");
+    }
+    let (mut cursor, mut seen) = (None::<String>, Vec::new());
+    loop {
+        let page = read(&fx, |r| {
+            r.clean_check("orphans", cursor.as_deref(), 2, fx.last())
+                .unwrap()
+        });
+        assert_eq!(page["count"], 5);
+        seen.extend(titles(&page).into_iter().map(str::to_owned));
+        cursor = page["nextCursor"].as_str().map(str::to_owned);
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen.len(), 5);
+    seen.dedup();
+    assert_eq!(seen.len(), 5);
+}
+
+#[test]
+fn an_unknown_check_is_refused() {
+    let fx = Fixture::new();
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    let refused = reader.clean_check("nope", None, 10, fx.last());
+    assert!(refused
+        .unwrap_err()
+        .to_string()
+        .starts_with("invalid_check"));
+}
+
+/// A code-synced file node per `(path, lifecycle)`. Must run before any contribution.
+fn seed_files(fx: &Fixture, files: &[(&str, &str)]) {
+    let rows: Vec<SeedRow> = (0..files.len())
+        .map(|i| SeedRow {
+            id: seed_id(0x77, i),
+            ty: "file".into(),
+            title: files[i].0.into(),
+            aliases: vec![],
+            lifecycle: files[i].1.into(),
+            body: String::new(),
+            properties: None,
+            namespace: None,
+        })
+        .collect();
+    fx.db
+        .write(|c| {
+            seed_rows(c, &fx.project, &fx.actor, &rows)?;
+            for (row, (path, _)) in rows.iter().zip(files) {
+                c.execute(
+                    "INSERT INTO graph_node_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,1,0,?3)",
+                    (&fx.project, &row.id, repo(path).to_string()),
+                )?;
+            }
+            Ok::<(), rusqlite::Error>(())
+        })
+        .unwrap();
+}
+
+fn repo(path: &str) -> Value {
+    json!({"kind": "repo", "repo": "r", "commit": "0123456789abcdef0123456789abcdef01234567", "path": path, "startLine": 1, "endLine": 2})
+}
+
+fn citing(title: &str, paths: &[&str]) -> Value {
+    let provenance: Vec<Value> = paths.iter().map(|p| repo(p)).collect();
+    json!({"type": "claim", "title": title, "status": "recorded", "provenance": provenance})
+}
+
+#[test]
+fn a_node_whose_files_are_all_deleted_is_listed() {
+    let fx = Fixture::new();
+    seed_files(
+        &fx,
+        &[
+            ("gone.rs", "superseded"),
+            ("old.md", "superseded"),
+            ("here.rs", "active"),
+        ],
+    );
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        citing("Herons nest in the deleted module", &["old.md", "gone.rs", "gone.rs"]),
+        citing("Zebras graze the surviving module", &["gone.rs", "here.rs"]),
+        citing("Otters swim somewhere unrecorded", &["gone.rs", "never.rs"])]}));
+    let page = check(&fx, "missingFiles");
+    assert_eq!(titles(&page), ["Herons nest in the deleted module"]);
+    assert_eq!(page["items"][0]["files"], json!(["gone.rs", "old.md"]));
+    let health = read(&fx, |r| r.health(fx.last()).unwrap());
+    assert_eq!(health["missingFiles"]["count"], 1);
+}
+
+#[test]
+fn finished_work_with_nothing_open_beside_it_is_listed() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("alone", "task", "Paint the heron shed", "done"),
+        node("named", "open_issue", "Zebra gate squeaks", "closed"),
+        node("waits", "task", "Feed otters", "done"),
+        node("open", "question", "Do moles dig at night", "open"),
+        node("busy", "task", "Count the wrens", "open")],
+        "edges": [edge("mentions", "named", "open"), edge("supports", "waits", "open")]}));
+    assert_eq!(
+        titles(&check(&fx, "finished")),
+        ["Paint the heron shed", "Zebra gate squeaks"]
+    );
+}
+
+#[test]
+fn a_withdrawn_node_supersedes_nothing() {
+    let fx = Fixture::new();
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("old", "decision", "Publish nothing on npm", "accepted"),
+        node("new", "decision", "Ship an installer package", "accepted")],
+        "edges": [edge("supersedes", "new", "old")]}));
+    retire(&fx, "b", &r["nodeIds"][1]);
+    assert_eq!(check(&fx, "supersededActive")["count"], 0);
+}
+
+#[test]
+fn a_malformed_cursor_is_refused() {
+    let fx = Fixture::new();
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    for cursor in ["", "3", "a:1", "1:-2", "1:2:3"] {
+        let refused = reader.clean_check("orphans", Some(cursor), 10, fx.last());
+        let error = refused.unwrap_err().to_string();
+        assert!(error.starts_with("invalid_cursor"), "{cursor}: {error}");
+    }
+}
+
+#[test]
+fn a_reader_without_context_learns_nothing_of_hidden_nodes() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("h", "handoff_note", "Finished handoff", "closed"),
+        node("t", "task", "Paint the heron shed", "done"),
+        node("old", "decision", "Publish nothing on npm", "accepted"),
+        node("new", "decision", "Ship an installer package", "accepted")],
+        "edges": [edge("supersedes", "new", "old")]}));
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, false).unwrap();
+    let counts = reader.clean_counts(fx.last()).unwrap();
+    for name in CHECKS {
+        assert_eq!(counts["checks"][name], 0, "{name}");
+    }
+}
+
+#[test]
+fn health_reports_cut_off_and_closed_nodes() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("c", "claim", "Cut off finding about herons", "recorded"),
+        node("h", "handoff_note", "Finished handoff", "closed")]}));
+    let health = read(&fx, |r| r.health(fx.last()).unwrap());
+    assert_eq!(health["orphans"]["count"], 1);
+    assert_eq!(health["closedNotes"]["count"], 1);
+    assert_eq!(
+        health["closedNotes"]["examples"][0]["title"],
+        "Finished handoff"
+    );
+    assert!(health.get("missingLinks").is_none());
+}

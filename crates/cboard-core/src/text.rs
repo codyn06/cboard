@@ -1,6 +1,7 @@
 //! Text functions shared with SQL: `norm_title` and pg_trgm-compatible `similarity`
 //! (search.md sections 5.1 and 5.4).
 
+use std::cell::RefCell;
 use unicode_normalization::UnicodeNormalization;
 
 /// NFKC, Unicode lowercase, trim, collapse whitespace runs to one space
@@ -66,6 +67,22 @@ pub fn scalar_to_utf16(s: &str, idx: usize) -> usize {
 pub type Trigram = u16;
 pub const TRIGRAMS: usize = 37 * 37 * 37;
 
+/// The base-37 digit of each byte.
+const DIGITS: [u8; 256] = {
+    let mut digits = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        digits[byte] = match byte as u8 {
+            b @ b'0'..=b'9' => b - b'0' + 1,
+            b @ b'a'..=b'z' => b - b'a' + 11,
+            b @ b'A'..=b'Z' => b - b'A' + 11,
+            _ => 0,
+        };
+        byte += 1;
+    }
+    digits
+};
+
 /// Calls `each` with every pg_trgm trigram of `s` in the C locale, repeats included: `s` is
 /// ASCII-lowercased and split into alphanumeric words, each padded with two leading spaces and one
 /// trailing space.
@@ -73,12 +90,7 @@ pub fn each_trigram(s: &str, mut each: impl FnMut(Trigram)) {
     // The two characters before the current one; 0 is a space.
     let (mut a, mut b) = (0, 0);
     for byte in s.bytes().chain(std::iter::once(b' ')) {
-        let c = match byte {
-            b'0'..=b'9' => u16::from(byte - b'0') + 1,
-            b'a'..=b'z' => u16::from(byte - b'a') + 11,
-            b'A'..=b'Z' => u16::from(byte - b'A') + 11,
-            _ => 0,
-        };
+        let c = u16::from(DIGITS[usize::from(byte)]);
         if c != 0 {
             each((a * 37 + b) * 37 + c);
             (a, b) = (b, c);
@@ -113,6 +125,54 @@ pub fn jaccard(shared: usize, a: usize, b: usize) -> f64 {
         return 0.0;
     }
     f64::from(shared as f32 / (a + b - shared) as f32)
+}
+
+/// One side of `similarity`, prepared once to be compared with many strings.
+///
+/// INV: `Probe::new(a).similarity(b) == similarity(a, b)`, bit for bit, for all `a` and `b`.
+pub struct Probe {
+    /// One bit per trigram of the set.
+    bits: Box<[u64; TRIGRAMS.div_ceil(64)]>,
+    len: usize,
+}
+
+impl Probe {
+    pub fn new(s: &str) -> Self {
+        let mut bits = Box::new([0u64; TRIGRAMS.div_ceil(64)]);
+        let mut len = 0;
+        each_trigram(s, |t| {
+            let (word, bit) = (usize::from(t / 64), 1 << (t % 64));
+            len += usize::from(bits[word] & bit == 0);
+            bits[word] |= bit;
+        });
+        Self { bits, len }
+    }
+
+    fn has(&self, t: Trigram) -> bool {
+        self.bits[usize::from(t / 64)] & (1 << (t % 64)) != 0
+    }
+
+    pub fn similarity(&self, s: &str) -> f64 {
+        // One pass: a second bit set counts each distinct trigram once, so nothing is sorted.
+        SEEN.with_borrow_mut(|seen| {
+            let (mut len, mut shared) = (0, 0);
+            each_trigram(s, |t| {
+                let (word, bit) = (usize::from(t / 64), 1 << (t % 64));
+                let new = usize::from(seen[word] & bit == 0);
+                seen[word] |= bit;
+                len += new;
+                shared += new & usize::from(self.has(t));
+            });
+            seen.fill(0);
+            jaccard(shared, len, self.len)
+        })
+    }
+}
+
+thread_local! {
+    /// Scratch of `Probe::similarity`. INV: all zero between calls.
+    static SEEN: RefCell<Box<[u64; TRIGRAMS.div_ceil(64)]>> =
+        RefCell::new(Box::new([0; TRIGRAMS.div_ceil(64)]));
 }
 
 #[cfg(test)]
@@ -236,6 +296,48 @@ mod tests {
             assert_eq!(norm_title(&s), general, "{s:?}");
         }
         assert!(trigrams("zzz").iter().all(|t| usize::from(*t) < TRIGRAMS));
+    }
+
+    #[test]
+    fn probe_equals_similarity() {
+        let check = |a: &str, b: &str| {
+            let (got, want) = (Probe::new(a).similarity(b), similarity(a, b));
+            assert_eq!(got.to_bits(), want.to_bits(), "{a:?} {b:?}");
+        };
+        let v: Value = serde_json::from_str(include_str!("../tests/fixtures/pairs.json")).unwrap();
+        for p in v["pairs"].as_array().unwrap() {
+            let (a, b) = (p["a"].as_str().unwrap(), p["b"].as_str().unwrap());
+            check(a, b);
+            check(b, a);
+        }
+        // Lengths around and far beyond any fixed buffer, with many and few distinct trigrams.
+        let long: String = (0..400).map(|i| format!("w{i} ")).collect();
+        let repeats = "ab ".repeat(500);
+        let mut crafted = vec!["", " ", "a", "ab", "abc", "--", "aaaa", "zzz zzz", "Ab-AB"];
+        crafted.extend(["é", "aéb", "日本語", "a\u{1F600}b", "x\0y", &long, &repeats]);
+        let edges: Vec<String> = (250..262).map(|n| "q".repeat(n)).collect();
+        crafted.extend(edges.iter().map(String::as_str));
+        for a in &crafted {
+            for b in &crafted {
+                check(a, b);
+            }
+        }
+        let mut state = 461u64;
+        let mut next = |n: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695);
+            (state >> 33) % n
+        };
+        // A small alphabet, so that random strings share trigrams.
+        let alphabet = ['a', 'b', 'c', 'A', '1', ' ', '-', 'é'];
+        for i in 0..5_000 {
+            let max = if i % 50 == 0 { 600 } else { 40 };
+            let mut word =
+                || -> String { (0..next(max)).map(|_| alphabet[next(8) as usize]).collect() };
+            let (a, b) = (word(), word());
+            check(&a, &b);
+        }
     }
 
     #[test]

@@ -1,7 +1,11 @@
 //! Full-text query builder and ranked search statement (search.md sections 3-4).
 //! Everything from the user goes through bound parameters; terms are always quoted FTS5 strings.
 
-use super::{read, visibility::public_visible, GResult, Params};
+use super::{
+    read,
+    visibility::{node_where, public_visible, visibility_over, EDGE_HEADS, NODES_BY_HEAD},
+    GResult, Params,
+};
 use rusqlite::types::Value as Sql;
 use std::collections::HashSet;
 
@@ -330,11 +334,108 @@ pub(crate) fn strict_match(fts: &FtsQuery) -> String {
     )
 }
 
-/// The ranked statement of search.md 4.5 over the visibility CTEs `base` (which ends in a space):
-/// tier 0 strict, tier 1 any-word (only with fewer than 5 strict rows), ordered by
-/// (tier, demoted, score desc, id) with a keyset cursor on `:cursor`. Parameters: `:text :wq :negs :aq :nq
-/// :triq :cursor :lim` (those that occur).
-/// `demoted` is 1 SQL expression over row alias `s`; within a tier, rows where it is 1 sort last.
+/// The ranked statement of search.md 4.5 over the visible head nodes that pass `node_filter` (over
+/// alias `g`): tier 0 strict, tier 1 any-word (only with fewer than 5 strict rows), ordered by
+/// (tier, demoted, score desc, id) with a keyset cursor on `:cursor`. Parameters: `:pid :ctx :inc
+/// :text :wq :negs :aq :nq :triq :cursor :cdem :lim` (those that occur).
+/// `demoted` is 1 SQL expression over node alias `g`; within a tier, rows where it is 1 sort last.
+///
+/// Matches are ranked as narrow rows (rowid, id, title similarity, full-text rank); whole nodes,
+/// with their provenance and publish mark, are read for the rows of the page only.
+pub(crate) fn ranked_page_sql(
+    include_documents: bool,
+    node_filter: &str,
+    fts: &FtsQuery,
+    has_cursor: bool,
+    demoted: &str,
+) -> String {
+    let mut ctes = String::new();
+    let substring = "instr(lower(g.title||' '||g.body), lower(:text))>0";
+    let sub = if fts.tri.is_some() {
+        ctes.push_str("s_sub AS MATERIALIZED (SELECT rowid AS row_id FROM graph_nodes_tri WHERE graph_nodes_tri MATCH :triq), ");
+        // CASE: the body is lowered only for rows the trigram index matched.
+        format!("CASE WHEN g.row_id IN (SELECT row_id FROM s_sub) THEN {substring} ELSE 0 END")
+    } else {
+        substring.to_owned()
+    };
+    let sim = "similarity(g.title, :text)";
+    let visible = node_where(include_documents);
+    let (join, b) = match &fts.strict {
+        Strict::Expr(_) => {
+            ctes.push_str("s_fts AS MATERIALIZED (SELECT rowid AS row_id, bm25(graph_nodes_fts) AS b FROM graph_nodes_fts WHERE graph_nodes_fts MATCH :wq), ");
+            ("LEFT JOIN s_fts f ON f.row_id=g.row_id", "f.b")
+        }
+        _ => ("", "NULL"),
+    };
+    let fts_pred = match &fts.strict {
+        Strict::Expr(_) => "f.row_id IS NOT NULL",
+        Strict::NegationOnly(_) => {
+            "g.row_id NOT IN (SELECT rowid FROM graph_nodes_fts WHERE graph_nodes_fts MATCH :negs)"
+        }
+        Strict::Nothing => "0",
+    };
+    // The one walk over every head: it keeps matches only.
+    ctes.push_str(&format!(
+        "strict AS MATERIALIZED (SELECT g.row_id, g.id, {sim} AS sim, {b} AS b
+           FROM {NODES_BY_HEAD} JOIN graph_node_types t ON t.type=g.type {join}
+           WHERE g.project_id=:pid AND ({node_filter}) {visible} AND ({fts_pred} OR {sim}>=0.3 OR {sub}))"
+    ));
+    let ranked = |from: &str, tier: u8, rank: &str| {
+        format!(
+            "SELECT s.row_id, s.id, {tier} AS tier, {demoted} AS demoted, {rank}+s.sim AS score
+             FROM {from} s CROSS JOIN graph_nodes g ON g.row_id=s.row_id"
+        )
+    };
+    let mut pool = ranked("strict", 0, "coalesce(-s.b/(1-s.b),0)");
+    if fts.any.is_some() {
+        ctes.push_str(", l_fts AS MATERIALIZED (SELECT rowid AS row_id, bm25(graph_nodes_fts) AS b FROM graph_nodes_fts WHERE graph_nodes_fts MATCH :aq)");
+        let neg = if fts.not.is_some() {
+            ctes.push_str(", l_neg AS MATERIALIZED (SELECT rowid AS row_id FROM graph_nodes_fts WHERE graph_nodes_fts MATCH :nq)");
+            "AND g.row_id NOT IN (SELECT row_id FROM l_neg)"
+        } else {
+            ""
+        };
+        // From the full-text hits to their heads, so its cost follows the hits.
+        ctes.push_str(&format!(
+            ", loose AS (SELECT g.row_id, g.id, {sim} AS sim, f.b AS b
+               FROM l_fts f CROSS JOIN graph_nodes g ON g.row_id=f.row_id
+               CROSS JOIN graph_node_heads h ON h.project_id=g.project_id AND h.id=g.id AND h.revision=g.revision
+               JOIN graph_node_types t ON t.type=g.type
+               WHERE (SELECT count(*) FROM (SELECT 1 FROM strict LIMIT 5))<5 {neg} AND g.id NOT IN (SELECT id FROM strict)
+                 AND g.project_id=:pid AND ({node_filter}) {visible})"
+        ));
+        pool.push_str(" UNION ALL ");
+        pool.push_str(&ranked("loose", 1, "(-s.b/(1-s.b))"));
+    }
+    let (cur, cond) = if has_cursor {
+        (
+            ", cur AS (SELECT tier AS ct, score AS cs, id AS cid FROM pool WHERE id=:cursor)",
+            "WHERE EXISTS (SELECT 1 FROM cur WHERE (pool.tier, pool.demoted)>(ct, :cdem) OR (pool.tier=ct AND pool.demoted=:cdem AND (pool.score<cs OR (pool.score=cs AND pool.id>cid))))",
+        )
+    } else {
+        ("", "")
+    };
+    ctes.push_str(&format!(
+        ", pool AS MATERIALIZED ({pool}){cur}, page AS MATERIALIZED (SELECT * FROM pool {cond} ORDER BY tier, demoted, score DESC, id LIMIT :lim), "
+    ));
+    let base = visibility_over(
+        "page CROSS JOIN graph_nodes g ON g.row_id=page.row_id",
+        EDGE_HEADS,
+        include_documents,
+        "0",
+        "1",
+        &ctes,
+        false,
+    );
+    format!(
+        "{base}SELECT n.*, page.demoted AS demoted FROM page CROSS JOIN n ON n.row_id=page.row_id
+         ORDER BY page.tier, page.demoted, page.score DESC, page.id"
+    )
+}
+
+/// The statement [`ranked_page_sql`] replaced (#461), kept as the oracle for the order of results:
+/// `base` is the visibility CTEs, `demoted` an expression over row alias `s`.
+#[cfg(test)]
 pub(crate) fn ranked_sql(base: &str, fts: &FtsQuery, has_cursor: bool, demoted: &str) -> String {
     let mut ctes = String::new();
     let (join, b) = match &fts.strict {
@@ -536,6 +637,7 @@ impl read::Reader<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::test_seed::{seed_id, seed_rows, Rng, SeedRow};
     use super::*;
 
     fn strict(q: &str) -> (String, Option<String>, Option<String>) {
@@ -618,5 +720,193 @@ mod tests {
                 "{e}"
             );
         }
+    }
+
+    /// The ids a ranked statement returns, with their demoted flag, in order.
+    fn ids(conn: &rusqlite::Connection, sql: &str, params: &[(&str, Sql)]) -> Vec<(String, i64)> {
+        let mut stmt = conn.prepare(sql).unwrap();
+        for (name, value) in params {
+            if let Some(i) = stmt.parameter_index(name).unwrap() {
+                stmt.raw_bind_parameter(i, value).unwrap();
+            }
+        }
+        let mut rows = stmt.raw_query();
+        let mut out = Vec::new();
+        while let Some(r) = rows.next().unwrap() {
+            out.push((r.get("id").unwrap(), r.get("demoted").unwrap()));
+        }
+        out
+    }
+
+    /// 400 nodes over a small vocabulary: ties, demoted and withdrawn rows, repo provenance, publish
+    /// marks, old revisions, and 0 to 6 nodes with the words `limit0` to `limit6`.
+    fn seeded(db: &crate::Db, pid: &str) {
+        const WORDS: &[&str] = &[
+            "heron", "otter", "cursor", "graph", "ledger", "binder", "walrus", "signal", "harbor",
+            "meadow", "quartz", "tunnel",
+        ];
+        let mut rng = Rng::new(5);
+        let mut rows: Vec<SeedRow> = (0..400)
+            .map(|i| {
+                let mut words = |n: usize| {
+                    (0..n)
+                        .map(|_| rng.pick(WORDS))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                };
+                SeedRow {
+                    id: seed_id(9, i),
+                    ty: ["claim", "question", "symbol"][i % 3].into(),
+                    title: words(3),
+                    aliases: vec![],
+                    lifecycle: if i % 17 == 0 { "withdrawn" } else { "active" }.into(),
+                    body: words(12),
+                    properties: (i % 11 == 0)
+                        .then(|| r#"{"expiresAt":"2001-01-01T00:00:00Z"}"#.into()),
+                    namespace: None,
+                }
+            })
+            .collect();
+        rows[1].title = "Pelican migration ledger".into();
+        rows[2].title = "xq".into();
+        rows[4].body = "the and of".into();
+        for n in 0..=6 {
+            for row in &mut rows[40 * n + 20..41 * n + 20] {
+                row.body.push_str(&format!(" limit{n}"));
+            }
+        }
+        db.write(|conn| {
+            conn.execute(
+                "INSERT INTO projects(id,title,visibility,owner_id) VALUES(?1,'P','private','u')",
+                [pid],
+            )?;
+            seed_rows(conn, pid, "u", &rows)?;
+            for (i, r) in rows.iter().enumerate() {
+                if i % 2 == 0 || i == 1 {
+                    conn.execute(
+                        "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,graph_revision) VALUES(?1,?2,'human','u',1)",
+                        [pid, &r.id],
+                    )?;
+                }
+                if i % 5 == 0 {
+                    conn.execute(
+                        "INSERT INTO graph_node_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,1,0,'{\"kind\":\"repo\"}')",
+                        [pid, &r.id],
+                    )?;
+                }
+                if i % 7 == 0 {
+                    // Revision 1 stays in both full-text indexes; only revision 2 may be found.
+                    conn.execute(
+                        "INSERT INTO graph_nodes(project_id,id,revision,type,title,body,aliases,status,namespace,client_key,properties,derivation,lifecycle,reason,merged_into,created_by,contribution_id,graph_revision)
+                         SELECT project_id,id,2,type,'gull '||title,replace(body,'heron','gull'),aliases,status,namespace,client_key,properties,derivation,lifecycle,reason,merged_into,created_by,contribution_id,graph_revision
+                         FROM graph_nodes WHERE project_id=?1 AND id=?2",
+                        [pid, &r.id],
+                    )?;
+                    conn.execute(
+                        "UPDATE graph_node_heads SET revision=2 WHERE project_id=?1 AND id=?2",
+                        [pid, &r.id],
+                    )?;
+                }
+            }
+            Ok::<_, crate::DbError>(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn ranked_statement_returns_the_ids_and_order_of_the_one_it_replaced() {
+        let db = crate::Db::open_in_memory().unwrap();
+        crate::migrate::migrate(&db).unwrap();
+        let pid = "11111111-1111-7111-8111-111111111111";
+        seeded(&db, pid);
+        seeded(&db, "22222222-2222-7222-8222-222222222222");
+        let conn = db.writer();
+        let text = |t: &str| Sql::Text(t.to_owned());
+        let opt = |t: Option<&str>| t.map_or(Sql::Null, text);
+        let mut found = 0;
+        for query in [
+            "heron",
+            "otter ledger",
+            "\"graph cursor\"",
+            "walrus -signal",
+            "-harbor",
+            "Pelicen migraton ledger",
+            "pelican quartz",
+            "xq",
+            "the and of",
+            "ledg",
+            "heron or tunnel",
+            "zzzyyyxxx",
+            "gull",
+            "limit0 heron",
+            "limit1 heron",
+            "limit4 heron",
+            "limit5 heron",
+            "limit6 heron",
+            "limit4",
+            "limit5",
+            "limit4 -walrus",
+        ] {
+            let fts = build(query);
+            let (wq, negs) = match &fts.strict {
+                Strict::Expr(e) => (Some(e.as_str()), None),
+                Strict::NegationOnly(e) => (None, Some(e.as_str())),
+                Strict::Nothing => (None, None),
+            };
+            for (ctx, inc, docs, filter) in [
+                (true, false, false, "1"),
+                (true, true, false, "1"),
+                (false, false, false, "1"),
+                (true, false, true, "1"),
+                (false, true, true, "1"),
+                (true, false, false, "g.type='claim'"),
+            ] {
+                let mut params = vec![
+                    (":pid", text(pid)),
+                    (":ctx", Sql::Integer(ctx.into())),
+                    (":inc", Sql::Integer(inc.into())),
+                    (":text", text(query)),
+                    (":wq", opt(wq)),
+                    (":negs", opt(negs)),
+                    (":aq", opt(fts.any.as_deref())),
+                    (":nq", opt(fts.not.as_deref())),
+                    (":triq", opt(fts.tri.as_deref())),
+                    (":cursor", Sql::Null),
+                    (":cdem", Sql::Integer(0)),
+                    (":lim", Sql::Integer(1000)),
+                ];
+                let base = visibility_over(NODES_BY_HEAD, EDGE_HEADS, docs, "1", filter, "", false);
+                let run = |cursor: bool, params: &[(&str, Sql)]| {
+                    let old = ranked_sql(&base, &fts, cursor, &read::demoted("s", true));
+                    let demoted = read::demoted("g", true);
+                    let new = ranked_page_sql(docs, filter, &fts, cursor, &demoted);
+                    let (old, new) = (ids(&conn, &old, params), ids(&conn, &new, params));
+                    assert_eq!(
+                        old, new,
+                        "{query:?} ctx={ctx} inc={inc} docs={docs} {filter} cursor={cursor}"
+                    );
+                    new
+                };
+                let all = run(false, &params);
+                found += all.len();
+                // Pages of 7 after a cursor, from the start, the middle and the end of the list.
+                params.retain(|(n, _)| ![":cursor", ":cdem", ":lim"].contains(n));
+                params.push((":lim", Sql::Integer(7)));
+                for at in [0, all.len() / 2, all.len().saturating_sub(1)] {
+                    let Some((id, demoted)) = all.get(at) else {
+                        continue;
+                    };
+                    let mut p = params.clone();
+                    p.push((":cursor", text(id)));
+                    p.push((":cdem", Sql::Integer(*demoted)));
+                    let page = run(true, &p);
+                    assert!(
+                        page.iter().eq(all.iter().skip(at + 1).take(7)),
+                        "{query:?} after {at}"
+                    );
+                }
+            }
+        }
+        assert!(found > 500, "the queries must match: {found}");
     }
 }

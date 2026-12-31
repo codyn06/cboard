@@ -194,17 +194,11 @@ fn graph_merged_into_lifecycle() {
     );
     let edge = ids(&base, "edgeIds")[0].clone();
     let x = ids(&base, "nodeIds")[2].clone();
-    let merge = |edge_revisions: Value| {
-        json!({"contributionId": "m2", "revisions": [
-        {"nodeId": b, "expectedRevision": 1, "lifecycle": "merged_into", "mergedInto": a, "reason": "same", "provenance": prov()}],
-        "edgeRevisions": edge_revisions})
-    };
-    // Without redirecting the incident edge the merge is refused.
-    let refused = fx.submit(&merge(json!([])));
-    assert_eq!(codes(&refused), vec!["INVALID_MERGE"]);
+    // The incident edge moves with the merge, without an explicit edge revision.
     let r = fx.apply(&json!({"contributionId": "m3", "revisions": [
-        {"nodeId": b, "expectedRevision": 1, "lifecycle": "merged_into", "mergedInto": a, "reason": "same", "provenance": prov()}],
-        "edgeRevisions": [{"edgeId": edge, "expectedRevision": 1, "from": a, "to": x, "provenance": prov()}]}));
+        {"nodeId": b, "expectedRevision": 1, "lifecycle": "merged_into", "mergedInto": a, "reason": "same", "provenance": prov()}]}));
+    assert_eq!(ids(&r, "edgeIds"), vec![edge.clone()]);
+    assert_eq!(fx.count(&format!("SELECT count(*) FROM graph_edges WHERE id='{edge}' AND revision=2 AND from_id='{a}' AND to_id='{x}'")), 1);
     assert_eq!(r["graphRevision"], 2);
     assert_eq!(fx.count(&format!("SELECT count(*) FROM graph_nodes WHERE id='{b}' AND lifecycle='merged_into' AND merged_into='{a}' AND revision=2")), 1);
     // A merged node keeps its redirect: reviving it is refused.

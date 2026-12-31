@@ -1174,13 +1174,17 @@ fn query(s: &Session<'_>, q: &GraphQuery) -> GResult<(Value, HashSet<String>)> {
                 after_cursor("g", ranked)
             ));
         }
-        let base = visibility("1", &nf, false);
+        // A text read ranks narrow rows and builds its own CTEs.
+        let base = || visibility("1", &nf, false);
         match &fts {
-            Some(f) => search::ranked_sql(&base, f, cursor.is_some(), &demoted("s", ranked)),
+            Some(f) => {
+                search::ranked_page_sql(docs, &nf, f, cursor.is_some(), &demoted("g", ranked))
+            }
             None if lean => skeleton_sql(docs, &nf),
             None => format!(
-                "{base}SELECT *, 0 AS seeds_truncated, {} AS demoted FROM n WHERE {} AND (:nodeid IS NULL OR id=:nodeid)
+                "{}SELECT *, 0 AS seeds_truncated, {} AS demoted FROM n WHERE {} AND (:nodeid IS NULL OR id=:nodeid)
                  AND {} AND (:since IS NULL OR graph_revision>:since) ORDER BY {}, id LIMIT :lim",
+                base(),
                 demoted("n", ranked),
                 filters("type", "layer", true),
                 after_cursor("n", ranked),
