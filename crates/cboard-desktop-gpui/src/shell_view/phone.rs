@@ -133,6 +133,11 @@ impl CboardApp {
             .into_any_element()
     }
 
+    /// Whether the menu offers a new version. A phone or tablet does not update itself.
+    fn menu_has_update(&self, cx: &Context<Self>) -> bool {
+        device().updates && self.updater.read(cx).offers_update()
+    }
+
     fn phone_top_bar(
         &self,
         p: crate::theme::Palette,
@@ -150,6 +155,12 @@ impl CboardApp {
             other => other.label().to_owned(),
         };
         let shown = self.shown_sidebar();
+        let update = self.menu_has_update(cx);
+        let menu = if update {
+            "Menu, a new version is available"
+        } else {
+            "Menu"
+        };
         let button = |id: &'static str, label: &'static str, icon: Icon, on: bool| {
             div()
                 .id(id)
@@ -236,11 +247,26 @@ impl CboardApp {
                 )
             })
             .child(
-                button("phone-menu", "Menu", Icon::new(IconName::Menu), false).on_click(
-                    cx.listener(|this, _, window, cx| {
+                button("phone-menu", menu, Icon::new(IconName::Menu), false)
+                    .relative()
+                    .when(update, |this| {
+                        this.child(
+                            div()
+                                .id("phone-menu-mark")
+                                .test_support()
+                                .absolute()
+                                .top(px(8.0))
+                                .right(px(8.0))
+                                .size(px(10.0))
+                                .rounded(px(999.0))
+                                .border_2()
+                                .border_color(p.surface)
+                                .bg(p.accent),
+                        )
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.open_phone_sheet(PhoneSheet::Menu, window, cx);
-                    }),
-                ),
+                    })),
             )
             .into_any_element()
     }
@@ -380,9 +406,17 @@ impl CboardApp {
                 .cursor_pointer()
         };
         let (status, tone) = self.status(p);
+        let update = self
+            .menu_has_update(cx)
+            .then(|| self.updater.read(cx).button(false, false))
+            .flatten();
         div()
             .flex()
             .flex_col()
+            .children(update.map(|button| {
+                let icon = Icon::new(AssetIcon::RefreshCw).into_any_element();
+                menu_row(p, icon, "New version", "").child(div().flex_none().child(button))
+            }))
             .when(project, |this| {
                 this.child(
                     row(
