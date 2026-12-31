@@ -4,6 +4,7 @@ mod common;
 #[path = "../src/graph/test_seed.rs"]
 mod test_seed;
 
+use cboard_core::time::Timestamp;
 use cboard_storage::graph::{clean::CHECKS, read::Reader};
 use common::{prov, Fixture};
 use serde_json::{json, Value};
@@ -140,7 +141,12 @@ fn seed_files(fx: &Fixture, files: &[(&str, &str)]) {
 
 /// A code-synced file node per `(repository, path, lifecycle)`. Must run before any contribution.
 fn seed_repo_files(fx: &Fixture, files: &[(&str, &str, &str)]) {
-    let rows: Vec<SeedRow> = (0..files.len())
+    seed(fx, files, vec![]);
+}
+
+/// The file nodes and `more` rows, in the one seeding a project can have.
+fn seed(fx: &Fixture, files: &[(&str, &str, &str)], more: Vec<SeedRow>) {
+    let mut rows: Vec<SeedRow> = (0..files.len())
         .map(|i| SeedRow {
             id: seed_id(0x77, i),
             ty: "file".into(),
@@ -152,6 +158,7 @@ fn seed_repo_files(fx: &Fixture, files: &[(&str, &str, &str)]) {
             namespace: None,
         })
         .collect();
+    rows.extend(more);
     fx.db
         .write(|c| {
             seed_rows(c, &fx.project, &fx.actor, &rows)?;
@@ -313,4 +320,77 @@ fn health_reports_cut_off_and_closed_nodes() {
         "Finished handoff"
     );
     assert!(health.get("missingLinks").is_none());
+}
+
+#[test]
+fn a_cursor_from_before_a_change_is_stale() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("a", "claim", "alpha herons", "recorded"),
+        node("b", "claim", "brisk zebras", "recorded"),
+        node("c", "claim", "candid otters", "recorded")]}));
+    let first = read(&fx, |r| {
+        r.clean_check("orphans", None, 2, fx.last()).unwrap()
+    });
+    let cursor = first["nextCursor"].as_str().unwrap().to_owned();
+    fx.apply(
+        &json!({"contributionId": "b", "nodes": [node("d", "claim", "dusty moles", "recorded")]}),
+    );
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    let refused = reader.clean_check("orphans", Some(&cursor), 2, fx.last());
+    let error = refused.unwrap_err().to_string();
+    assert!(error.starts_with("stale_cursor"), "{error}");
+}
+
+#[test]
+fn one_check_alone_finds_what_all_checks_together_find() {
+    let fx = Fixture::new();
+    // Contributions refuse duplicates, so two pairs are seeded.
+    let twins: Vec<SeedRow> = [
+        "Herons nest north",
+        "Herons nest north",
+        "Otters swim west",
+        "Otters swim west",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, title)| SeedRow {
+        id: seed_id(0x78, i),
+        ty: "claim".into(),
+        title: (*title).into(),
+        aliases: vec![],
+        lifecycle: "active".into(),
+        body: String::new(),
+        properties: None,
+        namespace: None,
+    })
+    .collect();
+    let kept = [twins[2].id.clone(), twins[3].id.clone()];
+    seed(&fx, &[("r", "gone.rs", "superseded")], twins);
+    let big = "x".repeat(6_100);
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("old", "decision", "Publish nothing on npm", "accepted"),
+        node("new", "decision", "Ship an installer package", "accepted"),
+        node("h", "handoff_note", "Finished handoff", "closed"),
+        node("s1", "status_update", "Week one", "open"),
+        node("s2", "status_update", "Week two", "open"),
+        node("t", "task", "Paint the heron shed", "done"),
+        node("q", "question", "Do moles dig at night", "open"),
+        node("u", "task", "Count the wrens", "weird"),
+        {"type": "claim", "title": "A very long finding", "status": "recorded", "body": big, "provenance": prov()},
+        citing("Zebras graze the deleted module", &["gone.rs"])],
+        "edges": [edge("supersedes", "new", "old"), edge("contradicts", &kept[0], &kept[1])]}));
+    let now = Timestamp::from_unix_ms(fx.last().unix_ms() + 30 * 86_400_000);
+    let counts = read(&fx, |r| r.clean_counts(now).unwrap());
+    let health = read(&fx, |r| r.health(now).unwrap());
+    for name in CHECKS {
+        let page = read(&fx, |r| r.clean_check(name, None, 200, now).unwrap());
+        assert_eq!(page["count"], counts["checks"][name], "{name}");
+        if !["missingLinks", "stalePages"].contains(name) {
+            assert!(page["count"].as_u64() > Some(0), "{name}: {counts}");
+            assert_eq!(page["count"], health[*name]["count"], "{name}");
+        }
+    }
+    assert_eq!(check(&fx, "nearDuplicates")["count"], 1);
 }

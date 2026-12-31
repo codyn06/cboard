@@ -76,3 +76,20 @@ async fn a_private_project_is_not_listed_without_session_or_token() {
     assert_eq!(answers[1], answers[0]);
     assert_eq!(answers[2], answers[0]);
 }
+
+#[tokio::test]
+async fn a_cursor_from_before_a_change_is_a_409() {
+    let mut w = seeded().await;
+    let (_, first) = clean(&mut w, "?check=orphans&limit=1").await;
+    let cursor = first["nextCursor"].as_str().unwrap().to_owned();
+    let path = format!("/v1/graph/projects/{}/contributions", w.p);
+    let rw = w.rw.clone();
+    let body = json!({"contributionId": "c2", "nodes": [
+        {"type": "task", "title": "Draw the map", "provenance": source()},
+    ]});
+    let r = graph_post(&mut w.app, &path, &rw, &body).await.json();
+    assert_eq!(r["status"], "applied", "{r}");
+    let (status, out) = clean(&mut w, &format!("?check=orphans&limit=1&cursor={cursor}")).await;
+    assert_eq!(status, 409, "{out}");
+    assert_eq!(out["error"]["code"], "stale_cursor", "{out}");
+}

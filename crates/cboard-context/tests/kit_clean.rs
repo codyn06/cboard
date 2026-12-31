@@ -158,3 +158,117 @@ async fn a_server_error_or_a_missing_config_fails() {
     let (done, _) = clean(dir.path(), &[]).await;
     assert!(done.unwrap_err().contains(".cboard.json"));
 }
+
+/// Answers the clean route with what `reply` gives for the number of the request.
+async fn scripted(reply: impl Fn(usize) -> Resp + Send + Sync + 'static) -> Mock {
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    Mock::start(move |req| {
+        if req.path == "/v1/session" {
+            return Resp::json(200, json!({"csrf_token": "t"})).header("set-cookie", "s=1; Path=/");
+        }
+        reply(turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+    })
+    .await
+}
+
+fn stale() -> Resp {
+    Resp::json(
+        409,
+        json!({"error": {"code": "stale_cursor", "message": "The graph changed"}}),
+    )
+}
+
+fn page(id: &str, next: Option<&str>) -> Resp {
+    let mut page = json!({"items": [{"id": id}]});
+    if let Some(next) = next {
+        page["nextCursor"] = next.into();
+    }
+    Resp::json(200, page)
+}
+
+#[tokio::test]
+async fn a_stale_cursor_starts_the_list_again() {
+    let mock = scripted(|at| match at {
+        0 => page("before", Some("1:1")),
+        1 => stale(),
+        2 => page("after-one", Some("2:1")),
+        _ => page("after-two", None),
+    })
+    .await;
+    let dir = local_repo(&mock.url);
+    let (done, out) = clean(dir.path(), &["--check", "orphans"]).await;
+    assert_eq!(done, Ok(()));
+    assert_eq!(out, "orphans: 2\nafter-one\nafter-two\n");
+}
+
+/// The request targets with their queries, which `Mock` drops.
+fn recorder() -> (String, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (sent, asked) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut turn = 0;
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            let first = lines.next().unwrap().unwrap();
+            while !lines.next().unwrap().unwrap().is_empty() {}
+            let target = first.split(' ').nth(1).unwrap().to_string();
+            let (status, body) = if target == "/v1/session" {
+                ("200 OK", json!({"csrf_token": "t"}))
+            } else {
+                sent.send(target).unwrap();
+                turn += 1;
+                match turn {
+                    1 => ("200 OK", json!({"items": [], "nextCursor": "1:1"})),
+                    2 => (
+                        "409 Conflict",
+                        json!({"error": {"code": "stale_cursor", "message": "changed"}}),
+                    ),
+                    _ => ("200 OK", json!({"items": []})),
+                }
+            };
+            let body = body.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nset-cookie: s=1\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    (url, asked)
+}
+
+#[tokio::test]
+async fn asks_for_full_pages_and_restarts_without_a_cursor() {
+    let (url, asked) = recorder();
+    let dir = local_repo(&url);
+    let (done, _) = clean(dir.path(), &["--check", "orphans"]).await;
+    assert_eq!(done, Ok(()));
+    let asked: Vec<String> = asked.try_iter().collect();
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(asked.iter().all(|p| p.contains("limit=200")), "{asked:?}");
+    assert!(asked[1].contains("cursor=1%3A1"), "{asked:?}");
+    assert!(!asked[2].contains("cursor="), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_graph_that_keeps_changing_fails_after_three_restarts() {
+    let mock = scripted(|at| {
+        if at % 2 == 0 {
+            page("a", Some("1:1"))
+        } else {
+            stale()
+        }
+    })
+    .await;
+    let dir = local_repo(&mock.url);
+    let (done, out) = clean(dir.path(), &["--check", "orphans"]).await;
+    let error = done.unwrap_err();
+    assert!(error.contains("graph keeps changing"), "{error}");
+    assert!(out.is_empty());
+    // The session, then four attempts of two pages.
+    assert_eq!(mock.requests().len(), 9);
+}
