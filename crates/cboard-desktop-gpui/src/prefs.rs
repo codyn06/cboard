@@ -1,4 +1,4 @@
-use crate::{model::SidebarState, notebooks_model::InkPresets};
+use crate::{model::SidebarState, narrow::MIN_WINDOW, notebooks_model::InkPresets};
 use cboard_graph_layout::GraphFilters;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -242,11 +242,11 @@ impl AppPrefs {
         self.window_width = self
             .window_width
             .filter(|w| w.is_finite())
-            .map(|w| w.clamp(640.0, 3840.0));
+            .map(|w| w.clamp(MIN_WINDOW.0, 3840.0));
         self.window_height = self
             .window_height
             .filter(|h| h.is_finite())
-            .map(|h| h.clamp(480.0, 2160.0));
+            .map(|h| h.clamp(MIN_WINDOW.1, 2160.0));
         self.ink_presets = self.ink_presets.sanitized();
         self.annotate_ink_presets = self.annotate_ink_presets.sanitized();
         self.graph_display = self.graph_display.sanitized();
@@ -391,7 +391,7 @@ mod tests {
             Some("019a4000-0000-7000-8000-000000000011")
         );
         assert_eq!(loaded.window_width, Some(1440.0));
-        assert_eq!(loaded.window_height, Some(480.0));
+        assert_eq!(loaded.window_height, Some(MIN_WINDOW.1));
     }
 
     #[test]

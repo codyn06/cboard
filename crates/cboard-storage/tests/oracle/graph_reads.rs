@@ -1149,32 +1149,62 @@ fn same_edges(r: &Reader<'_>, ids: &[String]) {
     }
 }
 
-fn same_reads(db: &Db, head: i64, stride: usize) {
+/// Runs one comparison on `db`, with and without project context.
+fn same(db: &Db, compare: impl Fn(&Reader<'_>, &[String])) {
     let conn = db.writer();
     let ids = sample(&conn);
     for ctx in [true, false] {
-        let r = Reader::new(&conn, PID, ctx).unwrap();
-        same_nodes(&r, &ids);
-        same_changes(&r, head, stride);
-        same_queries(&r, head, &ids);
-        same_edges(&r, &ids);
+        compare(&Reader::new(&conn, PID, ctx).unwrap(), &ids);
     }
 }
 
-#[test]
-fn old_and_new_reads_agree_on_every_kind_of_row() {
-    same_reads(&adversarial(), 10, 1);
+/// One test for each comparison, so that the slow ones run side by side.
+macro_rules! old_and_new_reads_agree {
+    ($on:ident, $db:expr, $head:expr, $stride:expr) => {
+        mod $on {
+            use super::*;
+
+            #[test]
+            fn nodes() {
+                same(&$db, same_nodes);
+            }
+
+            #[test]
+            fn changes() {
+                same(&$db, |r, _| same_changes(r, $head, $stride));
+            }
+
+            #[test]
+            fn queries() {
+                same(&$db, |r, ids| same_queries(r, $head, ids));
+            }
+
+            #[test]
+            fn edges() {
+                same(&$db, same_edges);
+            }
+        }
+    };
 }
 
-#[test]
-fn old_and_new_reads_agree_on_a_generated_graph() {
-    let dir = tempfile::tempdir().unwrap();
-    same_reads(
-        &generated(&dir.path().join("g.db"), 40, 160, 450, 80),
-        HEAD,
-        101,
-    );
-}
+old_and_new_reads_agree!(
+    old_and_new_reads_agree_on_every_kind_of_row,
+    adversarial(),
+    10,
+    1
+);
+old_and_new_reads_agree!(
+    old_and_new_reads_agree_on_a_generated_graph,
+    generated(
+        &tempfile::tempdir().unwrap().path().join("g.db"),
+        40,
+        160,
+        450,
+        80
+    ),
+    HEAD,
+    101
+);
 
 #[test]
 fn old_and_new_reads_agree_on_an_empty_graph() {
@@ -1186,7 +1216,12 @@ fn old_and_new_reads_agree_on_an_empty_graph() {
             [PID],
         )
         .unwrap();
-    same_reads(&db, 2, 1);
+    same(&db, |r, ids| {
+        same_nodes(r, ids);
+        same_changes(r, 2, 1);
+        same_queries(r, 2, ids);
+        same_edges(r, ids);
+    });
 }
 
 #[test]

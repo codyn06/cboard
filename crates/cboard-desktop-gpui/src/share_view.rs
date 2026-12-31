@@ -192,7 +192,7 @@ pub fn render_share(
                 .test_support()
                 .w(px(500.0))
                 .max_w_full()
-                .max_h(px(760.0))
+                .max_h_full()
                 .overflow_y_scroll()
                 .p(px(20.0))
                 .rounded(px(12.0))

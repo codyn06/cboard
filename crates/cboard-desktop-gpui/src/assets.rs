@@ -68,7 +68,8 @@ icon_assets!(
         LockOpen,
         Crosshair,
         Download,
-        Shapes
+        Shapes,
+        Share2
     ]
 );
 

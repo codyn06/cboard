@@ -10,6 +10,7 @@ use crate::{
     },
     cli_tool::{self, keeper::Keeper},
     color_picker::{ColorPickerEvent, ColorPickerView},
+    device::device,
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
     graph_view::{
         GraphDisplayChanged, GraphSeen, GraphView, OpenBoardElement, OpenWorkspaceDoc,
@@ -24,6 +25,7 @@ use crate::{
         step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
+    narrow::SizeClass,
     notebooks_model::{InkPresets, NotebookSelection},
     notebooks_view::{
         AlignCenter, AlignJustify, AlignLeft, AlignRight, DocBackspace, DocBottom, DocCopy, DocCut,
@@ -92,6 +94,7 @@ use std::{
 use tokio::sync::mpsc;
 
 mod narrow_glue;
+mod phone;
 mod presence_glue;
 
 actions!(
@@ -615,6 +618,11 @@ pub struct CboardApp {
     sidebar_drag: Option<SidebarDrag>,
     presenting: Option<present::Presentation>,
     narrow: crate::narrow::Panels,
+    sheet: Option<crate::sheet::Sheet<phone::PhoneSheet>>,
+    /// Where Settings goes back to.
+    before_settings: Surface,
+    #[cfg(any(test, feature = "test-seams"))]
+    insets_for_test: Option<gpui_kit::WindowInsets>,
 
     palette_open: bool,
     palette_input: Entity<InputState>,
@@ -1064,6 +1072,10 @@ impl CboardApp {
             sidebar_drag: None,
             presenting: None,
             narrow: Default::default(),
+            sheet: None,
+            before_settings: Surface::Home,
+            #[cfg(any(test, feature = "test-seams"))]
+            insets_for_test: None,
             palette_open: false,
             palette_input,
             palette_scroll: ScrollHandle::new(),
@@ -3244,6 +3256,10 @@ impl CboardApp {
     ) {
         if surface != self.surface {
             self.narrow.close();
+            self.sheet = None;
+            if surface == Surface::Settings {
+                self.before_settings = self.surface;
+            }
         }
         if self.surface == Surface::Canvas && surface != Surface::Canvas {
             self.flush_pending_canvas_edits(cx);
@@ -5560,7 +5576,7 @@ impl CboardApp {
 impl Render for CboardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.note_failures(cx);
-        self.follow_window_width(window, cx);
+        self.follow_window_size(window, cx);
         crate::touch_input::follow_last_input(window, cx);
         if let Some(initial_val) = self.pending_modal_input_init.take() {
             self.modal_input.update(cx, |input, cx| {
@@ -5810,7 +5826,7 @@ impl Render for CboardApp {
             Surface::Canvas => render_canvas_surface(
                 p,
                 self.inline_sidebar(),
-                f32::from(window.viewport_size().width),
+                self.page_width(window),
                 &self.left_rail,
                 &self.viewport,
                 &self.inspector,
@@ -5903,8 +5919,13 @@ impl Render for CboardApp {
         };
 
         let modal_open = self.modal.is_some() || self.share.is_some();
+        let body = self.narrow_body(body, p, self.page_width(window), cx);
+        let banner = (self.active_project_id.is_some() && self.conn == ConnState::ReadOnly)
+            .then(|| read_only_banner(p));
+        let below_toasts = self.below_toasts(window);
+        let insets = self.insets(window).effective();
 
-        div()
+        let root = div()
             .id("cboard-root")
             .track_focus(&self.focus_handle)
             .when(
@@ -5994,6 +6015,8 @@ impl Render for CboardApp {
                     this.close_restore_dialog(window, cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
+                } else if this.close_phone_sheet(cx) {
+                    // Closed the sheet over a phone's page.
                 } else if this.viewport.read(cx).is_eyedropper_armed() {
                     this.set_eyedropper(false, cx);
                 } else if this.color_picker_target.is_some() {
@@ -6301,10 +6324,12 @@ impl Render for CboardApp {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
-            .on_modifiers_changed(cx.listener(|this, ev: &gpui_kit::ModifiersChangedEvent, _, cx| {
-                this.viewport
-                    .update(cx, |vp, cx| vp.set_alt(ev.modifiers.alt, cx));
-            }))
+            .on_modifiers_changed(cx.listener(
+                |this, ev: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    this.viewport
+                        .update(cx, |vp, cx| vp.set_alt(ev.modifiers.alt, cx));
+                },
+            ))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(
                 MouseButton::Left,
@@ -6324,71 +6349,62 @@ impl Render for CboardApp {
                     this.on_root_mouse_up(MouseButton::Middle, ev.position, ev.modifiers, cx);
                 }),
             )
-            .child(
-                TitleBar::new()
-                    // Linux only; elsewhere the X goes through the should-close handler.
-                    .on_close_window(cx.listener(|this, _, window, cx| {
-                        if this.request_close(window, cx) {
-                            window.remove_window();
-                        }
-                    }))
-                    .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .w_full()
-                        .pr(px(12.0))
+            .when(device().title_bar, |this| {
+                this.child(
+                    TitleBar::new()
+                        // Linux only; elsewhere the X goes through the should-close handler.
+                        .on_close_window(cx.listener(|this, _, window, cx| {
+                            if this.request_close(window, cx) {
+                                window.remove_window();
+                            }
+                        }))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.0))
-                                .child(render_brand_mark(16.0))
+                                .justify_between()
+                                .w_full()
+                                .pr(px(12.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(p.text_2)
-                                        .child(window_title),
-                                ),
-                        )
-                        .child(div().text_size(px(11.0)).text_color(p.text_3).child(
-                            if self.embedded_server {
-                                "Standalone"
-                            } else {
-                                "External Server"
-                            },
-                        )),
-                ),
-            )
-            .child(self.render_topbar(
-                p,
-                active_title.as_deref(),
-                f32::from(window.viewport_size().width),
-                cx,
-            ))
-            .when(
-                self.active_project_id.is_some() && self.conn == ConnState::ReadOnly,
-                |this| {
-                    this.child(
-                        div()
-                            .id("read-only-banner")
-                            .test_support()
-                            .w_full()
-                            .flex_none()
-                            .px(px(16.0))
-                            .py(px(6.0))
-                            .bg(p.warn_soft)
-                            .border_b_1()
-                            .border_color(p.border)
-                            .text_size(px(12.5))
-                            .text_color(p.warn)
-                            .child("This project is read-only for you. You can look around but not edit."),
-                    )
-                },
-            )
-            .child(self.narrow_body(body, p, f32::from(window.viewport_size().width), cx))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .child(render_brand_mark(16.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                .text_color(p.text_2)
+                                                .child(window_title),
+                                        ),
+                                )
+                                .child(div().text_size(px(11.0)).text_color(p.text_3).child(
+                                    if self.embedded_server {
+                                        "Standalone"
+                                    } else {
+                                        "External Server"
+                                    },
+                                )),
+                        ),
+                )
+            })
+            .map(|this| {
+                if self.size_class() == SizeClass::Phone {
+                    return this.child(self.phone_page(
+                        p,
+                        active_title.as_deref(),
+                        banner,
+                        body,
+                        window,
+                        cx,
+                    ));
+                }
+                let width = f32::from(window.viewport_size().width);
+                this.child(self.render_topbar(p, active_title.as_deref(), width, cx))
+                    .children(banner)
+                    .child(body)
+            })
             .when_some(self.share.clone(), |this, st| {
                 this.child(render_share(
                     p,
@@ -6398,7 +6414,9 @@ impl Render for CboardApp {
                     cx,
                 ))
             })
-            .when(!self.toasts.is_empty(), |this| this.child(self.render_toasts(p, cx)))
+            .when(!self.toasts.is_empty(), |this| {
+                this.child(self.render_toasts(below_toasts, p, cx))
+            })
             .when(self.palette_open, |this| {
                 this.child(render_palette(
                     p,
@@ -6424,17 +6442,32 @@ impl Render for CboardApp {
                     self.modal_error.as_deref(),
                     cx,
                 ))
-            })
+            });
+        let root = root.when(self.can_go_back(), |this| this.child(self.back_swipes(cx)));
+        // The system covers these edges. Outside the root, so that dialogs stay clear of them too.
+        div()
+            .size_full()
+            .bg(p.surface)
+            .pt(insets.top)
+            .pr(insets.right)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .child(root)
             .into_any_element()
     }
 }
 
 impl CboardApp {
-    fn render_toasts(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toasts(
+        &self,
+        below: f32,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("toasts")
             .absolute()
-            .bottom(px(16.0))
+            .bottom(px(below))
             .right(px(16.0))
             .flex()
             .flex_col()
@@ -6526,6 +6559,22 @@ impl CboardApp {
         );
     }
 
+    /// The state of the connection in words, and its colour.
+    fn status(&self, p: crate::theme::Palette) -> (String, gpui_kit::Hsla) {
+        let (label, tone) = status_pill(
+            self.conn,
+            self.active_project_id.is_some(),
+            self.write_queue.len() + usize::from(self.in_flight_write.is_some()),
+            self.edit_refused,
+        );
+        let color = match tone {
+            PillTone::Live => p.live,
+            PillTone::Warn => p.warn,
+            PillTone::Offline => p.offline,
+        };
+        (label, color)
+    }
+
     fn render_topbar(
         &self,
         p: crate::theme::Palette,
@@ -6534,17 +6583,7 @@ impl CboardApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (narrow, very_narrow) = self.top_bar_fit(viewport_w, cx);
-        let (pill_label, tone) = status_pill(
-            self.conn,
-            self.active_project_id.is_some(),
-            self.write_queue.len() + usize::from(self.in_flight_write.is_some()),
-            self.edit_refused,
-        );
-        let conn_dot = match tone {
-            PillTone::Live => p.live,
-            PillTone::Warn => p.warn,
-            PillTone::Offline => p.offline,
-        };
+        let (pill_label, conn_dot) = self.status(p);
         let settings_active = self.surface == Surface::Settings;
 
         div()
@@ -6676,13 +6715,6 @@ impl CboardApp {
                     .gap(px(4.0))
                     .children(Surface::PROJECT_TABS.into_iter().map(|(s, label)| {
                         let active = self.surface == s;
-                        let icon = match s {
-                            Surface::Canvas => IconName::Frame,
-                            Surface::Notebooks => IconName::BookOpen,
-                            Surface::Documents => IconName::FileText,
-                            Surface::Graph => IconName::Network,
-                            Surface::Home | Surface::Settings => IconName::LayoutDashboard,
-                        };
                         div()
                             .id(format!("nav-tab-{}", label))
                             .test_support()
@@ -6700,7 +6732,7 @@ impl CboardApp {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.switch_surface(s, Some(window), cx);
                             }))
-                            .child(Icon::new(icon).xsmall().text_color(if active {
+                            .child(Icon::new(tab_icon(s)).xsmall().text_color(if active {
                                 p.accent_text
                             } else {
                                 p.text_2
@@ -6920,6 +6952,33 @@ fn inspector_meta_unchanged(layer: &crate::scene::Layer, key: &str, value: &Valu
         _ => None,
     };
     cur.is_some_and(|c| (c - next).abs() < 1e-4)
+}
+
+fn tab_icon(surface: Surface) -> IconName {
+    match surface {
+        Surface::Canvas => IconName::Frame,
+        Surface::Notebooks => IconName::BookOpen,
+        Surface::Documents => IconName::FileText,
+        Surface::Graph => IconName::Network,
+        Surface::Home | Surface::Settings => IconName::LayoutDashboard,
+    }
+}
+
+fn read_only_banner(p: crate::theme::Palette) -> AnyElement {
+    div()
+        .id("read-only-banner")
+        .test_support()
+        .w_full()
+        .flex_none()
+        .px(px(16.0))
+        .py(px(6.0))
+        .bg(p.warn_soft)
+        .border_b_1()
+        .border_color(p.border)
+        .text_size(px(12.5))
+        .text_color(p.warn)
+        .child("This project is read-only for you. You can look around but not edit.")
+        .into_any_element()
 }
 
 /// The brand mark (`#1d4ed8` rounded square,

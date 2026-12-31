@@ -245,11 +245,17 @@ Agents write an icon with `write_scene_ops` as a `VectorPath` whose meta has `sh
 
 ## Narrow windows
 
-The window can be made as small as 640 by 480. Below 960 wide, the side panels (layers and
+The window can be made as small as 360 by 360. Below 960 wide, the side panels (layers and
 inspector, notebook list, page thumbnails, graph panels) stay closed and open over the page. Open one
 with its button in the top bar (the thumbnails with their own arrow, or `Ctrl+\` for the panel), and
 close it with `Escape`, a click beside it or the same button. A wider window brings your own layout
 back; a narrow one changes no saved setting.
+
+Below 600 wide, or below 960 wide and 480 high, the window has the layout of a phone. Canvas, Notebooks,
+Documents and Graph are at the bottom, or at the left when the window is low. The menu button at the top
+right opens a sheet with all projects, Share, Settings, the theme and the connection. Pull its handle up
+or click it for the full height; pull it down, click beside it or press `Escape` to close it. Some
+screens, such as Settings and the notebook toolbar, are still made for a wider window.
 
 ## Touch and pen
 

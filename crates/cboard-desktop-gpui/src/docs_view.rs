@@ -1439,7 +1439,7 @@ impl Render for DocsView {
         let (inline, over_page) = crate::narrow::left_panel(
             self.sidebar_open,
             self.sidebar_width,
-            f32::from(window.viewport_size().width),
+            window,
             p,
             sidebar.into_any_element(),
         );
