@@ -253,9 +253,10 @@ back; a narrow one changes no saved setting.
 
 Below 600 wide, or below 960 wide and 480 high, the window has the layout of a phone. Canvas, Notebooks,
 Documents and Graph are at the bottom, or at the left when the window is low. The menu button at the top
-right opens a sheet with all projects, Share, Settings, the theme and the connection. Pull its handle up
-or click it for the full height; pull it down, click beside it or press `Escape` to close it. Some
-screens, such as Settings and the notebook toolbar, are still made for a wider window.
+right opens a sheet with all projects, Share, Settings, the theme, the connection and, when there is one,
+a new version. Pull its handle up or click it for the full height; pull it down, click beside it or press
+`Escape` to close it. Some screens, such as Settings and the notebook toolbar, are still made for a wider
+window.
 
 ## Touch and pen
 
@@ -411,8 +412,9 @@ show no tray icons; there, closing the window always quits.
 ### Updates
 
 cboard asks GitHub for the latest release when it starts and once a day while it runs. When there is a
-newer one, an **Update** button with its version appears in the top bar. Pre-releases are not offered.
-If GitHub cannot be reached, nothing is shown.
+newer one, an **Update** button with its version appears in the top bar. In the layout of a phone it is
+in the menu, and the menu button has a mark. Pre-releases are not offered. If GitHub cannot be reached,
+nothing is shown.
 
 Press **Update** to download the new version; press the button again to cancel. When it has finished,
 **Restart to update** closes cboard (asking about unsaved changes, as always), installs the new version
