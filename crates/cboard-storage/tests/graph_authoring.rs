@@ -330,3 +330,66 @@ fn a_merge_does_not_drop_a_public_relation_for_a_hidden_one() {
         assert!(state(&fx, &e[hidden]).starts_with("withdrawn"));
     }
 }
+
+/// Two claims supporting a file `gone` that a `graph:context` actor merges into the file `keep`.
+fn files(fx: &Fixture) -> (Vec<Value>, Vec<Value>) {
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [
+        with_ref("keep", "file", "src/heron.rs"), with_ref("gone", "file", "lib/zebra.rs"),
+        with_ref("c", "claim", "Herons eat fish"), with_ref("d", "claim", "Lanterns burn paraffin"),
+        with_ref("u", "status_update", "Week one")],
+        "edges": [edge("supports", &json!("c"), &json!("gone")), edge("supports", &json!("d"), &json!("gone"))]}));
+    let list = |k: &str| r[k].as_array().unwrap().clone();
+    (list("nodeIds"), list("edgeIds"))
+}
+
+#[test]
+fn a_refused_merge_names_the_relations_it_moved() {
+    let fx = Fixture::new();
+    let (n, e) = files(&fx);
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    // The merge is revisions[1].
+    m["revisions"].as_array_mut().unwrap().insert(
+        0,
+        json!({"nodeId": n[4], "expectedRevision": 1, "body": "x", "provenance": prov()}),
+    );
+    for (item, body) in [(0, merge("m0", &[(&n[1], &n[0])], json!([]))), (1, m)] {
+        let r = fx.submit_as(&fx.actor.clone(), &["graph:context"], false, &body);
+        let moved: Vec<&Value> = r["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["message"].as_str().unwrap().contains("supports"))
+            .collect();
+        assert_eq!(moved.len(), 2, "{r}");
+        for id in &e {
+            let c = moved
+                .iter()
+                .find(|c| {
+                    c["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains(id.as_str().unwrap())
+                })
+                .unwrap_or_else(|| panic!("{r}"));
+            assert_eq!(c["code"], "SCOPE_DENIED", "{r}");
+            assert_eq!(c["item"], item, "{r}");
+            let merge = format!("{} into {}", n[1].as_str().unwrap(), n[0].as_str().unwrap());
+            assert!(c["message"].as_str().unwrap().contains(&merge), "{r}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_edge_revision_of_the_author_keeps_its_own_item() {
+    let fx = Fixture::new();
+    let (_, e) = files(&fx);
+    let revision =
+        |id: &Value, v: i64| json!({"edgeId": id, "expectedRevision": v, "provenance": prov()});
+    let r = fx.submit(
+        &json!({"contributionId": "m", "edgeRevisions": [revision(&e[0], 1), revision(&e[1], 7)]}),
+    );
+    assert_eq!(
+        r["conflicts"],
+        json!([{"code": "STALE_REVISION", "message": "Edge revision changed.", "item": 1}])
+    );
+}

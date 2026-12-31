@@ -868,6 +868,8 @@ fn apply(
     let explicit = input.edge_revisions.len();
     let moved = merge_redirects(&mut run, input, &revisions)?;
     let mut full = input.clone();
+    // For each added revision, in order: the index in `revisions` of the merge that moved it.
+    let (merge_items, moved): (Vec<usize>, Vec<EdgeRevision>) = moved.into_iter().unzip();
     full.edge_revisions.extend(moved);
 
     // One probe for every node against existing heads.
@@ -1021,6 +1023,7 @@ fn apply(
             continue;
         };
         seen_edges.insert(&rev.edge_id);
+        let checked = run.conflicts.len();
         if old_edge.revision != rev.expected_revision {
             run.push("STALE_REVISION", "Edge revision changed.", Some(i));
         }
@@ -1045,6 +1048,23 @@ fn apply(
             let ty = |id: &str| run.projected.get(id).map(|n| n.ty.clone());
             let (f, t) = (ty(&from).unwrap_or_default(), ty(&to).unwrap_or_default());
             run.validate_edge_scope(&f, &t, i);
+        }
+        // The author never wrote a revision the server added: point at the merge instead.
+        if i >= explicit {
+            let item = merge_items[i - explicit];
+            let (gone, merge) = &revisions[item];
+            let keep = merge.merged_into.as_deref().unwrap_or_default();
+            for c in &mut run.conflicts[checked..] {
+                c["message"] = format!(
+                    "{} (relation {} of type {}, moved by the merge of {} into {keep})",
+                    c["message"].as_str().unwrap_or_default(),
+                    old_edge.id,
+                    old_edge.ty,
+                    gone.id
+                )
+                .into();
+                c["item"] = item.into();
+            }
         }
     }
 
@@ -1260,7 +1280,7 @@ fn merge_redirects(
     run: &mut Run<'_>,
     input: &Contribution,
     revisions: &[(Cur, &Revision)],
-) -> GResult<Vec<EdgeRevision>> {
+) -> GResult<Vec<(usize, EdgeRevision)>> {
     let mut merges: HashMap<&str, (usize, &str, &Revision)> = HashMap::new();
     for (i, (before, rev)) in revisions.iter().enumerate() {
         if before.lifecycle == "merged_into" || rev.lifecycle.as_deref() != Some("merged_into") {
@@ -1409,7 +1429,7 @@ fn merge_redirects(
             take(&mut taken, relation, is_hidden);
         }
         let reason = merge.reason.clone();
-        out.push(EdgeRevision {
+        let moved = EdgeRevision {
             edge_id: edge.id.clone(),
             expected_revision: edge.revision,
             edge_type: None,
@@ -1426,7 +1446,8 @@ fn merge_redirects(
                 )),
                 None => reason,
             },
-        });
+        };
+        out.push((item, moved));
     }
     Ok(out)
 }
