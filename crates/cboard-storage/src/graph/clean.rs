@@ -34,7 +34,7 @@ impl Reader<'_> {
     pub fn clean_counts(&self, now: Timestamp) -> GResult<Value> {
         self.read(false, |s| {
             let mut checks = json!({});
-            for (name, found) in findings(s, now)? {
+            for (name, found) in findings(s, now, None)? {
                 checks[name] = found.len().into();
             }
             checks["missingLinks"] = super::links::suggest(s)?.len().into();
@@ -43,10 +43,10 @@ impl Reader<'_> {
     }
 
     /// `{check, revision, count, items, nextCursor?}`: the findings of one check, oldest first,
-    /// from `cursor` (the `nextCursor` of the page before).
+    /// from `cursor` (the `nextCursor` of the page before). Only the named check runs.
     /// INV: a node item has `id`, `type`, `title`, `status` and `revision`, which is what a
-    /// contribution needs to revise it. An unknown name is a 400 `invalid_check` and a malformed
-    /// cursor a 400 `invalid_cursor`.
+    /// contribution needs to revise it. An unknown name is a 400 `invalid_check`, a malformed cursor
+    /// a 400 `invalid_cursor` and a cursor of an earlier graph revision a 409 `stale_cursor`.
     pub fn clean_check(
         &self,
         name: &str,
@@ -62,8 +62,16 @@ impl Reader<'_> {
                 format!("Expected one of {}", CHECKS.join(", ")),
             ));
         }
-        let offset = cursor.map_or(Ok(0), offset)?;
+        let cursor = cursor.map(parse_cursor).transpose()?;
         self.read(false, |s| {
+            if cursor.is_some_and(|(revision, _)| revision != s.revision.to_string()) {
+                return Err(GraphError::api(
+                    409,
+                    "stale_cursor",
+                    "The graph changed since this cursor; start again without a cursor",
+                ));
+            }
+            let offset = cursor.map_or(0, |(_, offset)| offset);
             let found = of_check(s, name, now)?;
             let items: Vec<&Value> = found.iter().skip(offset).take(limit).collect();
             let next = offset.saturating_add(items.len());
@@ -76,12 +84,12 @@ impl Reader<'_> {
     }
 }
 
-/// The offset in `<revision>:<offset>`. A graph that moved on since is paged from the same offset.
-fn offset(cursor: &str) -> GResult<usize> {
+/// The revision and offset of `<revision>:<offset>`.
+fn parse_cursor(cursor: &str) -> GResult<(&str, usize)> {
     cursor
         .split_once(':')
         .filter(|(revision, _)| revision.parse::<u64>().is_ok())
-        .and_then(|(_, offset)| offset.parse().ok())
+        .and_then(|(revision, offset)| Some((revision, offset.parse().ok()?)))
         .ok_or_else(|| GraphError::api(400, "invalid_cursor", "Malformed cursor"))
 }
 
@@ -89,7 +97,7 @@ fn of_check(s: &Session<'_>, name: &str, now: Timestamp) -> GResult<Vec<Value>> 
     if name == "missingLinks" {
         return super::links::suggest(s);
     }
-    Ok(findings(s, now)?
+    Ok(findings(s, now, Some(name))?
         .into_iter()
         .find(|(n, _)| *n == name)
         .map(|(_, found)| found)

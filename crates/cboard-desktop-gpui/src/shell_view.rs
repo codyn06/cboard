@@ -8247,7 +8247,9 @@ mod tests {
         fn open(cx: &mut TestAppContext) -> Self {
             cx.executor().allow_parking();
             let data = tempfile::tempdir().unwrap();
-            let server = crate::runtime::EmbeddedServer::start(data.path(), Some(0)).unwrap();
+            let server =
+                crate::runtime::EmbeddedServer::start_without_background(data.path(), Some(0))
+                    .unwrap();
             let reader = ApiClient::new(server.base_url.clone()).unwrap();
             let rt = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -8461,7 +8463,9 @@ mod tests {
         fn new(cx: &mut TestAppContext) -> Self {
             cx.executor().allow_parking();
             let data = tempfile::tempdir().unwrap();
-            let server = crate::runtime::EmbeddedServer::start(data.path(), Some(0)).unwrap();
+            let server =
+                crate::runtime::EmbeddedServer::start_without_background(data.path(), Some(0))
+                    .unwrap();
             let api = Arc::new(ApiClient::new(server.base_url.clone()).unwrap());
             let writer = ApiClient::new(server.base_url.clone()).unwrap();
             let rt = tokio::runtime::Builder::new_current_thread()

@@ -75,11 +75,14 @@ fn bucket(name: &str, found: &[Value]) -> Value {
 }
 
 /// Every finding of every check but `missingLinks`, by check name, oldest first. The one
-/// implementation behind `graph_health` and `cboard clean`.
+/// implementation behind `graph_health` and `cboard clean`. With `only`, the costly parts that
+/// check does not need are skipped and the other checks may come back empty.
 pub(crate) fn findings(
     s: &Session<'_>,
     now: Timestamp,
+    only: Option<&str>,
 ) -> GResult<Vec<(&'static str, Vec<Value>)>> {
+    let wants = |name: &str| only.is_none_or(|o| o == name);
     let types: Vec<String> = knowledge_types().iter().map(|t| (*t).to_owned()).collect();
     let hw = hand_written(
         "n",
@@ -115,13 +118,20 @@ pub(crate) fn findings(
         },
     )?;
     ks.sort_by(|a, b| (&a.created_at, &a.id).cmp(&(&b.created_at, &b.id)));
-    let ends = ends(s)?;
-    let edges = s.rows(
+    let linking = ["orphans", "supersededActive", "finished", "nearDuplicates"]
+        .into_iter()
+        .any(wants);
+    let ends = if linking { ends(s)? } else { HashMap::new() };
+    let edges = if !linking {
+        Vec::new()
+    } else {
+        s.rows(
         "SELECT e.from_id, e.to_id, e.type FROM graph_edge_heads h JOIN graph_edges e ON e.project_id=h.project_id AND e.id=h.id AND e.revision=h.revision
                WHERE e.project_id=:pid AND e.lifecycle='active' AND (:ctx OR NOT EXISTS (SELECT 1 FROM graph_edge_provenance p WHERE p.project_id=e.project_id AND p.id=e.id AND p.revision=e.revision AND json_extract(p.locator,'$.kind')='repo'))",
         vec![],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
-    )?;
+    )?
+    };
     // An edge to a node the reader cannot see does not exist for that reader.
     let edges: Vec<_> = edges
         .into_iter()
@@ -189,7 +199,11 @@ pub(crate) fn findings(
     let closed_notes = items(ks.iter().filter(|k| {
         HANDOFF_TYPES.contains(&k.ty.as_str()) && k.status.as_deref() == Some("closed")
     }));
-    let missing_files = missing_files(s, &ks)?;
+    let missing_files = if wants("missingFiles") {
+        missing_files(s, &ks)?
+    } else {
+        Vec::new()
+    };
     let finished = items(ks.iter().filter(|k| {
         (k.ty == "task" || k.ty == "open_issue")
             && closed(k)
@@ -223,7 +237,7 @@ pub(crate) fn findings(
     let comparable: Vec<&K> = own
         .iter()
         .copied()
-        .filter(|k| !HANDOFF_TYPES.contains(&k.ty.as_str()))
+        .filter(|k| wants("nearDuplicates") && !HANDOFF_TYPES.contains(&k.ty.as_str()))
         .collect();
     let names: Vec<(&str, &str, &[String])> = comparable
         .iter()
@@ -236,9 +250,12 @@ pub(crate) fn findings(
         .iter()
         .map(|&(a, b)| json!({"nodes": [item(comparable[a]), item(comparable[b])]}))
         .collect();
-    let docs = load_documents(s)?;
+    let docs = if wants("stalePages") {
+        load_documents(s)?.docs
+    } else {
+        Vec::new()
+    };
     let stale_pages: Vec<Value> = docs
-        .docs
         .iter()
         .flat_map(|d| {
             d.pages.iter().filter(|p| !p.stale.is_empty()).map(|p| json!({"id": p.id, "title": p.title, "document": d.slug, "changed": p.stale.len()}))
@@ -288,10 +305,32 @@ fn ends(s: &Session<'_>) -> GResult<HashMap<String, End>> {
     Ok(rows.into_iter().collect())
 }
 
+/// One form for the spellings of a repository: `owner/name` in lowercase, or a bare name.
+fn repo_key(repo: &str) -> String {
+    let repo = repo.trim().trim_end_matches(['/', '\\']);
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    // Scheme, user and host go first, so that a one-segment URL keeps only its name.
+    let path = match repo.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map_or(rest, |(_, path)| path),
+        None => repo
+            .split_once('@')
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .map_or(repo, |(_, path)| path),
+    };
+    let mut parts: Vec<&str> = path
+        .rsplit(['/', '\\', ':'])
+        .filter(|part| !part.is_empty())
+        .take(2)
+        .collect();
+    parts.reverse();
+    parts.join("/").to_lowercase()
+}
+
 /// Nodes citing repository files that are all deleted, each with those `files`.
 fn missing_files(s: &Session<'_>, ks: &[K]) -> GResult<Vec<Value>> {
     let cited = s.rows(
-        "SELECT n.id, n.type, n.lifecycle, json_extract(p.locator,'$.path') FROM graph_node_heads h
+        "SELECT n.id, n.type, n.lifecycle, json_extract(p.locator,'$.path'),
+           json_extract(p.locator,'$.repo') FROM graph_node_heads h
          JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
          JOIN graph_node_provenance p ON p.project_id=n.project_id AND p.id=n.id AND p.revision=n.revision
          WHERE n.project_id=:pid AND json_extract(p.locator,'$.kind')='repo'",
@@ -302,27 +341,33 @@ fn missing_files(s: &Session<'_>, ks: &[K]) -> GResult<Vec<Value>> {
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         },
     )?;
-    // By path: whether any file node for it is still active. A path without one is unknown.
-    let mut alive: HashMap<&str, bool> = HashMap::new();
-    let mut paths: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (id, ty, lifecycle, path) in &cited {
-        let Some(path) = path else { continue };
+    // By repository and path: whether any file node for it is still active. Without one it is
+    // unknown.
+    let mut alive: HashMap<(String, &str), bool> = HashMap::new();
+    let mut paths: HashMap<&str, Vec<(String, &str)>> = HashMap::new();
+    for (id, ty, lifecycle, path, repo) in &cited {
+        let Some(path) = path.as_deref() else {
+            continue;
+        };
+        let file = (repo_key(repo.as_deref().unwrap_or_default()), path);
         if ty == "file" {
-            *alive.entry(path).or_default() |= lifecycle == "active";
+            *alive.entry(file).or_default() |= lifecycle == "active";
         } else {
-            paths.entry(id).or_default().push(path);
+            paths.entry(id).or_default().push(file);
         }
     }
     Ok(ks
         .iter()
         .filter_map(|k| {
-            let mut files = paths.get(k.id.as_str())?.clone();
-            if !files.iter().all(|f| alive.get(f) == Some(&false)) {
+            let cited = paths.get(k.id.as_str())?;
+            if !cited.iter().all(|f| alive.get(f) == Some(&false)) {
                 return None;
             }
+            let mut files: Vec<&str> = cited.iter().map(|(_, path)| *path).collect();
             files.sort_unstable();
             files.dedup();
             let mut found = item(k);
@@ -337,7 +382,7 @@ impl Reader<'_> {
     pub fn health(&self, now: Timestamp) -> GResult<Value> {
         self.read(false, |s| {
             let mut out = json!({"totals": totals(s)?, "revision": s.revision});
-            for (name, found) in findings(s, now)? {
+            for (name, found) in findings(s, now, None)? {
                 out[name] = bucket(name, &found);
             }
             Ok(out)

@@ -866,8 +866,10 @@ fn apply(
 
     // A merge moves relations as ordinary edge revisions, so every later step sees them.
     let explicit = input.edge_revisions.len();
-    let moved = merge_redirects(&mut run, input, &revisions)?;
+    let moved = merge_redirects(&mut run, input, &revisions, who.can_publish)?;
     let mut full = input.clone();
+    // For each added revision, in order: the index in `revisions` of the merge that moved it.
+    let (merge_items, moved): (Vec<usize>, Vec<EdgeRevision>) = moved.into_iter().unzip();
     full.edge_revisions.extend(moved);
 
     // One probe for every node against existing heads.
@@ -1021,6 +1023,7 @@ fn apply(
             continue;
         };
         seen_edges.insert(&rev.edge_id);
+        let checked = run.conflicts.len();
         if old_edge.revision != rev.expected_revision {
             run.push("STALE_REVISION", "Edge revision changed.", Some(i));
         }
@@ -1045,6 +1048,23 @@ fn apply(
             let ty = |id: &str| run.projected.get(id).map(|n| n.ty.clone());
             let (f, t) = (ty(&from).unwrap_or_default(), ty(&to).unwrap_or_default());
             run.validate_edge_scope(&f, &t, i);
+        }
+        // The author never wrote a revision the server added: point at the merge instead.
+        if i >= explicit {
+            let item = merge_items[i - explicit];
+            let (gone, merge) = &revisions[item];
+            let keep = merge.merged_into.as_deref().unwrap_or_default();
+            for c in &mut run.conflicts[checked..] {
+                c["message"] = format!(
+                    "{} (relation {} of type {}, moved by the merge of {} into {keep})",
+                    c["message"].as_str().unwrap_or_default(),
+                    old_edge.id,
+                    old_edge.ty,
+                    gone.id
+                )
+                .into();
+                c["item"] = item.into();
+            }
         }
     }
 
@@ -1254,13 +1274,16 @@ fn apply(
 /// The edge revisions that move every active relation of a merged node to the surviving one,
 /// except those the contribution revises itself, which must already do the same.
 ///
-/// INV: a moved or withdrawn relation keeps its own provenance, so a merge never changes which
-/// readers may see it. A contribution that leaves an active relation on a node it merges is refused.
+/// INV: a moved or withdrawn relation keeps its own provenance. A merge in which the server would
+/// move a relation so that a reader without project context newly sees it is refused; merging may
+/// still hide one, and what the author revises in `edge_revisions` is their choice. A contribution
+/// that leaves an active relation on a node it merges is refused.
 fn merge_redirects(
     run: &mut Run<'_>,
     input: &Contribution,
     revisions: &[(Cur, &Revision)],
-) -> GResult<Vec<EdgeRevision>> {
+    can_publish: bool,
+) -> GResult<Vec<(usize, EdgeRevision)>> {
     let mut merges: HashMap<&str, (usize, &str, &Revision)> = HashMap::new();
     for (i, (before, rev)) in revisions.iter().enumerate() {
         if before.lifecycle == "merged_into" || rev.lifecycle.as_deref() != Some("merged_into") {
@@ -1287,8 +1310,33 @@ fn merge_redirects(
     );
     let mut stored = load_edge_heads(run.conn, run.pid, &ids, true, true)?;
     let hidden = repo_edges(run.conn, run.pid, &stored)?;
-    // Public relations first, so that of two repeats the public one stays.
-    stored.sort_by(|a, b| (hidden.contains(&a.id), &a.id).cmp(&(hidden.contains(&b.id), &b.id)));
+    let ends = dedup(
+        stored
+            .iter()
+            .flat_map(|e| [e.from_id.clone(), e.to_id.clone()])
+            .chain(ids.iter().cloned()),
+    );
+    let visible = visible_ids(run.conn, run.pid, &ends)?;
+    let seen = |e: &CurEdge| {
+        !hidden.contains(&e.id) && visible.contains(&e.from_id) && visible.contains(&e.to_id)
+    };
+    // Visible relations first, then those without a hiding source, so that of two repeats the
+    // one more readers see stays.
+    stored.sort_by_cached_key(|e| (!seen(e), hidden.contains(&e.id), e.id.clone()));
+    // Whether readers may see a node once this contribution is applied. A mark is enough, also one
+    // that is only requested, or on a page that a citation hides: this contribution can change that.
+    let marked = marked_ids(run.conn, run.pid, &ends)?;
+    let will_see = |id: &str| {
+        let revision = input.revisions.iter().find(|r| r.node_id == id);
+        if revision.is_some_and(|r| cites_repo(&r.provenance)) {
+            return false;
+        }
+        match revision.and_then(|r| r.public) {
+            Some(true) => true,
+            Some(false) if can_publish => false,
+            _ => marked.contains(id),
+        }
+    };
     let end = |id: &str| merges.get(id).map_or(id, |m| m.1).to_owned();
     let revised: HashMap<&str, &EdgeRevision> = input
         .edge_revisions
@@ -1383,11 +1431,19 @@ fn merge_redirects(
         // A hidden copy does not replace a public relation.
         let is_hidden = hidden.contains(&edge.id);
         let repeats = taken.get(&relation).is_some_and(|h| is_hidden || !h);
+        let exposes =
+            drop.is_none() && !is_hidden && !seen(edge) && will_see(&from) && will_see(&to);
+        let refusal = exposes.then(|| {
+            format!(
+                "Merging would show relation {} ({} from {} to {}) to readers who cannot see it now. Move or withdraw it with edgeRevisions.",
+                edge.id, edge.ty, edge.from_id, edge.to_id
+            )
+        });
         if let Some(r) = revised.get(edge.id.as_str()) {
             let lifecycle = r.lifecycle.as_deref().unwrap_or(&edge.lifecycle);
             // Withdrawing is right only for a relation that cannot move.
             let ok = if lifecycle == "withdrawn" {
-                drop.is_some() || repeats
+                drop.is_some() || repeats || exposes
             } else {
                 lifecycle == "active"
                     && r.edge_type.as_deref().unwrap_or(&edge.ty) == edge.ty
@@ -1407,9 +1463,12 @@ fn merge_redirects(
             drop.or_else(|| repeats.then_some("the surviving node already has this relation"));
         if drop.is_none() {
             take(&mut taken, relation, is_hidden);
+            if let Some(message) = refusal {
+                run.push("INVALID_MERGE", &message, Some(item));
+            }
         }
         let reason = merge.reason.clone();
-        out.push(EdgeRevision {
+        let moved = EdgeRevision {
             edge_id: edge.id.clone(),
             expected_revision: edge.revision,
             edge_type: None,
@@ -1426,9 +1485,40 @@ fn merge_redirects(
                 )),
                 None => reason,
             },
-        });
+        };
+        out.push((item, moved));
     }
     Ok(out)
+}
+
+/// Which of the nodes `ids` a reader without project context sees, inactive ones included.
+fn visible_ids(conn: &Connection, pid: &str, ids: &[String]) -> GResult<HashSet<String>> {
+    let found = query_all(
+        conn,
+        &format!(
+            "SELECT x.value FROM json_each(:ids) x WHERE {}",
+            visibility::node_visible("x.value", true, "1")
+        ),
+        &vec![
+            (":pid", text(pid)),
+            (":ids", list(Some(ids))),
+            (":ctx", 0i64.into()),
+            (":inc", 1i64.into()),
+        ],
+        |r| Ok(r.get::<_, String>(0)?),
+    )?;
+    Ok(found.into_iter().collect())
+}
+
+/// Which of the nodes `ids` are marked public, whether or not something else hides them.
+fn marked_ids(conn: &Connection, pid: &str, ids: &[String]) -> GResult<HashSet<String>> {
+    let found = query_all(
+        conn,
+        "SELECT node_id FROM graph_node_public WHERE project_id=:pid AND node_id IN (SELECT value FROM json_each(:ids))",
+        &vec![(":pid", text(pid)), (":ids", list(Some(ids)))],
+        |r| Ok(r.get::<_, String>(0)?),
+    )?;
+    Ok(found.into_iter().collect())
 }
 
 /// Whether these sources hide a relation from readers without project context.

@@ -1,6 +1,7 @@
 //! Warnings that keep the graph connected, and merges that move relations (#463, parts 2 and 3).
 mod common;
 
+use cboard_storage::graph::read::Reader;
 use common::{node, prov, Fixture};
 use serde_json::{json, Value};
 
@@ -329,4 +330,243 @@ fn a_merge_does_not_drop_a_public_relation_for_a_hidden_one() {
         assert_eq!(state(&fx, &e[public]), line("active", &n[0], &n[4]));
         assert!(state(&fx, &e[hidden]).starts_with("withdrawn"));
     }
+}
+
+/// Two claims supporting a file `gone` that a `graph:context` actor merges into the file `keep`.
+fn files(fx: &Fixture) -> (Vec<Value>, Vec<Value>) {
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [
+        with_ref("keep", "file", "src/heron.rs"), with_ref("gone", "file", "lib/zebra.rs"),
+        with_ref("c", "claim", "Herons eat fish"), with_ref("d", "claim", "Lanterns burn paraffin"),
+        with_ref("u", "status_update", "Week one")],
+        "edges": [edge("supports", &json!("c"), &json!("gone")), edge("supports", &json!("d"), &json!("gone"))]}));
+    let list = |k: &str| r[k].as_array().unwrap().clone();
+    (list("nodeIds"), list("edgeIds"))
+}
+
+#[test]
+fn a_refused_merge_names_the_relations_it_moved() {
+    let fx = Fixture::new();
+    let (n, e) = files(&fx);
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    // The merge is revisions[1].
+    m["revisions"].as_array_mut().unwrap().insert(
+        0,
+        json!({"nodeId": n[4], "expectedRevision": 1, "body": "x", "provenance": prov()}),
+    );
+    for (item, body) in [(0, merge("m0", &[(&n[1], &n[0])], json!([]))), (1, m)] {
+        let r = fx.submit_as(&fx.actor.clone(), &["graph:context"], false, &body);
+        let moved: Vec<&Value> = r["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|c| c["message"].as_str().unwrap().contains("supports"))
+            .collect();
+        assert_eq!(moved.len(), 2, "{r}");
+        for id in &e {
+            let c = moved
+                .iter()
+                .find(|c| {
+                    c["message"]
+                        .as_str()
+                        .unwrap()
+                        .contains(id.as_str().unwrap())
+                })
+                .unwrap_or_else(|| panic!("{r}"));
+            assert_eq!(c["code"], "SCOPE_DENIED", "{r}");
+            assert_eq!(c["item"], item, "{r}");
+            let merge = format!("{} into {}", n[1].as_str().unwrap(), n[0].as_str().unwrap());
+            assert!(c["message"].as_str().unwrap().contains(&merge), "{r}");
+        }
+    }
+}
+
+#[test]
+fn a_refused_edge_revision_of_the_author_keeps_its_own_item() {
+    let fx = Fixture::new();
+    let (_, e) = files(&fx);
+    let revision =
+        |id: &Value, v: i64| json!({"edgeId": id, "expectedRevision": v, "provenance": prov()});
+    let r = fx.submit(
+        &json!({"contributionId": "m", "edgeRevisions": [revision(&e[0], 1), revision(&e[1], 7)]}),
+    );
+    assert_eq!(
+        r["conflicts"],
+        json!([{"code": "STALE_REVISION", "message": "Edge revision changed.", "item": 1}])
+    );
+}
+
+/// The claims keep, gone and gone2 and a question `q`; those named in `public` are marked so.
+/// `gone` answers `q`.
+fn marked(fx: &Fixture, public: &[&str], edges: Value) -> (Vec<Value>, Vec<Value>) {
+    let nodes: Vec<Value> = [
+        ("keep", "claim", "Surviving finding about herons"),
+        ("gone", "claim", "Duplicate-ish zebra crossing note"),
+        ("gone2", "claim", "Granite quarry opening hours"),
+        ("q", "question", "Which one"),
+    ]
+    .iter()
+    .map(|(r, ty, title)| {
+        let mut n = with_ref(r, ty, title);
+        n["public"] = public.contains(r).into();
+        n
+    })
+    .collect();
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": nodes, "edges": edges}));
+    let list = |k: &str| r[k].as_array().unwrap().clone();
+    (list("nodeIds"), list("edgeIds"))
+}
+
+fn answers(from: &str) -> Value {
+    edge("answers", &json!(from), &json!("q"))
+}
+
+/// Whether a reader without project context sees the relation.
+fn shown(fx: &Fixture, edge: &Value) -> bool {
+    let conn = fx.db.writer();
+    let public = Reader::new(&conn, &fx.project, false).unwrap();
+    let page = public
+        .query_edges(None, None, 100, false, None, None, false)
+        .unwrap();
+    page.to_string().contains(edge.as_str().unwrap())
+}
+
+#[test]
+fn a_merge_that_would_expose_a_relation_is_refused() {
+    let fx = Fixture::new();
+    let (n, e) = marked(&fx, &["keep", "q"], json!([answers("gone")]));
+    let r = fx.submit(&merge("m", &[(&n[1], &n[0])], json!([])));
+    assert_eq!(r["status"], "returned", "{r}");
+    assert_eq!(r["conflicts"].as_array().unwrap().len(), 1, "{r}");
+    let c = &r["conflicts"][0];
+    assert_eq!(c["code"], "INVALID_MERGE", "{r}");
+    assert_eq!(c["item"], 0, "{r}");
+    let message = c["message"].as_str().unwrap();
+    for part in [&e[0], &n[1], &n[3]] {
+        assert!(message.contains(part.as_str().unwrap()), "{r}");
+    }
+    assert!(
+        message.contains("answers") && message.contains("edgeRevisions"),
+        "{r}"
+    );
+    assert_eq!(state(&fx, &e[0]), line("active", &n[1], &n[3]));
+    assert!(!shown(&fx, &e[0]));
+}
+
+#[test]
+fn the_author_may_move_or_withdraw_a_relation_a_merge_would_expose() {
+    for withdraw in [false, true] {
+        let fx = Fixture::new();
+        let (n, e) = marked(&fx, &["keep", "q"], json!([answers("gone")]));
+        let mut revision = json!({"edgeId": e[0], "expectedRevision": 1, "provenance": prov()});
+        if withdraw {
+            revision["lifecycle"] = "withdrawn".into();
+            revision["reason"] = "private".into();
+        } else {
+            revision["from"] = n[0].clone();
+        }
+        fx.apply(&merge("m", &[(&n[1], &n[0])], json!([revision])));
+        assert_eq!(shown(&fx, &e[0]), !withdraw);
+    }
+}
+
+#[test]
+fn a_merge_that_exposes_nothing_is_not_refused() {
+    let mut hidden = answers("gone");
+    hidden["provenance"] = repo();
+    for (public, relation) in [
+        (&["gone", "q"][..], answers("gone")), // public into private
+        (&["keep"][..], answers("gone")),      // the other end is private
+        (&["keep", "q"][..], hidden),          // a repo source hides the relation
+        (&["keep", "gone", "q"][..], answers("gone")), // it was visible already
+    ] {
+        let fx = Fixture::new();
+        let (n, e) = marked(&fx, public, json!([relation]));
+        fx.apply(&merge("m", &[(&n[1], &n[0])], json!([])));
+        assert_eq!(state(&fx, &e[0]), line("active", &n[0], &n[3]));
+    }
+}
+
+#[test]
+fn a_mark_set_by_the_same_contribution_counts() {
+    for (public, marked_end) in [(&["q"][..], 0), (&["keep"][..], 3)] {
+        let fx = Fixture::new();
+        let (n, _) = marked(&fx, public, json!([answers("gone")]));
+        let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+        m["revisions"].as_array_mut().unwrap().push(
+            json!({"nodeId": n[marked_end], "expectedRevision": 1, "public": true, "provenance": prov()}),
+        );
+        let r = fx.submit(&m);
+        assert_eq!(r["conflicts"][0]["code"], "INVALID_MERGE", "{r}");
+    }
+    // And a surviving node made private by it exposes nothing.
+    let fx = Fixture::new();
+    let (n, _) = marked(&fx, &["keep", "q"], json!([answers("gone")]));
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    m["revisions"].as_array_mut().unwrap().push(
+        json!({"nodeId": n[0], "expectedRevision": 1, "public": false, "provenance": prov()}),
+    );
+    fx.apply(&m);
+}
+
+#[test]
+fn of_two_repeats_the_visible_one_stays() {
+    for visible in [0, 1] {
+        let fx = Fixture::new();
+        let name = ["gone", "gone2"][visible];
+        let (n, e) = marked(
+            &fx,
+            &["keep", "q", name],
+            json!([answers("gone"), answers("gone2")]),
+        );
+        fx.apply(&merge("m", &[(&n[1], &n[0]), (&n[2], &n[0])], json!([])));
+        assert_eq!(state(&fx, &e[visible]), line("active", &n[0], &n[3]));
+        assert!(state(&fx, &e[1 - visible]).starts_with("withdrawn"));
+        assert!(shown(&fx, &e[visible]));
+    }
+}
+
+#[test]
+fn a_page_that_becomes_visible_by_the_same_contribution_counts() {
+    let fx = Fixture::new();
+    let mut secret = with_ref("s", "claim", "Herons eat fish");
+    secret["public"] = false.into();
+    let mut q = with_ref("q", "question", "Which one");
+    q["public"] = true.into();
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [secret, q]}));
+    let (s, q) = (r["nodeIds"][0].clone(), r["nodeIds"][1].clone());
+    let page = |name: &str, title: &str, cited: &Value, order: i64, public: bool| {
+        json!({"ref": name, "type": "document_page", "title": title, "public": public, "provenance": prov(),
+            "body": format!("Known. [[cite:{}]]", cited.as_str().unwrap()),
+            "properties": {"document": "plan", "order": order}})
+    };
+    let r = fx.apply(&json!({"contributionId": "b", "nodes": [
+        page("keep", "Birds of the lake", &s, 1, true), page("gone", "Quarry timetable", &q, 2, false)],
+        "edges": [edge("mentions", &json!("gone"), &q)]}));
+    let (n, e) = (&r["nodeIds"], &r["edgeIds"][0]);
+    assert!(!shown(&fx, e));
+    // The surviving page is marked, but hidden by the claim it cites until this publishes it.
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    m["revisions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"nodeId": s, "expectedRevision": 1, "public": true, "provenance": prov()}));
+    let refused = fx.submit(&m);
+    assert_eq!(
+        refused["conflicts"][0]["code"], "INVALID_MERGE",
+        "{refused}"
+    );
+    assert!(!shown(&fx, e));
+}
+
+#[test]
+fn a_surviving_node_that_turns_repo_derived_exposes_nothing() {
+    let fx = Fixture::new();
+    let (n, e) = marked(&fx, &["keep", "q"], json!([answers("gone")]));
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    m["revisions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"nodeId": n[0], "expectedRevision": 1, "provenance": repo()}));
+    fx.apply(&m);
+    assert!(!shown(&fx, &e[0]));
 }

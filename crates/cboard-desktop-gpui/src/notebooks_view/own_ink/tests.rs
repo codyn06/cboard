@@ -38,7 +38,7 @@ impl Served {
         cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let data = tempfile::tempdir().unwrap();
-        let server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let server = EmbeddedServer::start_without_background(data.path(), Some(0)).unwrap();
         let other = ApiClient::new(server.base_url.clone()).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

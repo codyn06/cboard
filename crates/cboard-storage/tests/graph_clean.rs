@@ -4,6 +4,7 @@ mod common;
 #[path = "../src/graph/test_seed.rs"]
 mod test_seed;
 
+use cboard_core::time::Timestamp;
 use cboard_storage::graph::{clean::CHECKS, read::Reader};
 use common::{prov, Fixture};
 use serde_json::{json, Value};
@@ -132,27 +133,39 @@ fn an_unknown_check_is_refused() {
         .starts_with("invalid_check"));
 }
 
-/// A code-synced file node per `(path, lifecycle)`. Must run before any contribution.
+/// A code-synced file node per `(path, lifecycle)` of repository `r`.
 fn seed_files(fx: &Fixture, files: &[(&str, &str)]) {
-    let rows: Vec<SeedRow> = (0..files.len())
+    let files: Vec<_> = files.iter().map(|&(p, l)| ("r", p, l)).collect();
+    seed_repo_files(fx, &files);
+}
+
+/// A code-synced file node per `(repository, path, lifecycle)`. Must run before any contribution.
+fn seed_repo_files(fx: &Fixture, files: &[(&str, &str, &str)]) {
+    seed(fx, files, vec![]);
+}
+
+/// The file nodes and `more` rows, in the one seeding a project can have.
+fn seed(fx: &Fixture, files: &[(&str, &str, &str)], more: Vec<SeedRow>) {
+    let mut rows: Vec<SeedRow> = (0..files.len())
         .map(|i| SeedRow {
             id: seed_id(0x77, i),
             ty: "file".into(),
-            title: files[i].0.into(),
+            title: files[i].1.into(),
             aliases: vec![],
-            lifecycle: files[i].1.into(),
+            lifecycle: files[i].2.into(),
             body: String::new(),
             properties: None,
             namespace: None,
         })
         .collect();
+    rows.extend(more);
     fx.db
         .write(|c| {
             seed_rows(c, &fx.project, &fx.actor, &rows)?;
-            for (row, (path, _)) in rows.iter().zip(files) {
+            for (row, (name, path, _)) in rows.iter().zip(files) {
                 c.execute(
                     "INSERT INTO graph_node_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,1,0,?3)",
-                    (&fx.project, &row.id, repo(path).to_string()),
+                    (&fx.project, &row.id, repo_in(name, path).to_string()),
                 )?;
             }
             Ok::<(), rusqlite::Error>(())
@@ -161,7 +174,11 @@ fn seed_files(fx: &Fixture, files: &[(&str, &str)]) {
 }
 
 fn repo(path: &str) -> Value {
-    json!({"kind": "repo", "repo": "r", "commit": "0123456789abcdef0123456789abcdef01234567", "path": path, "startLine": 1, "endLine": 2})
+    repo_in("r", path)
+}
+
+fn repo_in(name: &str, path: &str) -> Value {
+    json!({"kind": "repo", "repo": name, "commit": "0123456789abcdef0123456789abcdef01234567", "path": path, "startLine": 1, "endLine": 2})
 }
 
 fn citing(title: &str, paths: &[&str]) -> Value {
@@ -189,6 +206,48 @@ fn a_node_whose_files_are_all_deleted_is_listed() {
     assert_eq!(page["items"][0]["files"], json!(["gone.rs", "old.md"]));
     let health = read(&fx, |r| r.health(fx.last()).unwrap());
     assert_eq!(health["missingFiles"]["count"], 1);
+}
+
+fn citing_in(title: &str, name: &str, path: &str) -> Value {
+    json!({"type": "claim", "title": title, "status": "recorded", "provenance": [repo_in(name, path)]})
+}
+
+#[test]
+fn a_path_is_deleted_only_in_its_own_repository() {
+    let fx = Fixture::new();
+    seed_repo_files(
+        &fx,
+        &[
+            ("owner/a", "src/lib.rs", "superseded"),
+            ("owner/b", "src/lib.rs", "active"),
+        ],
+    );
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        citing_in("Herons nest in the first repository", "owner/a", "src/lib.rs"),
+        citing_in("Zebras graze the second repository", "owner/b", "src/lib.rs"),
+        citing_in("Otters swim in an unsynced repository", "owner/c", "src/lib.rs")]}));
+    let page = check(&fx, "missingFiles");
+    assert_eq!(titles(&page), ["Herons nest in the first repository"]);
+    assert_eq!(page["items"][0]["files"], json!(["src/lib.rs"]));
+}
+
+#[test]
+fn every_spelling_of_a_repository_is_one_repository() {
+    let fx = Fixture::new();
+    seed_repo_files(&fx, &[("owner/repo", "gone.rs", "superseded")]);
+    let spellings = [
+        ("alpha herons", "owner/repo"),
+        ("brisk zebras", "https://github.com/Owner/Repo"),
+        ("candid otters", "https://github.com/owner/repo.git/"),
+        ("dusty moles", "git@github.com:owner/repo.git"),
+        ("eager wrens", "ssh://git@github.com/owner/repo"),
+    ];
+    let nodes: Vec<Value> = spellings
+        .iter()
+        .map(|(title, name)| citing_in(title, name, "gone.rs"))
+        .collect();
+    fx.apply(&json!({"contributionId": "a", "nodes": nodes}));
+    assert_eq!(check(&fx, "missingFiles")["count"], 5);
 }
 
 #[test]
@@ -261,4 +320,77 @@ fn health_reports_cut_off_and_closed_nodes() {
         "Finished handoff"
     );
     assert!(health.get("missingLinks").is_none());
+}
+
+#[test]
+fn a_cursor_from_before_a_change_is_stale() {
+    let fx = Fixture::new();
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("a", "claim", "alpha herons", "recorded"),
+        node("b", "claim", "brisk zebras", "recorded"),
+        node("c", "claim", "candid otters", "recorded")]}));
+    let first = read(&fx, |r| {
+        r.clean_check("orphans", None, 2, fx.last()).unwrap()
+    });
+    let cursor = first["nextCursor"].as_str().unwrap().to_owned();
+    fx.apply(
+        &json!({"contributionId": "b", "nodes": [node("d", "claim", "dusty moles", "recorded")]}),
+    );
+    let conn = fx.db.writer();
+    let reader = Reader::new(&conn, &fx.project, true).unwrap();
+    let refused = reader.clean_check("orphans", Some(&cursor), 2, fx.last());
+    let error = refused.unwrap_err().to_string();
+    assert!(error.starts_with("stale_cursor"), "{error}");
+}
+
+#[test]
+fn one_check_alone_finds_what_all_checks_together_find() {
+    let fx = Fixture::new();
+    // Contributions refuse duplicates, so two pairs are seeded.
+    let twins: Vec<SeedRow> = [
+        "Herons nest north",
+        "Herons nest north",
+        "Otters swim west",
+        "Otters swim west",
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, title)| SeedRow {
+        id: seed_id(0x78, i),
+        ty: "claim".into(),
+        title: (*title).into(),
+        aliases: vec![],
+        lifecycle: "active".into(),
+        body: String::new(),
+        properties: None,
+        namespace: None,
+    })
+    .collect();
+    let kept = [twins[2].id.clone(), twins[3].id.clone()];
+    seed(&fx, &[("r", "gone.rs", "superseded")], twins);
+    let big = "x".repeat(6_100);
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        node("old", "decision", "Publish nothing on npm", "accepted"),
+        node("new", "decision", "Ship an installer package", "accepted"),
+        node("h", "handoff_note", "Finished handoff", "closed"),
+        node("s1", "status_update", "Week one", "open"),
+        node("s2", "status_update", "Week two", "open"),
+        node("t", "task", "Paint the heron shed", "done"),
+        node("q", "question", "Do moles dig at night", "open"),
+        node("u", "task", "Count the wrens", "weird"),
+        {"type": "claim", "title": "A very long finding", "status": "recorded", "body": big, "provenance": prov()},
+        citing("Zebras graze the deleted module", &["gone.rs"])],
+        "edges": [edge("supersedes", "new", "old"), edge("contradicts", &kept[0], &kept[1])]}));
+    let now = Timestamp::from_unix_ms(fx.last().unix_ms() + 30 * 86_400_000);
+    let counts = read(&fx, |r| r.clean_counts(now).unwrap());
+    let health = read(&fx, |r| r.health(now).unwrap());
+    for name in CHECKS {
+        let page = read(&fx, |r| r.clean_check(name, None, 200, now).unwrap());
+        assert_eq!(page["count"], counts["checks"][name], "{name}");
+        if !["missingLinks", "stalePages"].contains(name) {
+            assert!(page["count"].as_u64() > Some(0), "{name}: {counts}");
+            assert_eq!(page["count"], health[*name]["count"], "{name}");
+        }
+    }
+    assert_eq!(check(&fx, "nearDuplicates")["count"], 1);
 }

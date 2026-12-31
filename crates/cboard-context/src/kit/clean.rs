@@ -11,6 +11,10 @@ use super::mcp::http_client;
 
 const USAGE: &str = "usage: cboard clean [--check NAME] [--format text|json]";
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// The most findings the route puts in one page.
+const PAGE_LIMIT: &str = "200";
+/// How often a list starts again because the graph changed while it was read.
+const RESTARTS: usize = 3;
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CleanArgs {
@@ -46,6 +50,22 @@ pub fn parse_clean_args(argv: &[String]) -> Result<CleanArgs, String> {
     Ok(args)
 }
 
+/// Why a read failed.
+struct Failed {
+    /// The graph changed since the cursor was made.
+    stale: bool,
+    message: String,
+}
+
+impl From<String> for Failed {
+    fn from(message: String) -> Self {
+        Self {
+            stale: false,
+            message,
+        }
+    }
+}
+
 /// One authorized reader of the project's `clean` route.
 struct Server {
     client: reqwest::Client,
@@ -79,7 +99,7 @@ impl Server {
         })
     }
 
-    async fn get(&self, query: &[(&str, &str)]) -> Result<Value, String> {
+    async fn get(&self, query: &[(&str, &str)]) -> Result<Value, Failed> {
         let fail = |what: &str| format!("{}: {what}", self.api);
         let mut url = self.url.clone();
         if !query.is_empty() {
@@ -96,27 +116,40 @@ impl Server {
             let why = body["error"]["message"]
                 .as_str()
                 .unwrap_or("no reason given");
-            return Err(fail(&format!(
-                "could not read the checks ({status}): {why}"
-            )));
+            return Err(Failed {
+                stale: body["error"]["code"] == "stale_cursor",
+                message: fail(&format!("could not read the checks ({status}): {why}")),
+            });
         }
         Ok(body)
     }
 }
 
 /// Every page of one check, joined into the `items` of the first.
+/// INV: all items are of one graph revision: a stale cursor drops what was read.
 async fn all_pages(server: &Server, check: &str) -> Result<Value, String> {
+    for _ in 0..=RESTARTS {
+        match pages(server, check).await {
+            Err(failed) if failed.stale => continue,
+            done => return done.map_err(|failed| failed.message),
+        }
+    }
+    Err("the graph keeps changing while the check is read; try again later".into())
+}
+
+/// One pass over the pages of a check.
+async fn pages(server: &Server, check: &str) -> Result<Value, Failed> {
     let mut all: Option<Value> = None;
     let mut cursor: Option<String> = None;
     loop {
-        let mut query = vec![("check", check)];
+        let mut query = vec![("check", check), ("limit", PAGE_LIMIT)];
         if let Some(cursor) = &cursor {
             query.push(("cursor", cursor));
         }
         let mut page = server.get(&query).await?;
         let next = page["nextCursor"].as_str().map(String::from);
         let Value::Array(items) = page["items"].take() else {
-            return Err("the reply has no items".into());
+            return Err("the reply has no items".to_string().into());
         };
         let all = all.get_or_insert_with(|| {
             if let Some(object) = page.as_object_mut() {
@@ -132,7 +165,7 @@ async fn all_pages(server: &Server, check: &str) -> Result<Value, String> {
             return Ok(all.take());
         }
         if next == cursor {
-            return Err("the server repeated a page".into());
+            return Err("the server repeated a page".to_string().into());
         }
         cursor = next;
     }
@@ -214,7 +247,7 @@ pub async fn clean_in(
     let server = Server::open(&config, env).await?;
     let data = match &args.check {
         Some(check) => all_pages(&server, check).await?,
-        None => server.get(&[]).await?,
+        None => server.get(&[]).await.map_err(|failed| failed.message)?,
     };
     if args.json {
         return writeln!(stdout, "{data}").map_err(written);

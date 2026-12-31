@@ -224,16 +224,37 @@ impl EmbeddedServer {
     /// Initializes SQLite, runs migrations, ensures the local user and session key, binds the
     /// loopback listener, and spawns the embedded Axum server on a background Tokio runtime.
     pub fn start(data_dir: &Path, explicit_port: Option<u16>) -> Result<Self, String> {
+        Self::start_on_own_thread(data_dir, explicit_port, true)
+    }
+
+    /// For tests: [`Self::start`] with no start-up import and no relay sync.
+    pub fn start_without_background(
+        data_dir: &Path,
+        explicit_port: Option<u16>,
+    ) -> Result<Self, String> {
+        Self::start_on_own_thread(data_dir, explicit_port, false)
+    }
+
+    /// Leaves a current Tokio runtime for another thread.
+    fn start_on_own_thread(
+        data_dir: &Path,
+        explicit_port: Option<u16>,
+        background: bool,
+    ) -> Result<Self, String> {
         if tokio::runtime::Handle::try_current().is_ok() {
             let dir = data_dir.to_path_buf();
-            return std::thread::spawn(move || Self::start_inner(&dir, explicit_port))
+            return std::thread::spawn(move || Self::start_inner(&dir, explicit_port, background))
                 .join()
                 .map_err(|_| "embedded server startup thread panicked".to_owned())?;
         }
-        Self::start_inner(data_dir, explicit_port)
+        Self::start_inner(data_dir, explicit_port, background)
     }
 
-    fn start_inner(data_dir: &Path, explicit_port: Option<u16>) -> Result<Self, String> {
+    fn start_inner(
+        data_dir: &Path,
+        explicit_port: Option<u16>,
+        background: bool,
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
         let db = Db::open(data_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
@@ -253,6 +274,7 @@ impl EmbeddedServer {
 
         let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
         server_cfg.allowed_origins = ServerConfig::loopback_origins(actual_port);
+        server_cfg.start_background = background;
         let _rt_guard = runtime.enter();
         let app = build_app(server_cfg).map_err(|e| e.to_string())?;
         drop(_rt_guard);
@@ -456,6 +478,22 @@ mod tests {
         let mut restarted = EmbeddedServer::start(dir.path(), Some(port)).unwrap();
         assert_eq!(restarted.port, port);
         restarted.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_server_without_background_work_serves_and_adds_no_boards() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start_without_background(dir.path(), Some(0)).unwrap();
+        let client = ApiClient::new(server.base_url.clone()).unwrap();
+        let made = client.create_project("Quiet", "private").await.unwrap();
+        server.shutdown();
+
+        // The import would run at this start, with a project to find.
+        let server = EmbeddedServer::start_without_background(dir.path(), Some(0)).unwrap();
+        let client = ApiClient::new(server.base_url.clone()).unwrap();
+        assert!(client.fetch_health().await.unwrap());
+        let scene = client.fetch_scene(&made.id, None).await.unwrap();
+        assert!(scene.nodes.is_empty());
     }
 
     #[test]
