@@ -332,6 +332,18 @@ impl Run<'_> {
         }
     }
 
+    fn validate_edge_scope(&mut self, from_ty: &str, to_ty: &str, item: usize) {
+        if !self.has_scope("graph:contribute")
+            && (layer(from_ty) != "project_context" || layer(to_ty) != "project_context")
+        {
+            self.push(
+                "SCOPE_DENIED",
+                "Relationship outside extractor scope.",
+                Some(item),
+            );
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn validate_edge(
         &mut self,
@@ -355,15 +367,7 @@ impl Run<'_> {
             );
             return;
         };
-        if !self.has_scope("graph:contribute")
-            && (layer(&f.ty) != "project_context" || layer(&t.ty) != "project_context")
-        {
-            self.push(
-                "SCOPE_DENIED",
-                "Relationship outside extractor scope.",
-                Some(item),
-            );
-        }
+        self.validate_edge_scope(&f.ty, &t.ty, item);
         if ty == "tests"
             && !(f.ty == "acceptance_criterion" && ["task", "requirement"].contains(&t.ty.as_str()))
         {
@@ -1034,9 +1038,13 @@ fn apply(
             .properties
             .clone()
             .unwrap_or_else(|| old_edge.properties.clone());
-        // A relation the server withdraws is not judged again.
         if i < explicit || rev.lifecycle.as_deref() != Some("withdrawn") {
             run.validate_edge(&ty, &from, &to, &props, &from, &to, i);
+        } else {
+            // What the server withdraws may break a rule of its type, but must be in scope.
+            let ty = |id: &str| run.projected.get(id).map(|n| n.ty.clone());
+            let (f, t) = (ty(&from).unwrap_or_default(), ty(&to).unwrap_or_default());
+            run.validate_edge_scope(&f, &t, i);
         }
     }
 
@@ -1245,6 +1253,9 @@ fn apply(
 
 /// The edge revisions that move every active relation of a merged node to the surviving one,
 /// except those the contribution revises itself, which must already do the same.
+///
+/// INV: a moved or withdrawn relation keeps its own provenance, so a merge never changes which
+/// readers may see it. A contribution that leaves an active relation on a node it merges is refused.
 fn merge_redirects(
     run: &mut Run<'_>,
     input: &Contribution,
@@ -1286,6 +1297,21 @@ fn merge_redirects(
         merges.contains_key(e.from_id.as_str()) || merges.contains_key(e.to_id.as_str())
     });
 
+    let revised_ids: Vec<String> = revised.keys().map(|id| (*id).to_owned()).collect();
+    // `(edge id, type, from, to)` of each relation this contribution revises and leaves active.
+    let mut authored: Vec<(String, String, String, String)> = Vec::new();
+    for e in load_edge_heads(run.conn, run.pid, &revised_ids, false, false)? {
+        let r = revised[e.id.as_str()];
+        if r.lifecycle.as_deref().unwrap_or(&e.lifecycle) == "active" {
+            authored.push((
+                e.id,
+                r.edge_type.clone().unwrap_or(e.ty),
+                r.from.clone().unwrap_or(e.from_id),
+                r.to.clone().unwrap_or(e.to_id),
+            ));
+        }
+    }
+
     // The relations that are active next to the moved ones.
     let mut taken: HashSet<(String, String, String)> = input
         .edges
@@ -1298,21 +1324,30 @@ fn merge_redirects(
             )
         })
         .collect();
-    for e in others.iter().chain(&incident) {
-        match revised.get(e.id.as_str()) {
-            Some(r) if r.lifecycle.as_deref().unwrap_or(&e.lifecycle) == "active" => {
-                taken.insert((
-                    r.edge_type.clone().unwrap_or_else(|| e.ty.clone()),
-                    r.from.clone().unwrap_or_else(|| e.from_id.clone()),
-                    r.to.clone().unwrap_or_else(|| e.to_id.clone()),
-                ));
-            }
-            None if !merges.contains_key(e.from_id.as_str())
-                && !merges.contains_key(e.to_id.as_str()) =>
-            {
-                taken.insert((e.ty.clone(), e.from_id.clone(), e.to_id.clone()));
-            }
-            _ => {}
+    let moving: HashSet<&str> = incident.iter().map(|e| e.id.as_str()).collect();
+    for (id, ty, from, to) in authored {
+        // The loop over `incident` judges the revisions of relations that had to move.
+        let left = merges.contains_key(from.as_str()) || merges.contains_key(to.as_str());
+        if !left || !moving.contains(id.as_str()) {
+            taken.insert((ty, from, to));
+        }
+    }
+    let left = taken.iter().find_map(|(_, from, to)| {
+        let merge = merges
+            .get(from.as_str())
+            .or_else(|| merges.get(to.as_str()));
+        merge.map(|m| m.0)
+    });
+    if let Some(item) = left {
+        run.push(
+            "INVALID_MERGE",
+            "A relationship of this contribution ends at a node it merges. Link the surviving node instead.",
+            Some(item),
+        );
+    }
+    for e in others {
+        if !revised.contains_key(e.id.as_str()) {
+            taken.insert((e.ty, e.from_id, e.to_id));
         }
     }
 
@@ -1370,7 +1405,7 @@ fn merge_redirects(
             edge_type: None,
             from: drop.is_none().then_some(from),
             to: drop.is_none().then_some(to),
-            provenance: merge.provenance.clone(),
+            provenance: edge_provenance(run.conn, run.pid, edge)?,
             properties: None,
             derivation: None,
             lifecycle: drop.map(|_| "withdrawn".to_owned()),
@@ -1384,6 +1419,24 @@ fn merge_redirects(
         });
     }
     Ok(out)
+}
+
+fn edge_provenance(conn: &Connection, pid: &str, edge: &CurEdge) -> GResult<Vec<Value>> {
+    let locators = query_all(
+        conn,
+        "SELECT locator FROM graph_edge_provenance WHERE project_id=:pid AND id=:id AND revision=:rev ORDER BY ordinal",
+        &vec![
+            (":pid", text(pid)),
+            (":id", text(&edge.id)),
+            (":rev", edge.revision.into()),
+        ],
+        |r| Ok(r.get::<_, String>(0)?),
+    )?;
+    let invalid = |_| GraphError::api(500, "INVALID_STATE", "Stored provenance is not valid JSON.");
+    locators
+        .iter()
+        .map(|l| serde_json::from_str(l).map_err(invalid))
+        .collect()
 }
 
 /// The title trigram sets of one type's existing heads, back to back in one list.

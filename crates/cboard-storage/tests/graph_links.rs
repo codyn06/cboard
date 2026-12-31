@@ -183,6 +183,29 @@ fn a_reader_without_context_sees_no_hidden_node() {
     assert_eq!(items[0]["to"]["id"], r["nodeIds"][0]);
 }
 
+/// A suggestion that is missing for no visible reason would reveal the relation.
+#[test]
+fn a_hidden_relation_does_not_show_in_the_suggestions() {
+    let fx = Fixture::new();
+    let mut hidden = link("supports", "a", "b");
+    hidden["provenance"] = file("src/a.rs");
+    let mut nodes = [
+        claim("a", "Herons nest early", cites(ISSUE)),
+        claim("b", "Zebras graze late", cites(ISSUE)),
+    ];
+    for n in &mut nodes {
+        n["public"] = true.into();
+    }
+    fx.apply(&json!({"contributionId": "a", "nodes": nodes, "edges": [hidden]}));
+    assert!(suggestions(&fx).is_empty());
+    let conn = fx.db.writer();
+    let public = Reader::new(&conn, &fx.project, false).unwrap();
+    let page = public
+        .clean_check("missingLinks", None, 200, fx.last())
+        .unwrap();
+    assert_eq!(page["count"], 1, "{page}");
+}
+
 #[test]
 fn a_large_graph_is_checked_quickly() {
     let fx = Fixture::new();

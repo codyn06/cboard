@@ -15,8 +15,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// - `sameSource`: both cite the same issue or pull request, which at most 5 active nodes cite.
 /// - `sameFile`: both cite the same repository file, which at most 5 active nodes cite. A weak hint.
 ///
-/// INV: both nodes are active knowledge that the reader can see, no active relation joins them in
-/// either direction, and a pair is listed once, under its best rule.
+/// INV: both nodes are active knowledge that the reader can see, no active relation that the
+/// reader can see joins them in either direction, and a pair is listed once, under its best rule.
 pub(crate) fn suggest(s: &Session<'_>) -> GResult<Vec<Value>> {
     let ks = candidates(s)?;
     let mut links = Links {
@@ -28,9 +28,12 @@ pub(crate) fn suggest(s: &Session<'_>) -> GResult<Vec<Value>> {
     let mut neighbours: HashMap<String, Vec<String>> = HashMap::new();
     let mut successors: HashMap<String, Vec<String>> = HashMap::new();
     for (from, to, ty, hidden) in edges(s)? {
-        // A hidden relation still joins its pair: it is never suggested again.
+        // For this reader a hidden relation does not exist: a missing suggestion would reveal it.
+        if hidden {
+            continue;
+        }
         links.joined.insert(pair(&from, &to));
-        if hidden || from == to || !ends.contains_key(&from) || !ends.contains_key(&to) {
+        if from == to || !ends.contains_key(&from) || !ends.contains_key(&to) {
             continue;
         }
         if ty == "supersedes" && ends[&from].lifecycle != "withdrawn" {

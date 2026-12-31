@@ -185,3 +185,110 @@ fn a_retired_target_or_another_link_does_not_warn() {
         "revisions": [{"nodeId": d, "expectedRevision": 1, "lifecycle": "superseded", "provenance": prov()}]}));
     assert_eq!(warnings(&r), Vec::<&str>::new(), "{r}");
 }
+
+/// The locator kinds of the head revision of an edge.
+fn sources(fx: &Fixture, edge: &Value) -> String {
+    fx.db
+        .writer()
+        .query_row(
+            "SELECT coalesce(group_concat(json_extract(p.locator,'$.kind')), '') FROM graph_edge_heads h
+             JOIN graph_edge_provenance p ON p.project_id=h.project_id AND p.id=h.id AND p.revision=h.revision
+             WHERE h.id=?1",
+            [edge.as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+fn repo() -> Value {
+    json!([{"kind": "repo", "repo": "acme/app", "path": "src/a.rs", "commit": "a".repeat(40), "startLine": 1, "endLine": 2}])
+}
+
+#[test]
+fn a_moved_relation_keeps_its_own_provenance() {
+    // A repo locator hides a relation from readers without project context.
+    let fx = Fixture::new();
+    let mut hidden = edge("answers", &json!("gone"), &json!("q"));
+    hidden["provenance"] = repo();
+    let (n, e) = claims(
+        &fx,
+        json!([hidden, edge("supports", &json!("gone"), &json!("keep2"))]),
+    );
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    fx.apply(&m);
+    assert_eq!(state(&fx, &e[0]), line("active", &n[0], &n[4]));
+    assert_eq!(sources(&fx, &e[0]), "repo");
+    // And a merge that cites the repository does not hide a public relation.
+    m = merge("m2", &[(&n[0], &n[3])], json!([]));
+    m["revisions"][0]["provenance"] = repo();
+    fx.apply(&m);
+    assert_eq!(state(&fx, &e[1]), line("active", &n[3], &n[2]));
+    assert_eq!(sources(&fx, &e[1]), "url");
+}
+
+#[test]
+fn a_merge_withdraws_nothing_outside_the_scope_of_its_author() {
+    let fx = Fixture::new();
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [
+        with_ref("keep", "file", "src/heron.rs"), with_ref("gone", "file", "lib/zebra.rs"),
+        with_ref("c", "claim", "Herons eat fish")],
+        "edges": [edge("supports", &json!("c"), &json!("keep")), edge("supports", &json!("c"), &json!("gone"))]}));
+    let m = merge("m", &[(&r["nodeIds"][1], &r["nodeIds"][0])], json!([]));
+    let denied = fx.submit_as(&fx.actor.clone(), &["graph:context"], false, &m);
+    assert_eq!(denied["conflicts"][0]["code"], "SCOPE_DENIED", "{denied}");
+}
+
+#[test]
+fn a_contribution_cannot_leave_an_active_relation_on_a_node_it_merges() {
+    let fx = Fixture::new();
+    let (n, e) = claims(
+        &fx,
+        json!([
+            edge("answers", &json!("keep2"), &json!("q")),
+            edge("supports", &json!("gone"), &json!("gone2"))
+        ]),
+    );
+    fx.apply(&json!({"contributionId": "w", "edgeRevisions": [
+        {"edgeId": e[1], "expectedRevision": 1, "lifecycle": "withdrawn", "reason": "wrong", "provenance": prov()}]}));
+    let refused = |id: &str, edges: Value, edge_revisions: Value| {
+        let mut m = merge(id, &[(&n[1], &n[0])], edge_revisions);
+        m["edges"] = edges;
+        let r = fx.submit(&m);
+        assert_eq!(r["conflicts"][0]["code"], "INVALID_MERGE", "{id}: {r}");
+    };
+    refused("new", json!([edge("answers", &n[1], &n[4])]), json!([]));
+    refused(
+        "against",
+        json!([edge("contradicts", &n[1], &n[0])]),
+        json!([]),
+    );
+    refused(
+        "moved",
+        json!([]),
+        json!([{"edgeId": e[0], "expectedRevision": 1, "from": n[1], "provenance": prov()}]),
+    );
+    refused(
+        "revived",
+        json!([]),
+        json!([{"edgeId": e[1], "expectedRevision": 2, "lifecycle": "active", "provenance": prov()}]),
+    );
+}
+
+#[test]
+fn a_moved_relation_that_repeats_an_explicitly_moved_one_is_withdrawn() {
+    let fx = Fixture::new();
+    let (n, e) = claims(
+        &fx,
+        json!([
+            edge("answers", &json!("keep2"), &json!("q")),
+            edge("answers", &json!("gone"), &json!("q"))
+        ]),
+    );
+    fx.apply(&merge(
+        "m",
+        &[(&n[1], &n[0])],
+        json!([{"edgeId": e[0], "expectedRevision": 1, "from": n[0], "provenance": prov()}]),
+    ));
+    assert_eq!(state(&fx, &e[0]), line("active", &n[0], &n[4]));
+    assert_eq!(state(&fx, &e[1]), line("withdrawn", &n[1], &n[4]));
+}
