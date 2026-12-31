@@ -1323,13 +1323,18 @@ fn merge_redirects(
     // Visible relations first, then those without a hiding source, so that of two repeats the
     // one more readers see stays.
     stored.sort_by_cached_key(|e| (!seen(e), hidden.contains(&e.id), e.id.clone()));
-    // Visibility once this contribution is applied. A requested mark counts, granted or not.
+    // Whether readers may see a node once this contribution is applied. A mark is enough, also one
+    // that is only requested, or on a page that a citation hides: this contribution can change that.
+    let marked = marked_ids(run.conn, run.pid, &ends)?;
     let will_see = |id: &str| {
-        let mark = input.revisions.iter().find(|r| r.node_id == id);
-        match mark.and_then(|r| r.public) {
+        let revision = input.revisions.iter().find(|r| r.node_id == id);
+        if revision.is_some_and(|r| cites_repo(&r.provenance)) {
+            return false;
+        }
+        match revision.and_then(|r| r.public) {
             Some(true) => true,
             Some(false) if can_publish => false,
-            _ => visible.contains(id),
+            _ => marked.contains(id),
         }
     };
     let end = |id: &str| merges.get(id).map_or(id, |m| m.1).to_owned();
@@ -1500,6 +1505,17 @@ fn visible_ids(conn: &Connection, pid: &str, ids: &[String]) -> GResult<HashSet<
             (":ctx", 0i64.into()),
             (":inc", 1i64.into()),
         ],
+        |r| Ok(r.get::<_, String>(0)?),
+    )?;
+    Ok(found.into_iter().collect())
+}
+
+/// Which of the nodes `ids` are marked public, whether or not something else hides them.
+fn marked_ids(conn: &Connection, pid: &str, ids: &[String]) -> GResult<HashSet<String>> {
+    let found = query_all(
+        conn,
+        "SELECT node_id FROM graph_node_public WHERE project_id=:pid AND node_id IN (SELECT value FROM json_each(:ids))",
+        &vec![(":pid", text(pid)), (":ids", list(Some(ids)))],
         |r| Ok(r.get::<_, String>(0)?),
     )?;
     Ok(found.into_iter().collect())

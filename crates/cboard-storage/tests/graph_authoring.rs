@@ -524,3 +524,49 @@ fn of_two_repeats_the_visible_one_stays() {
         assert!(shown(&fx, &e[visible]));
     }
 }
+
+#[test]
+fn a_page_that_becomes_visible_by_the_same_contribution_counts() {
+    let fx = Fixture::new();
+    let mut secret = with_ref("s", "claim", "Herons eat fish");
+    secret["public"] = false.into();
+    let mut q = with_ref("q", "question", "Which one");
+    q["public"] = true.into();
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [secret, q]}));
+    let (s, q) = (r["nodeIds"][0].clone(), r["nodeIds"][1].clone());
+    let page = |name: &str, title: &str, cited: &Value, order: i64, public: bool| {
+        json!({"ref": name, "type": "document_page", "title": title, "public": public, "provenance": prov(),
+            "body": format!("Known. [[cite:{}]]", cited.as_str().unwrap()),
+            "properties": {"document": "plan", "order": order}})
+    };
+    let r = fx.apply(&json!({"contributionId": "b", "nodes": [
+        page("keep", "Birds of the lake", &s, 1, true), page("gone", "Quarry timetable", &q, 2, false)],
+        "edges": [edge("mentions", &json!("gone"), &q)]}));
+    let (n, e) = (&r["nodeIds"], &r["edgeIds"][0]);
+    assert!(!shown(&fx, e));
+    // The surviving page is marked, but hidden by the claim it cites until this publishes it.
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    m["revisions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"nodeId": s, "expectedRevision": 1, "public": true, "provenance": prov()}));
+    let refused = fx.submit(&m);
+    assert_eq!(
+        refused["conflicts"][0]["code"], "INVALID_MERGE",
+        "{refused}"
+    );
+    assert!(!shown(&fx, e));
+}
+
+#[test]
+fn a_surviving_node_that_turns_repo_derived_exposes_nothing() {
+    let fx = Fixture::new();
+    let (n, e) = marked(&fx, &["keep", "q"], json!([answers("gone")]));
+    let mut m = merge("m", &[(&n[1], &n[0])], json!([]));
+    m["revisions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"nodeId": n[0], "expectedRevision": 1, "provenance": repo()}));
+    fx.apply(&m);
+    assert!(!shown(&fx, &e[0]));
+}
