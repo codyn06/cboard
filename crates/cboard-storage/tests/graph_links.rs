@@ -56,7 +56,11 @@ fn issue(r: &str, title: &str, provenance: Value) -> Value {
 }
 
 fn file(path: &str) -> Value {
-    json!([{"kind": "repo", "repo": "acme/app", "path": path, "commit": "a".repeat(40), "startLine": 1, "endLine": 2}])
+    file_in("acme/app", path)
+}
+
+fn file_in(repo: &str, path: &str) -> Value {
+    json!([{"kind": "repo", "repo": repo, "path": path, "commit": "a".repeat(40), "startLine": 1, "endLine": 2}])
 }
 
 fn link(ty: &str, from: &str, to: &str) -> Value {
@@ -108,6 +112,40 @@ fn a_file_is_shared_by_at_most_five_nodes() {
         fx.apply(&json!({"contributionId": "a", "nodes": nodes}));
         let got = suggestions(&fx);
         assert_eq!(got.len(), pairs, "{got:?}");
+        assert!(got
+            .iter()
+            .all(|g| g["rule"] == "sameFile" && g["shared"] == "src/a.rs"));
+    }
+}
+
+#[test]
+fn spellings_of_one_repository_share_a_file() {
+    let url = "https://github.com/acme/app";
+    let git = "https://github.com/acme/app.git";
+    for (a, b, pairs) in [
+        ("acme/app", "acme/app", 1),
+        ("acme/app", url, 1),
+        (url, git, 1),
+        ("git@github.com:Acme/App.git", "github.com/acme/app/", 1),
+        (
+            "https://me@gitlab.com/org/app",
+            "git@gitlab.com:org/app.git",
+            1,
+        ),
+        ("acme/app", "acme/other", 0),
+        (url, "https://gitlab.com/acme/app", 0),
+        (
+            "https://gitlab.com/a/tools/app",
+            "https://gitlab.com/b/tools/app",
+            0,
+        ),
+    ] {
+        let fx = Fixture::new();
+        fx.apply(&json!({"contributionId": "a", "nodes": [
+            claim("a", "Herons nest early", file_in(a, "src/a.rs")),
+            claim("b", "Zebras graze late", file_in(b, "src/a.rs"))]}));
+        let got = suggestions(&fx);
+        assert_eq!(got.len(), pairs, "{a} {b}: {got:?}");
         assert!(got
             .iter()
             .all(|g| g["rule"] == "sameFile" && g["shared"] == "src/a.rs"));
