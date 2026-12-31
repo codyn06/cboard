@@ -1286,7 +1286,9 @@ fn merge_redirects(
             .flat_map(|(from, (_, to, _))| [(*from).to_owned(), (*to).to_owned()]),
     );
     let mut stored = load_edge_heads(run.conn, run.pid, &ids, true, true)?;
-    stored.sort_by(|a, b| a.id.cmp(&b.id));
+    let hidden = repo_edges(run.conn, run.pid, &stored)?;
+    // Public relations first, so that of two repeats the public one stays.
+    stored.sort_by(|a, b| (hidden.contains(&a.id), &a.id).cmp(&(hidden.contains(&b.id), &b.id)));
     let end = |id: &str| merges.get(id).map_or(id, |m| m.1).to_owned();
     let revised: HashMap<&str, &EdgeRevision> = input
         .edge_revisions
@@ -1298,41 +1300,44 @@ fn merge_redirects(
     });
 
     let revised_ids: Vec<String> = revised.keys().map(|id| (*id).to_owned()).collect();
-    // `(edge id, type, from, to)` of each relation this contribution revises and leaves active.
-    let mut authored: Vec<(String, String, String, String)> = Vec::new();
+    // Each relation this contribution revises and leaves active: its id and how it ends up.
+    let mut authored: Vec<(String, (String, String, String), bool)> = Vec::new();
     for e in load_edge_heads(run.conn, run.pid, &revised_ids, false, false)? {
         let r = revised[e.id.as_str()];
         if r.lifecycle.as_deref().unwrap_or(&e.lifecycle) == "active" {
-            authored.push((
-                e.id,
+            let relation = (
                 r.edge_type.clone().unwrap_or(e.ty),
                 r.from.clone().unwrap_or(e.from_id),
                 r.to.clone().unwrap_or(e.to_id),
-            ));
+            );
+            authored.push((e.id, relation, cites_repo(&r.provenance)));
         }
     }
 
-    // The relations that are active next to the moved ones.
-    let mut taken: HashSet<(String, String, String)> = input
-        .edges
-        .iter()
-        .map(|e| {
-            (
-                e.edge_type.clone(),
-                run.resolve(&e.from),
-                run.resolve(&e.to),
-            )
-        })
-        .collect();
+    // The relations that are active next to the moved ones, and whether every copy is hidden from
+    // readers without project context.
+    let mut taken: HashMap<(String, String, String), bool> = HashMap::new();
+    let take = |taken: &mut HashMap<_, bool>, relation, hidden: bool| {
+        *taken.entry(relation).or_insert(true) &= hidden;
+    };
+    for e in &input.edges {
+        let relation = (
+            e.edge_type.clone(),
+            run.resolve(&e.from),
+            run.resolve(&e.to),
+        );
+        take(&mut taken, relation, cites_repo(&e.provenance));
+    }
     let moving: HashSet<&str> = incident.iter().map(|e| e.id.as_str()).collect();
-    for (id, ty, from, to) in authored {
+    for (id, relation, hidden) in authored {
         // The loop over `incident` judges the revisions of relations that had to move.
-        let left = merges.contains_key(from.as_str()) || merges.contains_key(to.as_str());
+        let left =
+            merges.contains_key(relation.1.as_str()) || merges.contains_key(relation.2.as_str());
         if !left || !moving.contains(id.as_str()) {
-            taken.insert((ty, from, to));
+            take(&mut taken, relation, hidden);
         }
     }
-    let left = taken.iter().find_map(|(_, from, to)| {
+    let left = taken.keys().find_map(|(_, from, to)| {
         let merge = merges
             .get(from.as_str())
             .or_else(|| merges.get(to.as_str()));
@@ -1347,7 +1352,8 @@ fn merge_redirects(
     }
     for e in others {
         if !revised.contains_key(e.id.as_str()) {
-            taken.insert((e.ty, e.from_id, e.to_id));
+            let is_hidden = hidden.contains(&e.id);
+            take(&mut taken, (e.ty, e.from_id, e.to_id), is_hidden);
         }
     }
 
@@ -1373,10 +1379,13 @@ fn merge_redirects(
         } else {
             None
         };
+        let relation = (edge.ty.clone(), from.clone(), to.clone());
+        // A hidden copy does not replace a public relation.
+        let is_hidden = hidden.contains(&edge.id);
+        let repeats = taken.get(&relation).is_some_and(|h| is_hidden || !h);
         if let Some(r) = revised.get(edge.id.as_str()) {
             let lifecycle = r.lifecycle.as_deref().unwrap_or(&edge.lifecycle);
             // Withdrawing is right only for a relation that cannot move.
-            let repeats = taken.contains(&(edge.ty.clone(), from.clone(), to.clone()));
             let ok = if lifecycle == "withdrawn" {
                 drop.is_some() || repeats
             } else {
@@ -1394,10 +1403,11 @@ fn merge_redirects(
             }
             continue;
         }
-        let drop = drop.or_else(|| {
-            (!taken.insert((edge.ty.clone(), from.clone(), to.clone())))
-                .then_some("the surviving node already has this relation")
-        });
+        let drop =
+            drop.or_else(|| repeats.then_some("the surviving node already has this relation"));
+        if drop.is_none() {
+            take(&mut taken, relation, is_hidden);
+        }
         let reason = merge.reason.clone();
         out.push(EdgeRevision {
             edge_id: edge.id.clone(),
@@ -1419,6 +1429,25 @@ fn merge_redirects(
         });
     }
     Ok(out)
+}
+
+/// Whether these sources hide a relation from readers without project context.
+fn cites_repo(provenance: &[Value]) -> bool {
+    provenance.iter().any(|p| p["kind"] == "repo")
+}
+
+/// The ids of the `edges` whose sources hide them, as `cites_repo` says.
+fn repo_edges(conn: &Connection, pid: &str, edges: &[CurEdge]) -> GResult<HashSet<String>> {
+    let ids: Vec<String> = edges.iter().map(|e| e.id.clone()).collect();
+    let found = query_all(
+        conn,
+        "SELECT h.id FROM json_each(:ids) x CROSS JOIN graph_edge_heads h ON h.project_id=:pid AND h.id=x.value
+         WHERE EXISTS (SELECT 1 FROM graph_edge_provenance p WHERE p.project_id=h.project_id AND p.id=h.id
+           AND p.revision=h.revision AND json_extract(p.locator,'$.kind')='repo')",
+        &vec![(":pid", text(pid)), (":ids", list(Some(&ids)))],
+        |r| Ok(r.get::<_, String>(0)?),
+    )?;
+    Ok(found.into_iter().collect())
 }
 
 fn edge_provenance(conn: &Connection, pid: &str, edge: &CurEdge) -> GResult<Vec<Value>> {

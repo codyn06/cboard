@@ -292,3 +292,41 @@ fn a_moved_relation_that_repeats_an_explicitly_moved_one_is_withdrawn() {
     assert_eq!(state(&fx, &e[0]), line("active", &n[0], &n[4]));
     assert_eq!(state(&fx, &e[1]), line("withdrawn", &n[1], &n[4]));
 }
+
+#[test]
+fn a_merge_does_not_drop_a_public_relation_for_a_hidden_one() {
+    let answers = |from: &str, hidden: bool| {
+        let mut e = edge("answers", &json!(from), &json!("q"));
+        if hidden {
+            e["provenance"] = repo();
+        }
+        e
+    };
+    // The surviving node has the hidden copy.
+    let fx = Fixture::new();
+    let (n, e) = claims(&fx, json!([answers("gone", false), answers("keep", true)]));
+    let withdraw = json!([{"edgeId": e[0], "expectedRevision": 1, "lifecycle": "withdrawn", "reason": "repeat", "provenance": prov()}]);
+    let refused = fx.submit(&merge("m1", &[(&n[1], &n[0])], withdraw));
+    assert_eq!(
+        refused["conflicts"][0]["code"], "INVALID_MERGE",
+        "{refused}"
+    );
+    fx.apply(&merge("m", &[(&n[1], &n[0])], json!([])));
+    assert_eq!(state(&fx, &e[0]), line("active", &n[0], &n[4]));
+    assert_eq!(sources(&fx, &e[0]), "url");
+    // Two merged nodes, with the hidden copy first and last: the public one stays.
+    for hidden_first in [true, false] {
+        let fx = Fixture::new();
+        let (n, e) = claims(
+            &fx,
+            json!([
+                answers("gone", hidden_first),
+                answers("gone2", !hidden_first)
+            ]),
+        );
+        fx.apply(&merge("m", &[(&n[1], &n[0]), (&n[3], &n[0])], json!([])));
+        let (public, hidden) = if hidden_first { (1, 0) } else { (0, 1) };
+        assert_eq!(state(&fx, &e[public]), line("active", &n[0], &n[4]));
+        assert!(state(&fx, &e[hidden]).starts_with("withdrawn"));
+    }
+}
