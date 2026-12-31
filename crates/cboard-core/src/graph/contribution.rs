@@ -231,9 +231,11 @@ fn one_provenance(v: &Value) -> V<()> {
             )?;
             string(m, "repo", 1, 2048)?.ok_or(())?;
             let commit = string(m, "commit", 40, 40)?.ok_or(())?;
+            // Only zeros is git's "no commit".
             if !commit
                 .bytes()
                 .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+                || commit.bytes().all(|c| c == b'0')
             {
                 return Err(());
             }
@@ -528,6 +530,22 @@ mod tests {
             json!({"contributionId": "c", "nodes": [{"type": "claim", "title": "T",
             "provenance": [{"kind": "repo", "repo": "r", "commit": "a".repeat(40), "path": "p", "startLine": 5, "endLine": 2}]}]}),
         );
+        let cite = |commit: &str| json!([{"kind": "repo", "repo": "r", "commit": commit, "path": "p", "startLine": 1, "endLine": 1}]);
+        let (a, b) = (
+            "0190f3c0-a1b2-7cc0-a1b2-c3d4e5f60718",
+            "0190f3c0-a1b2-7cc0-a1b2-c3d4e5f60719",
+        );
+        let with = |commit: &str| {
+            [
+                json!({"contributionId": "c", "nodes": [{"type": "claim", "title": "T", "provenance": cite(commit)}]}),
+                json!({"contributionId": "c", "edges": [{"type": "supports", "from": a, "to": b, "provenance": cite(commit)}]}),
+                json!({"contributionId": "c", "revisions": [{"nodeId": a, "expectedRevision": 1, "provenance": cite(commit)}]}),
+            ]
+        };
+        with(&"0".repeat(40)).into_iter().for_each(bad);
+        for v in with(&format!("{}1", "0".repeat(39))) {
+            assert!(parse_contribution(&v).is_ok(), "{v}");
+        }
     }
 
     #[test]

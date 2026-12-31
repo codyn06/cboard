@@ -294,6 +294,27 @@ fn edges(s: &Session<'_>) -> GResult<Vec<(String, String, String, bool)>> {
 type Issues = BTreeMap<Issue, Vec<(usize, Spelling)>>;
 type Files = BTreeMap<(String, String), Vec<usize>>;
 
+/// One form for the spellings of a repository, in lowercase: `owner/name` on GitHub, which a
+/// spelling without a host means too, and `host/path` elsewhere.
+fn repository(repo: &str) -> String {
+    let repo = repo.trim().trim_end_matches('/').to_lowercase();
+    let repo = repo.strip_suffix(".git").unwrap_or(&repo);
+    let without_user = |rest: &str| match rest.split_once('@') {
+        Some((user, host)) if !user.contains('/') => host.to_owned(),
+        _ => rest.to_owned(),
+    };
+    let place = match repo.split_once("://") {
+        Some((_, rest)) => without_user(rest),
+        // `git@host:path`
+        None if repo.contains('@') => without_user(repo).replacen(':', "/", 1),
+        None => repo.to_owned(),
+    };
+    place
+        .strip_prefix("github.com/")
+        .unwrap_or(&place)
+        .to_owned()
+}
+
 /// Which candidates cite each issue (with their first spelling of it) and each repository file.
 fn citations(s: &Session<'_>, ks: &[Candidate]) -> GResult<(Issues, Files)> {
     let index: HashMap<&str, usize> = ks
@@ -335,7 +356,7 @@ fn citations(s: &Session<'_>, ks: &[Candidate]) -> GResult<(Issues, Files)> {
                 }
             }
             (Some("repo"), _, Some(repo), Some(path)) => {
-                let citers = files.entry((repo, path)).or_default();
+                let citers = files.entry((repository(&repo), path)).or_default();
                 if citers.last() != Some(&node) {
                     citers.push(node);
                 }
