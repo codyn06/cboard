@@ -85,13 +85,18 @@ fn text_search_timing() {
     fx.db
         .write(|conn| {
             seed_rows(conn, &fx.project, &fx.actor, &rows)?;
-            seed_edges(conn, &fx.project, &fx.actor, &edges)
+            seed_edges(conn, &fx.project, &fx.actor, &edges)?;
+            conn.execute(
+                "INSERT INTO graph_node_public(project_id,node_id,set_by_kind,set_by,graph_revision) SELECT project_id,id,'human',created_by,1 FROM graph_nodes WHERE type<>'symbol'",
+                [],
+            )
         })
         .unwrap();
 
     let conn = fx.db.writer();
     let reader = Reader::new(&conn, &fx.project, true).unwrap();
-    let time = |label: &str, q: GraphQuery| {
+    let public = Reader::new(&conn, &fx.project, false).unwrap();
+    let time_as = |reader: &Reader<'_>, label: &str, q: GraphQuery| {
         let mut ms = Vec::new();
         let mut found = 0;
         for _ in 0..9 {
@@ -103,6 +108,7 @@ fn text_search_timing() {
         ms.sort_by(f64::total_cmp);
         println!("RESULT {label} nodes={found} median_ms={:.1}", ms[4]);
     };
+    let time = |label: &str, q: GraphQuery| time_as(&reader, label, q);
     let search = |text: &str, layers: Option<&[&str]>| GraphQuery {
         text: Some(text.into()),
         layers: layers.map(|l| l.iter().map(|s| (*s).into()).collect()),
@@ -123,6 +129,13 @@ fn text_search_timing() {
     // No layer filter: every visible node is a candidate, code included.
     time("all_layers_search", search("balanon dimering", None));
     time("all_layers_code_words", search("load heads", None));
+    // No node has both words, so every node with one of them is ranked.
+    time("any_word_search", search("load balanon", None));
+    time_as(
+        &public,
+        "public_reader_search",
+        search("balanon dimering", None),
+    );
     time(
         "skeleton_page",
         GraphQuery {

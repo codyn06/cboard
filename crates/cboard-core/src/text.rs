@@ -1,6 +1,7 @@
 //! Text functions shared with SQL: `norm_title` and pg_trgm-compatible `similarity`
 //! (search.md sections 5.1 and 5.4).
 
+use std::cell::RefCell;
 use unicode_normalization::UnicodeNormalization;
 
 /// NFKC, Unicode lowercase, trim, collapse whitespace runs to one space
@@ -66,6 +67,22 @@ pub fn scalar_to_utf16(s: &str, idx: usize) -> usize {
 pub type Trigram = u16;
 pub const TRIGRAMS: usize = 37 * 37 * 37;
 
+/// The base-37 digit of each byte.
+const DIGITS: [u8; 256] = {
+    let mut digits = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        digits[byte] = match byte as u8 {
+            b @ b'0'..=b'9' => b - b'0' + 1,
+            b @ b'a'..=b'z' => b - b'a' + 11,
+            b @ b'A'..=b'Z' => b - b'A' + 11,
+            _ => 0,
+        };
+        byte += 1;
+    }
+    digits
+};
+
 /// Calls `each` with every pg_trgm trigram of `s` in the C locale, repeats included: `s` is
 /// ASCII-lowercased and split into alphanumeric words, each padded with two leading spaces and one
 /// trailing space.
@@ -73,12 +90,7 @@ pub fn each_trigram(s: &str, mut each: impl FnMut(Trigram)) {
     // The two characters before the current one; 0 is a space.
     let (mut a, mut b) = (0, 0);
     for byte in s.bytes().chain(std::iter::once(b' ')) {
-        let c = match byte {
-            b'0'..=b'9' => u16::from(byte - b'0') + 1,
-            b'a'..=b'z' => u16::from(byte - b'a') + 11,
-            b'A'..=b'Z' => u16::from(byte - b'A') + 11,
-            _ => 0,
-        };
+        let c = u16::from(DIGITS[usize::from(byte)]);
         if c != 0 {
             each((a * 37 + b) * 37 + c);
             (a, b) = (b, c);
@@ -141,37 +153,26 @@ impl Probe {
     }
 
     pub fn similarity(&self, s: &str) -> f64 {
-        let mut hit = false;
-        each_trigram(s, |t| hit |= self.has(t));
-        if !hit {
-            return 0.0;
-        }
-        // A string has at most `len + 1` trigrams.
-        let mut buf = [0; 256];
-        let long;
-        let set = if s.len() < buf.len() {
-            let mut n = 0;
+        // One pass: a second bit set counts each distinct trigram once, so nothing is sorted.
+        SEEN.with_borrow_mut(|seen| {
+            let (mut len, mut shared) = (0, 0);
             each_trigram(s, |t| {
-                buf[n] = t;
-                n += 1;
+                let (word, bit) = (usize::from(t / 64), 1 << (t % 64));
+                let new = usize::from(seen[word] & bit == 0);
+                seen[word] |= bit;
+                len += new;
+                shared += new & usize::from(self.has(t));
             });
-            let all = &mut buf[..n];
-            all.sort_unstable();
-            let mut kept = 0;
-            for i in 0..all.len() {
-                if kept == 0 || all[i] != all[kept - 1] {
-                    all[kept] = all[i];
-                    kept += 1;
-                }
-            }
-            &all[..kept]
-        } else {
-            long = trigrams(s);
-            &long[..]
-        };
-        let shared = set.iter().filter(|t| self.has(**t)).count();
-        jaccard(shared, set.len(), self.len)
+            seen.fill(0);
+            jaccard(shared, len, self.len)
+        })
     }
+}
+
+thread_local! {
+    /// Scratch of `Probe::similarity`. INV: all zero between calls.
+    static SEEN: RefCell<Box<[u64; TRIGRAMS.div_ceil(64)]>> =
+        RefCell::new(Box::new([0; TRIGRAMS.div_ceil(64)]));
 }
 
 #[cfg(test)]
