@@ -295,22 +295,33 @@ type Issues = BTreeMap<Issue, Vec<(usize, Spelling)>>;
 type Files = BTreeMap<(String, String), Vec<usize>>;
 
 /// One form for the spellings of a repository, in lowercase: `owner/name` on GitHub, which a
-/// spelling without a host means too, and `host/path` elsewhere.
-fn repository(repo: &str) -> String {
-    let repo = repo.trim().trim_end_matches('/').to_lowercase();
-    let repo = repo.strip_suffix(".git").unwrap_or(&repo);
-    let without_user = |rest: &str| match rest.split_once('@') {
-        Some((user, host)) if !user.contains('/') => host.to_owned(),
+/// spelling without a host means too, and `host/path` elsewhere. The port of an SSH address is left
+/// out, because no other spelling has it.
+pub(super) fn repository(repo: &str) -> String {
+    let repo = repo.trim().replace('\\', "/").to_lowercase();
+    let repo = repo.trim_end_matches('/');
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    let repo = repo.trim_end_matches('/');
+    let (scheme, rest) = repo.split_once("://").unwrap_or(("", repo));
+    let rest = match rest.split_once('@') {
+        Some((user, host)) if !user.contains('/') => host,
+        _ => rest,
+    };
+    let place = match rest.split_once(':') {
+        // `host:path`
+        Some((host, path)) if scheme.is_empty() => {
+            format!("{host}/{}", path.trim_start_matches('/'))
+        }
+        Some((host, port)) if scheme == "ssh" && !host.contains('/') => {
+            let path = port.split_once('/').map_or("", |(_, path)| path);
+            format!("{host}/{path}")
+        }
         _ => rest.to_owned(),
     };
-    let place = match repo.split_once("://") {
-        Some((_, rest)) => without_user(rest),
-        // `git@host:path`
-        None if repo.contains('@') => without_user(repo).replacen(':', "/", 1),
-        None => repo.to_owned(),
-    };
-    place
-        .strip_prefix("github.com/")
+    // GitHub takes SSH on port 443 at a host of its own.
+    ["github.com/", "ssh.github.com/"]
+        .iter()
+        .find_map(|host| place.strip_prefix(host))
         .unwrap_or(&place)
         .to_owned()
 }

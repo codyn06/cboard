@@ -251,6 +251,64 @@ fn every_spelling_of_a_repository_is_one_repository() {
 }
 
 #[test]
+fn repositories_that_only_end_the_same_are_apart() {
+    for (deleted, other) in [
+        ("https://github.com/owner/a", "https://gitlab.com/owner/a"),
+        (
+            "https://gitlab.com/x/tools/app",
+            "https://gitlab.com/y/tools/app",
+        ),
+        ("https://git.test:8443/owner/a", "https://git.test/owner/a"),
+        ("local:/x/tools/app/.git", "local:/y/tools/app/.git"),
+    ] {
+        let fx = Fixture::new();
+        seed_repo_files(
+            &fx,
+            &[
+                (deleted, "src/lib.rs", "superseded"),
+                (other, "src/lib.rs", "active"),
+            ],
+        );
+        fx.apply(&json!({"contributionId": "a", "nodes": [
+            citing_in("Herons nest in the first repository", deleted, "src/lib.rs"),
+            citing_in("Zebras graze the second repository", other, "src/lib.rs")]}));
+        assert_eq!(
+            titles(&check(&fx, "missingFiles")),
+            ["Herons nest in the first repository"],
+            "{deleted} and {other}"
+        );
+    }
+}
+
+/// Code sync stores the address of `origin` as Git has it, or `local:` and an id or a path.
+#[test]
+fn what_code_sync_stores_matches_the_other_spellings() {
+    for (stored, cited) in [
+        (
+            "ssh://git@git.test:2222/x/tools/app.git",
+            "https://git.test/x/tools/app",
+        ),
+        ("ssh://git@ssh.github.com:443/owner/a.git", "owner/a"),
+        ("github.com:owner/a.git", "owner/a"),
+        ("git@git.test:/srv/a.git", "ssh://git@git.test/srv/a"),
+        ("C:\\repos\\a.git", "C:/repos/a"),
+        ("local:/x/app/.git", "local:/x/app"),
+        ("local:abc123", "local:abc123"),
+        ("app", "app"),
+    ] {
+        let fx = Fixture::new();
+        seed_repo_files(&fx, &[(stored, "gone.rs", "superseded")]);
+        fx.apply(&json!({"contributionId": "a", "nodes": [
+            citing_in("Herons nest in the deleted module", cited, "gone.rs")]}));
+        assert_eq!(
+            check(&fx, "missingFiles")["count"],
+            1,
+            "{stored} and {cited}"
+        );
+    }
+}
+
+#[test]
 fn finished_work_with_nothing_open_beside_it_is_listed() {
     let fx = Fixture::new();
     fx.apply(&json!({"contributionId": "a", "nodes": [

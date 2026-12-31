@@ -305,27 +305,6 @@ fn ends(s: &Session<'_>) -> GResult<HashMap<String, End>> {
     Ok(rows.into_iter().collect())
 }
 
-/// One form for the spellings of a repository: `owner/name` in lowercase, or a bare name.
-fn repo_key(repo: &str) -> String {
-    let repo = repo.trim().trim_end_matches(['/', '\\']);
-    let repo = repo.strip_suffix(".git").unwrap_or(repo);
-    // Scheme, user and host go first, so that a one-segment URL keeps only its name.
-    let path = match repo.split_once("://") {
-        Some((_, rest)) => rest.split_once('/').map_or(rest, |(_, path)| path),
-        None => repo
-            .split_once('@')
-            .and_then(|(_, rest)| rest.split_once(':'))
-            .map_or(repo, |(_, path)| path),
-    };
-    let mut parts: Vec<&str> = path
-        .rsplit(['/', '\\', ':'])
-        .filter(|part| !part.is_empty())
-        .take(2)
-        .collect();
-    parts.reverse();
-    parts.join("/").to_lowercase()
-}
-
 /// Nodes citing repository files that are all deleted, each with those `files`.
 fn missing_files(s: &Session<'_>, ks: &[K]) -> GResult<Vec<Value>> {
     let cited = s.rows(
@@ -353,7 +332,10 @@ fn missing_files(s: &Session<'_>, ks: &[K]) -> GResult<Vec<Value>> {
         let Some(path) = path.as_deref() else {
             continue;
         };
-        let file = (repo_key(repo.as_deref().unwrap_or_default()), path);
+        let file = (
+            super::links::repository(repo.as_deref().unwrap_or_default()),
+            path,
+        );
         if ty == "file" {
             *alive.entry(file).or_default() |= lifecycle == "active";
         } else {
