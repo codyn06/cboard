@@ -288,10 +288,32 @@ fn ends(s: &Session<'_>) -> GResult<HashMap<String, End>> {
     Ok(rows.into_iter().collect())
 }
 
+/// One form for the spellings of a repository: `owner/name` in lowercase, or a bare name.
+fn repo_key(repo: &str) -> String {
+    let repo = repo.trim().trim_end_matches(['/', '\\']);
+    let repo = repo.strip_suffix(".git").unwrap_or(repo);
+    // Scheme, user and host go first, so that a one-segment URL keeps only its name.
+    let path = match repo.split_once("://") {
+        Some((_, rest)) => rest.split_once('/').map_or(rest, |(_, path)| path),
+        None => repo
+            .split_once('@')
+            .and_then(|(_, rest)| rest.split_once(':'))
+            .map_or(repo, |(_, path)| path),
+    };
+    let mut parts: Vec<&str> = path
+        .rsplit(['/', '\\', ':'])
+        .filter(|part| !part.is_empty())
+        .take(2)
+        .collect();
+    parts.reverse();
+    parts.join("/").to_lowercase()
+}
+
 /// Nodes citing repository files that are all deleted, each with those `files`.
 fn missing_files(s: &Session<'_>, ks: &[K]) -> GResult<Vec<Value>> {
     let cited = s.rows(
-        "SELECT n.id, n.type, n.lifecycle, json_extract(p.locator,'$.path') FROM graph_node_heads h
+        "SELECT n.id, n.type, n.lifecycle, json_extract(p.locator,'$.path'),
+           json_extract(p.locator,'$.repo') FROM graph_node_heads h
          JOIN graph_nodes n ON n.project_id=h.project_id AND n.id=h.id AND n.revision=h.revision
          JOIN graph_node_provenance p ON p.project_id=n.project_id AND p.id=n.id AND p.revision=n.revision
          WHERE n.project_id=:pid AND json_extract(p.locator,'$.kind')='repo'",
@@ -302,27 +324,33 @@ fn missing_files(s: &Session<'_>, ks: &[K]) -> GResult<Vec<Value>> {
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<String>>(4)?,
             ))
         },
     )?;
-    // By path: whether any file node for it is still active. A path without one is unknown.
-    let mut alive: HashMap<&str, bool> = HashMap::new();
-    let mut paths: HashMap<&str, Vec<&str>> = HashMap::new();
-    for (id, ty, lifecycle, path) in &cited {
-        let Some(path) = path else { continue };
+    // By repository and path: whether any file node for it is still active. Without one it is
+    // unknown.
+    let mut alive: HashMap<(String, &str), bool> = HashMap::new();
+    let mut paths: HashMap<&str, Vec<(String, &str)>> = HashMap::new();
+    for (id, ty, lifecycle, path, repo) in &cited {
+        let Some(path) = path.as_deref() else {
+            continue;
+        };
+        let file = (repo_key(repo.as_deref().unwrap_or_default()), path);
         if ty == "file" {
-            *alive.entry(path).or_default() |= lifecycle == "active";
+            *alive.entry(file).or_default() |= lifecycle == "active";
         } else {
-            paths.entry(id).or_default().push(path);
+            paths.entry(id).or_default().push(file);
         }
     }
     Ok(ks
         .iter()
         .filter_map(|k| {
-            let mut files = paths.get(k.id.as_str())?.clone();
-            if !files.iter().all(|f| alive.get(f) == Some(&false)) {
+            let cited = paths.get(k.id.as_str())?;
+            if !cited.iter().all(|f| alive.get(f) == Some(&false)) {
                 return None;
             }
+            let mut files: Vec<&str> = cited.iter().map(|(_, path)| *path).collect();
             files.sort_unstable();
             files.dedup();
             let mut found = item(k);

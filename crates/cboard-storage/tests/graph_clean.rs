@@ -132,15 +132,21 @@ fn an_unknown_check_is_refused() {
         .starts_with("invalid_check"));
 }
 
-/// A code-synced file node per `(path, lifecycle)`. Must run before any contribution.
+/// A code-synced file node per `(path, lifecycle)` of repository `r`.
 fn seed_files(fx: &Fixture, files: &[(&str, &str)]) {
+    let files: Vec<_> = files.iter().map(|&(p, l)| ("r", p, l)).collect();
+    seed_repo_files(fx, &files);
+}
+
+/// A code-synced file node per `(repository, path, lifecycle)`. Must run before any contribution.
+fn seed_repo_files(fx: &Fixture, files: &[(&str, &str, &str)]) {
     let rows: Vec<SeedRow> = (0..files.len())
         .map(|i| SeedRow {
             id: seed_id(0x77, i),
             ty: "file".into(),
-            title: files[i].0.into(),
+            title: files[i].1.into(),
             aliases: vec![],
-            lifecycle: files[i].1.into(),
+            lifecycle: files[i].2.into(),
             body: String::new(),
             properties: None,
             namespace: None,
@@ -149,10 +155,10 @@ fn seed_files(fx: &Fixture, files: &[(&str, &str)]) {
     fx.db
         .write(|c| {
             seed_rows(c, &fx.project, &fx.actor, &rows)?;
-            for (row, (path, _)) in rows.iter().zip(files) {
+            for (row, (name, path, _)) in rows.iter().zip(files) {
                 c.execute(
                     "INSERT INTO graph_node_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,1,0,?3)",
-                    (&fx.project, &row.id, repo(path).to_string()),
+                    (&fx.project, &row.id, repo_in(name, path).to_string()),
                 )?;
             }
             Ok::<(), rusqlite::Error>(())
@@ -161,7 +167,11 @@ fn seed_files(fx: &Fixture, files: &[(&str, &str)]) {
 }
 
 fn repo(path: &str) -> Value {
-    json!({"kind": "repo", "repo": "r", "commit": "0123456789abcdef0123456789abcdef01234567", "path": path, "startLine": 1, "endLine": 2})
+    repo_in("r", path)
+}
+
+fn repo_in(name: &str, path: &str) -> Value {
+    json!({"kind": "repo", "repo": name, "commit": "0123456789abcdef0123456789abcdef01234567", "path": path, "startLine": 1, "endLine": 2})
 }
 
 fn citing(title: &str, paths: &[&str]) -> Value {
@@ -189,6 +199,48 @@ fn a_node_whose_files_are_all_deleted_is_listed() {
     assert_eq!(page["items"][0]["files"], json!(["gone.rs", "old.md"]));
     let health = read(&fx, |r| r.health(fx.last()).unwrap());
     assert_eq!(health["missingFiles"]["count"], 1);
+}
+
+fn citing_in(title: &str, name: &str, path: &str) -> Value {
+    json!({"type": "claim", "title": title, "status": "recorded", "provenance": [repo_in(name, path)]})
+}
+
+#[test]
+fn a_path_is_deleted_only_in_its_own_repository() {
+    let fx = Fixture::new();
+    seed_repo_files(
+        &fx,
+        &[
+            ("owner/a", "src/lib.rs", "superseded"),
+            ("owner/b", "src/lib.rs", "active"),
+        ],
+    );
+    fx.apply(&json!({"contributionId": "a", "nodes": [
+        citing_in("Herons nest in the first repository", "owner/a", "src/lib.rs"),
+        citing_in("Zebras graze the second repository", "owner/b", "src/lib.rs"),
+        citing_in("Otters swim in an unsynced repository", "owner/c", "src/lib.rs")]}));
+    let page = check(&fx, "missingFiles");
+    assert_eq!(titles(&page), ["Herons nest in the first repository"]);
+    assert_eq!(page["items"][0]["files"], json!(["src/lib.rs"]));
+}
+
+#[test]
+fn every_spelling_of_a_repository_is_one_repository() {
+    let fx = Fixture::new();
+    seed_repo_files(&fx, &[("owner/repo", "gone.rs", "superseded")]);
+    let spellings = [
+        ("alpha herons", "owner/repo"),
+        ("brisk zebras", "https://github.com/Owner/Repo"),
+        ("candid otters", "https://github.com/owner/repo.git/"),
+        ("dusty moles", "git@github.com:owner/repo.git"),
+        ("eager wrens", "ssh://git@github.com/owner/repo"),
+    ];
+    let nodes: Vec<Value> = spellings
+        .iter()
+        .map(|(title, name)| citing_in(title, name, "gone.rs"))
+        .collect();
+    fx.apply(&json!({"contributionId": "a", "nodes": nodes}));
+    assert_eq!(check(&fx, "missingFiles")["count"], 5);
 }
 
 #[test]
