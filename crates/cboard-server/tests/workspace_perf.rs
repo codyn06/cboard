@@ -43,7 +43,7 @@ fn median(mut times: Vec<Duration>) -> Duration {
 #[tokio::test]
 #[ignore = "timing: run by hand in release"]
 async fn a_listing_of_3000_files() {
-    let repo = tempfile::tempdir().unwrap();
+    let repo = cboard_testdir::tempdir().unwrap();
     fs::create_dir_all(repo.path().join(".git")).unwrap();
     fs::create_dir(repo.path().join("docs")).unwrap();
     // Old change times, so that the titles are remembered.

@@ -1426,8 +1426,8 @@ async fn writes_lose_nothing_while_scenes_leave_memory() {
     assert_projection_is_exact(&db, &store).await;
 }
 
-fn file_db() -> (tempfile::TempDir, Arc<Db>) {
-    let dir = tempfile::tempdir().unwrap();
+fn file_db() -> (cboard_testdir::TempDir, Arc<Db>) {
+    let dir = cboard_testdir::tempdir().unwrap();
     let db = Db::open(dir.path().join("cboard.db")).unwrap();
     migrate_all(&db).unwrap();
     seed_project(&db);

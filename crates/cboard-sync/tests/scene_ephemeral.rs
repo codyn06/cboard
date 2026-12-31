@@ -61,7 +61,7 @@ async fn deliver(
 
 #[tokio::test]
 async fn ephemeral_frames_are_forwarded_between_hubs_and_never_persisted() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -154,7 +154,7 @@ async fn ephemeral_frames_are_forwarded_between_hubs_and_never_persisted() {
 
 #[tokio::test]
 async fn a_room_loop_never_echoes_hub_frames_back() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));

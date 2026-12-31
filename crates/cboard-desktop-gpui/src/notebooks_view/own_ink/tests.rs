@@ -696,9 +696,10 @@ fn a_change_heard_of_during_a_failed_read_is_still_read(cx: &mut TestAppContext)
     s.edit(cx, |v, cx| {
         v.writes_in_flight = 2;
         v.changed(Some(last), cx);
-        // The second own write is answered first, and the read it starts fails.
+        // The second own write is answered first, and a read begun after it fails.
         let revs = Some((last - 1, last));
         v.write_answered(&After::Nothing, None, &json!([]), revs, Ok(Vec::new()), cx);
+        v.refresh(cx);
         assert!(v.list_task.take().is_some(), "no read to fail");
         let made = crate::scene::created_nodes_from_reply(&first);
         let revs = Some((at, at + 1));
@@ -706,4 +707,88 @@ fn a_change_heard_of_during_a_failed_read_is_still_read(cx: &mut TestAppContext)
     });
     s.settle(cx);
     assert_eq!(s.ids(cx), s.saved(), "the other client's stroke is missing");
+}
+
+/// One stroke's ops, as the view sends them.
+fn stroke_ops(page: &str, y: f64) -> Value {
+    json!([
+        {"op": "create", "kind": "InkLayer", "parent": page, "client_id": "l"},
+        {"op": "create", "kind": "InkStroke", "parent": "$l", "client_id": "s", "meta":
+            {"v": 1, "x": 1.0, "y": y, "w": 0.0, "h": 0.0, "points": [0.0, 0.0, 0.5],
+             "stroke_width": 2.0, "color": "#111111", "tool": "pen"}},
+    ])
+}
+
+/// Own writes the server took one after the other, answered in the given order. Another client
+/// writes just before own write number `other`.
+fn answered_in(s: &Served, cx: &mut TestAppContext, order: &[usize], other: Option<usize>) {
+    let page = s.view.read_with(cx, |v, _| v.state.pages[0].id.clone());
+    let sent: Vec<_> = (0..order.len())
+        .map(|i| {
+            if other == Some(i) {
+                s.other_writes(cx);
+            }
+            let ops = stroke_ops(&page, 10.0 * i as f64);
+            let write = s.other.write_scene_ops(&s.project, ops.clone());
+            (ops, s.rt.block_on(write).unwrap())
+        })
+        .collect();
+    s.edit(cx, |v, cx| {
+        v.writes_in_flight = order.len();
+        for &i in order {
+            let (ops, reply) = &sent[i];
+            let made = crate::scene::created_nodes_from_reply(reply);
+            let revs = reply.previous_revision.zip(reply.revision);
+            v.write_answered(&After::Nothing, None, ops, revs, Ok(made), cx);
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn answers_that_overtake_each_other_are_not_read(cx: &mut TestAppContext) {
+    let s = Served::open(cx);
+    for order in [[1, 0, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1], [0, 2, 1]] {
+        let before = s.reads(cx);
+        answered_in(&s, cx, &order, None);
+        s.settle(cx);
+        assert_eq!(s.reads(cx), before, "{order:?} was read");
+        s.assert_holds_what_the_server_has(cx, &format!("{order:?}"));
+    }
+}
+
+#[gpui_kit::test]
+fn another_writers_change_between_overtaking_answers_is_read(cx: &mut TestAppContext) {
+    let s = Served::open(cx);
+    for order in [[1, 0, 2], [2, 1, 0], [1, 2, 0], [2, 0, 1], [0, 2, 1]] {
+        for other in 0..3 {
+            let before = s.reads(cx);
+            answered_in(&s, cx, &order, Some(other));
+            s.settle(cx);
+            let step = format!("{order:?}, another before {other}");
+            assert!(s.reads(cx).1 > before.1, "{step}: not read");
+            s.assert_holds_what_the_server_has(cx, &step);
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn an_early_answer_is_read_when_the_earlier_write_fails(cx: &mut TestAppContext) {
+    let s = Served::open(cx);
+    let page = s.view.read_with(cx, |v, _| v.state.pages[0].id.clone());
+    let ops = stroke_ops(&page, 10.0);
+    // The first write is stored, but its answer is lost.
+    s.other_writes(cx);
+    let write = s.other.write_scene_ops(&s.project, ops.clone());
+    let reply = s.rt.block_on(write).unwrap();
+    s.edit(cx, |v, cx| {
+        v.writes_in_flight = 2;
+        let made = crate::scene::created_nodes_from_reply(&reply);
+        let revs = reply.previous_revision.zip(reply.revision);
+        v.write_answered(&After::Nothing, None, &ops, revs, Ok(made), cx);
+        assert!(v.list_task.is_none(), "did not wait");
+        let lost = Err("no answer".to_owned());
+        v.write_answered(&After::Nothing, None, &json!([]), None, lost, cx);
+    });
+    s.settle(cx);
+    s.assert_holds_what_the_server_has(cx, "after a lost answer");
 }

@@ -60,7 +60,7 @@ fn median(mut times: Vec<Duration>) -> Duration {
 #[tokio::test]
 #[ignore = "a measurement, not a check"]
 async fn load_and_first_edit_of_a_large_scene() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let db = Db::open(dir.path().join("cboard.db")).unwrap();
     migrate_all(&db).unwrap();
     db.writer()
@@ -94,7 +94,7 @@ async fn load_and_first_edit_of_a_large_scene() {
 #[tokio::test]
 #[ignore = "a measurement, not a check"]
 async fn many_small_edits_of_a_large_scene() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let db = Db::open(dir.path().join("cboard.db")).unwrap();
     migrate_all(&db).unwrap();
     db.writer()

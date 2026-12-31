@@ -27,7 +27,7 @@ fn cursor(x: f32) -> Vec<u8> {
     f
 }
 
-fn manager(tmp: &tempfile::TempDir) -> SyncManager {
+fn manager(tmp: &cboard_testdir::TempDir) -> SyncManager {
     let db = Arc::new(Db::open(tmp.path().join("cboard.db")).unwrap());
     migrate_all(&db).unwrap();
     let scene = Arc::new(SceneStore::new(Arc::clone(&db)));
@@ -41,7 +41,7 @@ fn hub_cap_matches_the_relay() {
 
 #[tokio::test]
 async fn hub_publish_and_subscribe_work_without_a_relay() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let mgr = manager(&tmp);
     let hub = mgr.scene_hub("P1");
     assert!(
@@ -95,7 +95,7 @@ async fn hub_publish_and_subscribe_work_without_a_relay() {
 
 #[tokio::test]
 async fn a_lagging_receiver_loses_frames() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let mgr = manager(&tmp);
     let hub = mgr.scene_hub("p");
     let me = hub.participant_id();
@@ -111,7 +111,7 @@ async fn a_lagging_receiver_loses_frames() {
 /// Apps without the view kind reject it here exactly as they reject any other unknown kind.
 #[tokio::test]
 async fn the_hub_passes_a_view_frame_and_drops_a_kind_it_does_not_know() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let hub = manager(&tmp).scene_hub("p1");
     let mut rx = hub.subscribe();
     let mut view = vec![TAG_EPHEMERAL];

@@ -33,7 +33,7 @@ async fn start_relay(
 
 #[tokio::test]
 async fn relay_auth_large_blobs_and_restart_recovery() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db_path = tmp.path().join("relay.db");
     let (base, stop1) = start_relay(db_path.clone(), Some("secret-admin".into())).await;
     let http = reqwest::Client::new();
@@ -203,7 +203,7 @@ async fn relay_auth_large_blobs_and_restart_recovery() {
 
 #[tokio::test]
 async fn relay_chunks_catchup_updates_below_ws_frame_limit() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db_path = tmp.path().join("relay-chunk.db");
     let frame_cap = 16 * 1024;
     let app = build_router_with_limits(

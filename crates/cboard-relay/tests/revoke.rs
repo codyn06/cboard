@@ -94,7 +94,7 @@ async fn assert_ws_closes_promptly(
 
 #[tokio::test]
 async fn delete_room_enforces_auth_cascades_sqlite_and_disconnects_peers() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db_path = tmp.path().join("relay.db");
     let (base, stop) = start_relay(db_path.clone(), Some("admin-secret".into())).await;
     let http = reqwest::Client::new();
@@ -272,7 +272,7 @@ async fn delete_room_enforces_auth_cascades_sqlite_and_disconnects_peers() {
 
 #[tokio::test]
 async fn delete_room_race_never_leaves_late_ws_peer_open() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db_path = tmp.path().join("relay-race.db");
     let (base, stop) = start_relay(db_path.clone(), None).await;
     let http = reqwest::Client::new();

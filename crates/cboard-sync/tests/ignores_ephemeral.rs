@@ -45,7 +45,7 @@ fn has_element(db: &Db, board_id: &str, element_id: &str) -> bool {
 
 #[tokio::test]
 async fn room_loops_ignore_ephemeral_and_asset_notify_frames() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let app = build_router(RelayConfig {
         db_path: tmp.path().join("relay.db"),
         admin_key: None,

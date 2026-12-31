@@ -37,8 +37,8 @@ fn command(cwd: &Path) -> Command {
 const CLOSED_PORT: u16 = 1;
 
 /// A database with one project; returns (data dir, project id).
-fn database(title: &str) -> (tempfile::TempDir, String) {
-    let dir = tempfile::tempdir().unwrap();
+fn database(title: &str) -> (cboard_testdir::TempDir, String) {
+    let dir = cboard_testdir::tempdir().unwrap();
     let db = Db::open(dir.path().join("cboard.db")).unwrap();
     migrate(&db).unwrap();
     let now = SystemClock.now();
@@ -50,8 +50,8 @@ fn database(title: &str) -> (tempfile::TempDir, String) {
     (dir, id)
 }
 
-fn repo(server: &str, project: Option<&str>) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn repo(server: &str, project: Option<&str>) -> cboard_testdir::TempDir {
+    let dir = cboard_testdir::tempdir().unwrap();
     let mut config = json!({"server": server});
     if let Some(p) = project {
         config["projectId"] = json!(p);
@@ -214,7 +214,7 @@ async fn mcp_proxies_to_a_running_server_instead_of_opening_the_database() {
     ));
 
     let repo = repo(&format!("http://127.0.0.1:{port}"), Some(&project));
-    let empty = tempfile::tempdir().unwrap();
+    let empty = cboard_testdir::tempdir().unwrap();
     let empty_path: PathBuf = empty.path().to_path_buf();
     let repo_path = repo.path().to_path_buf();
     let seen = tokio::task::spawn_blocking(move || {
@@ -233,7 +233,7 @@ async fn mcp_proxies_to_a_running_server_instead_of_opening_the_database() {
 
 #[test]
 fn mcp_never_falls_back_to_the_database_for_a_hosted_project() {
-    let data = tempfile::tempdir().unwrap();
+    let data = cboard_testdir::tempdir().unwrap();
     let repo = repo(
         "https://cboard.invalid",
         Some("019a4000-0000-7000-8000-000000000011"),
@@ -264,7 +264,7 @@ fn mcp_never_falls_back_to_the_database_for_a_hosted_project() {
 
 #[test]
 fn mcp_hosted_without_a_token_is_an_error_not_a_fallback() {
-    let data = tempfile::tempdir().unwrap();
+    let data = cboard_testdir::tempdir().unwrap();
     let repo = repo(
         "https://cboard.invalid",
         Some("019a4000-0000-7000-8000-000000000011"),
@@ -293,7 +293,7 @@ fn mcp_finds_the_repository_from_the_clients_workspace_roots() {
     let sub = repo.path().join("src");
     std::fs::create_dir(&sub).unwrap();
     // The server runs in a folder with no .cboard.json; only the roots point at the repository.
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = cboard_testdir::tempdir().unwrap();
     let mut mcp = Mcp::start(elsewhere.path(), data.path(), &[]);
     let init = mcp.request(
         "initialize",
@@ -503,7 +503,7 @@ fn mcp_rebinds_dynamically_on_roots_list_changed() {
     let server = format!("http://127.0.0.1:{}", CLOSED_PORT);
     let repo_a = repo(&server, Some(&project_a));
     let repo_b = repo(&server, Some(&project_b));
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = cboard_testdir::tempdir().unwrap();
 
     let to_uri = |p: &Path| {
         format!(
@@ -668,7 +668,7 @@ fn init_refuses_an_ambiguous_title_and_writes_nothing() {
 
 #[test]
 fn init_refuses_a_hosted_server() {
-    let data = tempfile::tempdir().unwrap();
+    let data = cboard_testdir::tempdir().unwrap();
     let repo = repo("https://cboard.example", None);
     let (code, _, err) = init(repo.path(), data.path(), &["--name", "x"]);
     assert_eq!(code, 2);
@@ -679,7 +679,7 @@ fn init_refuses_a_hosted_server() {
 #[test]
 fn init_sync_hook_is_opt_in_and_installs_post_commit() {
     let (data, _) = database("Hooked");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let git_ok = Command::new("git")
         .args(["init"])
         .current_dir(dir.path())
@@ -791,7 +791,7 @@ async fn init_explicit_data_dir_never_creates_project_on_running_server() {
         std::future::pending::<()>(),
     ));
 
-    let isolated_dir = tempfile::tempdir().unwrap();
+    let isolated_dir = cboard_testdir::tempdir().unwrap();
     let repo = repo(&format!("http://127.0.0.1:{port}"), None);
     let repo_path = repo.path().to_path_buf();
     let iso_path = isolated_dir.path().to_path_buf();
@@ -825,7 +825,7 @@ async fn init_without_explicit_data_dir_uses_running_server_for_lookup_and_creat
     ));
 
     let server_url = format!("http://127.0.0.1:{port}");
-    let fallback_dir = tempfile::tempdir().unwrap();
+    let fallback_dir = cboard_testdir::tempdir().unwrap();
     let fallback_path = fallback_dir.path().to_path_buf();
 
     // 1. Existing title lookup goes through the running server without touching fallback_dir.
@@ -881,7 +881,7 @@ async fn init_without_explicit_data_dir_uses_running_server_for_lookup_and_creat
 
 #[test]
 fn setup_dry_run_through_the_binary_writes_nothing() {
-    let home = tempfile::tempdir().unwrap();
+    let home = cboard_testdir::tempdir().unwrap();
     std::fs::create_dir(home.path().join(".claude")).unwrap();
     let out = command(home.path())
         .args(["setup", "--dry-run", "--home"])
@@ -900,7 +900,7 @@ fn setup_dry_run_through_the_binary_writes_nothing() {
 
 #[test]
 fn setup_points_claude_desktop_at_the_running_binary() {
-    let home = tempfile::tempdir().unwrap();
+    let home = cboard_testdir::tempdir().unwrap();
     let dir = home.path().join(if cfg!(windows) {
         "AppData/Roaming/Claude"
     } else if cfg!(target_os = "macos") {

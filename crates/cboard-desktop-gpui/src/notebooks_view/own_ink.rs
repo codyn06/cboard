@@ -22,9 +22,27 @@ pub(super) struct Seen {
     /// `known` when the latest list read and page read began: what a read under way will cover.
     list_at: Option<u64>,
     pages_at: Option<u64>,
+    /// Own ink answered before an earlier own write was: it waits for that answer.
+    early: Vec<Early>,
+}
+
+struct Early {
+    notebook: String,
+    previous: u64,
+    revision: u64,
+    sent: Value,
+    created: Vec<CreatedNode>,
 }
 
 impl Seen {
+    /// The waiting answer that follows revision `at`; drops those that `at` already covers.
+    fn next_early(&mut self, notebook: &str, at: u64) -> Option<Early> {
+        self.early
+            .retain(|e| e.notebook == notebook && e.previous >= at);
+        let i = self.early.iter().position(|e| e.previous == at)?;
+        Some(self.early.swap_remove(i))
+    }
+
     pub(super) fn pages_read_starts(&mut self) {
         self.pages_at = self.known;
     }
@@ -151,7 +169,8 @@ impl NotebooksView {
 
     /// Takes an answered write into the held scene when that is provably what a read would bring:
     /// nobody else wrote since what is held, no read is under way, and the ops are ink whose
-    /// effect on those rows is known. `false` means: read.
+    /// effect on those rows is known. Writes run side by side, so an answer that comes before an
+    /// earlier write's waits for it. `false` means: read.
     pub(super) fn apply_own(
         &mut self,
         sent: &Value,
@@ -165,9 +184,27 @@ impl NotebooksView {
         let Some(nb) = self.state.selection.notebook.clone() else {
             return false;
         };
-        let held = matches!(&self.seen.pages, Some((n, at)) if *n == nb && *at == previous);
+        let held = match &self.seen.pages {
+            Some((n, at)) if *n == nb => *at,
+            _ => return false,
+        };
         let reading = self.list_task.is_some() || self.pages_task.is_some() || self.refresh_again;
-        if !held || reading || (self.documents && (self.ed.busy() || self.ed.dirty)) {
+        if reading || (self.documents && (self.ed.busy() || self.ed.dirty)) {
+            return false;
+        }
+        if previous > held && self.writes_in_flight > 0 {
+            // If the missing change is somebody else's, `after_writes` reads.
+            self.seen.known = self.seen.known.max(Some(revision));
+            self.seen.early.push(Early {
+                notebook: nb,
+                previous,
+                revision,
+                sent: sent.clone(),
+                created: created.to_vec(),
+            });
+            return true;
+        }
+        if previous != held {
             return false;
         }
         let Some(mut scene) = self.state.scene.take() else {
@@ -176,6 +213,13 @@ impl NotebooksView {
         if !apply_ink(&mut scene, sent, created) {
             self.state.scene = Some(scene);
             return false;
+        }
+        let mut revision = revision;
+        while let Some(next) = self.seen.next_early(&nb, revision) {
+            if !apply_ink(&mut scene, &next.sent, &next.created) {
+                break;
+            }
+            revision = next.revision;
         }
         // The same path as a read from here on.
         self.state.take_pages(&nb, scene);

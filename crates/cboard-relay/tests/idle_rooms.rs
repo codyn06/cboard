@@ -140,7 +140,7 @@ async fn what_a_fresh_client_sees(relay: &Relay, room: &Room) -> String {
 
 #[tokio::test]
 async fn an_unused_room_leaves_memory_and_loads_again() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db = tmp.path().join("relay.db");
     let relay = Relay::start(&db, Duration::from_millis(50)).await;
     let room = relay.new_room().await;
@@ -176,7 +176,7 @@ async fn an_unused_room_leaves_memory_and_loads_again() {
 async fn clients_that_come_and_go_lose_nothing_while_rooms_are_freed() {
     const CLIENTS: u64 = 5;
     const VISITS: u64 = 10;
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = Relay::start(&tmp.path().join("relay.db"), Duration::ZERO).await;
     let room = relay.new_room().await;
     let visits = (1..=CLIENTS).map(|id| {

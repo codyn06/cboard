@@ -20,13 +20,13 @@ pub struct LocalServer {
     pub db: Arc<Db>,
     pub user: String,
     pub state: Arc<cboard_server::app::AppState>,
-    _dir: tempfile::TempDir,
+    _dir: cboard_testdir::TempDir,
 }
 
 impl LocalServer {
     /// A server over a fresh TempDir database with one private project, opened as the active one.
     pub async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = cboard_testdir::tempdir().unwrap();
         let db = Db::open(dir.path().join("t.db")).unwrap();
         migrate_all(&db).unwrap();
         let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
@@ -631,7 +631,7 @@ async fn a_bound_write_to_a_missing_project_stops_before_writing() {
 }
 
 async fn local_brief(s: &LocalServer, project: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     std::fs::write(
         dir.path().join(".cboard.json"),
         json!({"server": s.url, "projectId": project}).to_string(),
@@ -691,7 +691,7 @@ async fn a_local_goal_lands_in_the_bound_project_while_the_window_shows_another(
     let s = LocalServer::start().await;
     let other = s.other_project("other");
     s.open(&other);
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let bind = |project: &str, goal: Option<&str>| {
         let mut config = json!({"server": s.url, "projectId": project});
         if let Some(id) = goal {
@@ -721,7 +721,7 @@ async fn a_local_goal_lands_in_the_bound_project_while_the_window_shows_another(
 #[tokio::test]
 async fn pack_and_impacted_tests_read_a_synced_repository() {
     let s = LocalServer::start().await;
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let root = dir.path();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(
