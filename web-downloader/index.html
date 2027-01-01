@@ -5,30 +5,41 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="cboard — Local-first whiteboards, knowledge graphs, and docs built in Rust and SQLite for humans and AI agents."
+      content="cboard is a desktop app for notebooks, canvases, documents and a project knowledge graph that you share with your AI agents. Projects are stored on your computer."
     />
-    <title>cboard — Local-first whiteboards, knowledge graphs, and MCP</title>
+    <title>cboard: a local workspace for you and your AI agents</title>
+    <link rel="icon" type="image/png" href="images/icon.png" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="https://codyn06.github.io/cboard/" />
+    <meta property="og:title" content="cboard: a local workspace for you and your AI agents" />
+    <meta
+      property="og:description"
+      content="cboard is a desktop app for notebooks, canvases, documents and a project knowledge graph that you share with your AI agents. Projects are stored on your computer."
+    />
+    <meta property="og:image" content="https://codyn06.github.io/cboard/images/canvas-light.png" />
+    <meta property="og:image:alt" content="The cboard desktop app showing three app screens on a canvas" />
+    <meta name="twitter:card" content="summary_large_image" />
     <style>
       :root {
         color-scheme: dark light;
-        --bg: #0b0f17;
-        --bg-elevated: #111827;
-        --surface: #141c2b;
-        --surface-hover: #1b2538;
-        --border: #253248;
-        --border-strong: #364763;
-        --text: #f1f5f9;
-        --text-secondary: #cbd5e1;
-        --muted: #94a3b8;
-        --accent: #22c55e;
-        --accent-hover: #16a34a;
-        --accent-text: #052e16;
-        --accent-soft: rgba(34, 197, 94, 0.12);
-        --accent-border: rgba(34, 197, 94, 0.35);
-        --link: #38bdf8;
-        --code-bg: #090d14;
-        --focus: #38bdf8;
-        --nav-bg: rgba(11, 15, 23, 0.82);
+        --bg: #1a1a1e;
+        --bg-elevated: #202024;
+        --surface: #202024;
+        --surface-hover: #27272c;
+        --border: #2e2e35;
+        --border-strong: #3f3f48;
+        --text: #f2f2f5;
+        --text-secondary: #d4d4dc;
+        --muted: #a6a6b2;
+        --accent: #60a5fa;
+        --accent-hover: #93c5fd;
+        --accent-text: #111114;
+        --accent-soft: rgba(96, 165, 250, 0.12);
+        --accent-border: rgba(96, 165, 250, 0.35);
+        --link: #93c5fd;
+        --code-bg: #141417;
+        --focus: #93c5fd;
+        --nav-bg: rgba(26, 26, 30, 0.85);
         --shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
         --radius: 12px;
         --radius-sm: 8px;
@@ -47,14 +58,14 @@
           --text: #0f172a;
           --text-secondary: #334155;
           --muted: #475569;
-          --accent: #15803d;
-          --accent-hover: #166534;
+          --accent: #2563eb;
+          --accent-hover: #1d4ed8;
           --accent-text: #ffffff;
-          --accent-soft: rgba(21, 128, 61, 0.1);
-          --accent-border: rgba(21, 128, 61, 0.3);
-          --link: #0369a1;
+          --accent-soft: rgba(37, 99, 235, 0.08);
+          --accent-border: rgba(37, 99, 235, 0.28);
+          --link: #1d4ed8;
           --code-bg: #f1f5f9;
-          --focus: #0284c7;
+          --focus: #2563eb;
           --nav-bg: rgba(248, 250, 252, 0.85);
           --shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
         }
@@ -172,13 +183,6 @@
       .brand-mark {
         width: 26px;
         height: 26px;
-        border-radius: 7px;
-        background: var(--accent-soft);
-        border: 1px solid var(--accent-border);
-        display: inline-flex;
-        align-items: center;
-        justify-content: center;
-        color: var(--accent);
       }
 
       .nav-links {
@@ -232,7 +236,7 @@
 
       .hero h1 {
         margin: 0 auto 1.15rem;
-        max-width: 19ch;
+        max-width: 21ch;
         font-size: clamp(2.1rem, 5vw, 3.45rem);
         line-height: 1.12;
         letter-spacing: -0.03em;
@@ -268,7 +272,7 @@
         text-decoration: none;
         cursor: pointer;
         border: 1px solid transparent;
-        box-shadow: 0 8px 24px rgba(34, 197, 94, 0.22);
+        box-shadow: 0 8px 24px rgba(37, 99, 235, 0.22);
         transition:
           background 150ms ease,
           transform 150ms ease,
@@ -310,218 +314,49 @@
         font-weight: 500;
       }
 
-      /* Visual Preview Frame */
-      .preview-wrap {
-        margin: clamp(2.5rem, 5vw, 3.75rem) auto 0;
-        max-width: 960px;
-      }
-
-      .window-frame {
-        border-radius: 14px;
-        border: 1px solid var(--border-strong);
-        background: var(--bg-elevated);
-        box-shadow: var(--shadow);
-        overflow: hidden;
-        text-align: left;
-      }
-
-      .window-bar {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        padding: 0.65rem 1rem;
-        background: var(--surface);
-        border-bottom: 1px solid var(--border);
-        font-family: var(--mono);
-        font-size: 0.78rem;
-        color: var(--muted);
-      }
-
-      .window-dots {
-        display: flex;
-        gap: 6px;
-      }
-
-      .window-dots span {
-        width: 10px;
-        height: 10px;
-        border-radius: 50%;
-        background: var(--border-strong);
-      }
-
-      .window-title {
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-      }
-
-      .window-status {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.4rem;
-        color: var(--accent);
-      }
-
-      .screenshot-img {
+      /* Screenshots */
+      .shot {
         display: block;
         width: 100%;
         height: auto;
-      }
-
-      .screenshot-img[hidden] {
-        display: none;
-      }
-
-      /* Fallback CSS App Mockup */
-      .mockup-grid {
-        display: grid;
-        grid-template-columns: 1.45fr 1fr;
-        min-height: 360px;
-      }
-
-      .mockup-grid[hidden] {
-        display: none;
-      }
-
-      .mockup-canvas {
-        position: relative;
-        padding: 1.5rem;
-        border-right: 1px solid var(--border);
-        background-color: var(--code-bg);
-        background-image: radial-gradient(var(--border) 1px, transparent 1px);
-        background-size: 18px 18px;
-        display: flex;
-        flex-direction: column;
-        justify-content: space-between;
-        gap: 1.25rem;
-      }
-
-      .pane-label {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.4rem;
-        font-family: var(--mono);
-        font-size: 0.72rem;
-        font-weight: 600;
-        text-transform: uppercase;
-        letter-spacing: 0.06em;
-        color: var(--muted);
-      }
-
-      .canvas-nodes {
-        display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-        gap: 1rem;
-        align-items: center;
-      }
-
-      .canvas-card {
-        padding: 0.85rem;
-        border-radius: 10px;
-        background: var(--surface);
+        border-radius: var(--radius);
         border: 1px solid var(--border-strong);
+        box-shadow: var(--shadow);
       }
 
-      .canvas-card.accent {
-        border-color: var(--accent-border);
-        background: linear-gradient(180deg, var(--accent-soft), var(--surface));
+      .preview-wrap {
+        margin: clamp(2.5rem, 5vw, 3.75rem) auto 0;
+        max-width: 1080px;
       }
 
-      .canvas-card-title {
-        font-size: 0.85rem;
-        font-weight: 650;
-        margin: 0 0 0.25rem;
+      .tour-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1.7fr) minmax(0, 1fr);
+        align-items: center;
+        gap: clamp(1.25rem, 4vw, 3rem);
       }
 
-      .canvas-card-sub {
-        font-size: 0.76rem;
-        color: var(--muted);
+      .tour-row + .tour-row {
+        margin-top: clamp(2.5rem, 6vw, 4rem);
+      }
+
+      .tour-row:nth-of-type(even) {
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1.7fr);
+      }
+
+      .tour-row:nth-of-type(even) .tour-text {
+        order: -1;
+      }
+
+      .tour-text h3 {
+        margin: 0 0 0.5rem;
+        font-size: 1.3rem;
+        letter-spacing: -0.02em;
+      }
+
+      .tour-text p {
         margin: 0;
-        font-family: var(--mono);
-      }
-
-      .canvas-footer {
-        display: flex;
-        flex-wrap: wrap;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.5rem;
-        font-family: var(--mono);
-        font-size: 0.74rem;
         color: var(--muted);
-      }
-
-      .crdt-pill {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.35rem;
-        padding: 0.2rem 0.55rem;
-        border-radius: 999px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        color: var(--text-secondary);
-      }
-
-      .mockup-side {
-        display: flex;
-        flex-direction: column;
-      }
-
-      .mockup-graph,
-      .mockup-mcp {
-        padding: 1.15rem 1.25rem;
-        flex: 1;
-      }
-
-      .mockup-graph {
-        border-bottom: 1px solid var(--border);
-      }
-
-      .graph-list {
-        list-style: none;
-        padding: 0;
-        margin: 0.75rem 0 0;
-        display: flex;
-        flex-direction: column;
-        gap: 0.5rem;
-      }
-
-      .graph-row {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.5rem;
-        padding: 0.45rem 0.65rem;
-        border-radius: 7px;
-        background: var(--surface);
-        border: 1px solid var(--border);
-        font-size: 0.8rem;
-      }
-
-      .node-tag {
-        font-family: var(--mono);
-        font-size: 0.7rem;
-        padding: 0.1rem 0.4rem;
-        border-radius: 4px;
-        background: var(--code-bg);
-        border: 1px solid var(--border);
-        color: var(--link);
-      }
-
-      .mcp-log {
-        margin: 0.75rem 0 0;
-        padding: 0.75rem;
-        border-radius: 8px;
-        background: var(--code-bg);
-        border: 1px solid var(--border);
-        font-family: var(--mono);
-        font-size: 0.75rem;
-        line-height: 1.55;
-        color: var(--text-secondary);
-      }
-
-      .mcp-ok {
-        color: var(--accent);
       }
 
       /* Sections */
@@ -968,12 +803,12 @@
 
       /* Responsive */
       @media (max-width: 820px) {
-        .mockup-grid {
-          grid-template-columns: 1fr;
+        .tour-row,
+        .tour-row:nth-of-type(even) {
+          grid-template-columns: minmax(0, 1fr);
         }
-        .mockup-canvas {
-          border-right: 0;
-          border-bottom: 1px solid var(--border);
+        .tour-row:nth-of-type(even) .tour-text {
+          order: 0;
         }
         .pillars-grid,
         .step-list {
@@ -987,9 +822,6 @@
         }
         .nav-links .hide-xs {
           display: none;
-        }
-        .canvas-nodes {
-          grid-template-columns: 1fr;
         }
         .dl-row {
           flex-direction: column;
@@ -1005,27 +837,13 @@
     <nav class="site-nav" aria-label="Primary">
       <div class="container nav-inner">
         <a class="brand" href="#top">
-          <span class="brand-mark" aria-hidden="true">
-            <svg
-              width="15"
-              height="15"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2.2"
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            >
-              <rect x="3" y="3" width="8" height="8" rx="2"></rect>
-              <rect x="13" y="13" width="8" height="8" rx="2"></rect>
-              <path d="M11 7h4a2 2 0 0 1 2 2v4"></path>
-            </svg>
-          </span>
+          <img class="brand-mark" src="images/icon.png" alt="" width="26" height="26" />
           <span>cboard</span>
         </a>
         <ul class="nav-links">
+          <li class="hide-xs"><a href="#tour">Tour</a></li>
           <li class="hide-xs"><a href="#features">Features</a></li>
-          <li><a href="#quickstart">MCP Quickstart</a></li>
+          <li><a href="#quickstart">Get started</a></li>
           <li><a href="#downloads">Downloads</a></li>
           <li>
             <a href="https://github.com/codyn06/cboard" rel="noopener noreferrer">GitHub</a>
@@ -1039,15 +857,13 @@
         <div class="container">
           <div class="release-pill" aria-live="polite">
             <span class="release-dot" aria-hidden="true"></span>
-            <span id="hero-release-pill">Rust + SQLite · Latest release</span>
+            <span id="hero-release-pill">Windows, macOS and Linux</span>
           </div>
 
-          <h1>
-            Local-first whiteboards, knowledge graphs, and docs—built for humans and AI agents.
-          </h1>
+          <h1>One workspace for you and your AI agents</h1>
           <p class="hero-sub">
-            Powered by Rust and SQLite for instant offline speed, with a built-in MCP server for AI
-            agents and Loro CRDT sync for zero-friction collaboration.
+            Notebooks, canvases, documents and a project knowledge graph in one desktop app. Your
+            agents connect over MCP and work on the same project, which is stored on your computer.
           </p>
 
           <div class="hero-cta-group">
@@ -1078,86 +894,93 @@
           </div>
 
           <div class="preview-wrap">
-            <div class="window-frame">
-              <div class="window-bar">
-                <div class="window-dots" aria-hidden="true">
-                  <span></span>
-                  <span></span>
-                  <span></span>
-                </div>
-                <div class="window-title">cboard — architecture.db · 127.0.0.1:3847</div>
-                <div class="window-status">
-                  <span class="release-dot" aria-hidden="true"></span>
-                  <span>MCP Ready</span>
-                </div>
-              </div>
-
+            <picture>
+              <source srcset="images/canvas-dark.png" media="(prefers-color-scheme: dark)" />
               <img
-                id="app-screenshot"
-                class="screenshot-img"
-                src="screenshot.png"
-                alt="cboard desktop workspace showing a whiteboard, knowledge graph, and MCP panel"
-                hidden
+                class="shot"
+                src="images/canvas-light.png"
+                alt="The Canvas tab: three phone screens for a hiking app, notes below them, and lists of pages and layers on the left"
+                width="1700"
+                height="1074"
               />
-
-              <div id="app-mockup" class="mockup-grid" aria-label="cboard workspace preview">
-                <div class="mockup-canvas">
-                  <div class="pane-label">Whiteboard Canvas · Loro CRDT</div>
-                  <div class="canvas-nodes">
-                    <div class="canvas-card accent">
-                      <p class="canvas-card-title">Local SQLite Store</p>
-                      <p class="canvas-card-sub">WAL · FTS5 · zero cloud lock-in</p>
-                    </div>
-                    <div class="canvas-card">
-                      <p class="canvas-card-title">AI Agent (MCP)</p>
-                      <p class="canvas-card-sub">23 tools · Streamable HTTP</p>
-                    </div>
-                    <div class="canvas-card">
-                      <p class="canvas-card-title">Docs &amp; ADRs</p>
-                      <p class="canvas-card-sub">Linked to graph nodes</p>
-                    </div>
-                    <div class="canvas-card">
-                      <p class="canvas-card-title">cboard-relay</p>
-                      <p class="canvas-card-sub">cboard://join · offline sync</p>
-                    </div>
-                  </div>
-                  <div class="canvas-footer">
-                    <span class="crdt-pill">2 peers converged · 0 conflicts</span>
-                    <span>offline-safe</span>
-                  </div>
-                </div>
-
-                <div class="mockup-side">
-                  <div class="mockup-graph">
-                    <div class="pane-label">Knowledge Graph</div>
-                    <ul class="graph-list">
-                      <li class="graph-row">
-                        <span>Local-first storage engine</span>
-                        <span class="node-tag">decision</span>
-                      </li>
-                      <li class="graph-row">
-                        <span>CRDT board convergence</span>
-                        <span class="node-tag">requirement</span>
-                      </li>
-                      <li class="graph-row">
-                        <span>Zero-config MCP endpoint</span>
-                        <span class="node-tag">evidence</span>
-                      </li>
-                    </ul>
-                  </div>
-
-                  <div class="mockup-mcp">
-                    <div class="pane-label">MCP Streamable HTTP · /mcp</div>
-                    <div class="mcp-log">
-                      <div><span class="mcp-ok">200</span> query_graph("sync") → 4 nodes</div>
-                      <div><span class="mcp-ok">200</span> apply_ai_board_ops(+3 shapes)</div>
-                      <div><span class="mcp-ok">200</span> submit_contribution(decision)</div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
+            </picture>
           </div>
+        </div>
+      </section>
+
+      <section id="tour" class="block" aria-labelledby="tour-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-eyebrow">Tour</p>
+            <h2 id="tour-heading">What a project holds</h2>
+            <p>
+              Every project has four tabs. Canvas, above, is for screens, shapes and notes. The
+              pictures show a made-up project about a hiking app.
+            </p>
+          </div>
+
+          <article class="tour-row">
+            <picture>
+              <source srcset="images/notebooks-dark.png" media="(prefers-color-scheme: dark)" />
+              <img
+                class="shot"
+                src="images/notebooks-light.png"
+                alt="The Notebooks tab: a grid page with typed text, a highlighted phrase and an ink drawing of a mountain ridge"
+                width="1700"
+                height="1074"
+                loading="lazy"
+              />
+            </picture>
+            <div class="tour-text">
+              <h3>Notebooks</h3>
+              <p>
+                Write and draw on the same page with a pen, highlighter, eraser and text boxes. Pages
+                can be blank, ruled, grid or dotted.
+              </p>
+            </div>
+          </article>
+
+          <article class="tour-row">
+            <picture>
+              <source srcset="images/documents-dark.png" media="(prefers-color-scheme: dark)" />
+              <img
+                class="shot"
+                src="images/documents-light.png"
+                alt="The Documents tab: a plan with headings, bullets and a checklist, under a formatting toolbar"
+                width="1700"
+                height="1074"
+                loading="lazy"
+              />
+            </picture>
+            <div class="tour-text">
+              <h3>Documents</h3>
+              <p>
+                Typed documents with headings, lists, checklists and links. The same tab opens your
+                repository’s Markdown files.
+              </p>
+            </div>
+          </article>
+
+          <article class="tour-row">
+            <picture>
+              <source srcset="images/graph-dark.png" media="(prefers-color-scheme: dark)" />
+              <img
+                class="shot"
+                src="images/graph-light.png"
+                alt="The Graph tab: linked questions, findings, requirements, decisions and tasks, coloured by kind"
+                width="1700"
+                height="1074"
+                loading="lazy"
+              />
+            </picture>
+            <div class="tour-text">
+              <h3>Knowledge graph</h3>
+              <p>
+                Agents record research, decisions, tasks and status here, each with its source, and look
+                them up before they work. You can read, search and filter it; only agents write to it.
+              </p>
+            </div>
+          </article>
         </div>
       </section>
 
@@ -1165,11 +988,8 @@
         <div class="container">
           <div class="section-header">
             <p class="section-eyebrow">Why cboard</p>
-            <h2 id="features-heading">Built for speed, ownership, and agent workflows</h2>
-            <p>
-              One native binary replaces fragmented cloud whiteboards, scattered markdown notes, and
-              brittle agent context scripts.
-            </p>
+            <h2 id="features-heading">Yours, local and open</h2>
+            <p>A native app written in Rust. It needs no account and collects no telemetry.</p>
           </div>
 
           <div class="pillars-grid">
@@ -1190,10 +1010,10 @@
                   <path d="M3 12c0 1.66 4 3 9 3s9-1.34 9-3"></path>
                 </svg>
               </div>
-              <h3>100% Local-First (Rust + SQLite)</h3>
+              <h3>Stays on your computer</h3>
               <p>
-                Instant startup, full offline support, and all data stored in a single local SQLite
-                database—no accounts or cloud lock-in.
+                Projects live in one SQLite database on your disk and work without a connection. cboard
+                itself never calls an AI model.
               </p>
             </article>
 
@@ -1213,11 +1033,11 @@
                   <line x1="12" y1="19" x2="20" y2="19"></line>
                 </svg>
               </div>
-              <h3>AI-Native via MCP</h3>
+              <h3>Built for agents</h3>
               <p>
-                Built-in Streamable HTTP MCP server (22 tools) scoped to your open project with zero
-                token setup, so Claude, Cursor, or Codex can read your knowledge graph, record
-                notes, and draw directly on boards.
+                A built-in MCP server with 20 tools lets Claude Code, Codex, Cursor and others read the
+                graph, record decisions, and edit notebooks and canvases. It accepts connections from
+                your computer only and needs no token.
               </p>
             </article>
 
@@ -1240,11 +1060,10 @@
                   <line x1="15.41" y1="6.51" x2="8.59" y2="10.49"></line>
                 </svg>
               </div>
-              <h3>Live + Offline Collaboration</h3>
+              <h3>Works together, even offline</h3>
               <p>
-                Share any project with a <code>cboard://join</code> invite link. Powered by Loro
-                CRDTs—edit simultaneously or offline and converge automatically with zero manual
-                pulls.
+                Share a project with a <code>cboard://join</code> link. Edits made at the same time or
+                offline merge on their own when the computers reconnect.
               </p>
             </article>
 
@@ -1266,10 +1085,10 @@
                   <line x1="6" y1="17.5" x2="6.01" y2="17.5"></line>
                 </svg>
               </div>
-              <h3>Open Source &amp; Self-Hostable</h3>
+              <h3>Open source</h3>
               <p>
-                Free desktop app, CLI, and a lightweight <code>cboard-relay</code> binary you can
-                host on a $0/month VM.
+                The app, the command-line tool and the <code>cboard-relay</code> sync server are free
+                under the MIT license. Run the relay yourself, or use one you trust.
               </p>
             </article>
           </div>
@@ -1279,16 +1098,17 @@
       <section id="quickstart" class="block" aria-labelledby="quickstart-heading">
         <div class="container">
           <div class="section-header">
-            <p class="section-eyebrow">Quickstart</p>
-            <h2 id="quickstart-heading">Up and running in under a minute</h2>
+            <p class="section-eyebrow">Setup</p>
+            <h2 id="quickstart-heading">Get started</h2>
             <p>
-              Use the native desktop app for everyday visual work, or run the headless CLI for
-              terminals, scripts, and CI environments.
+              Most people want the desktop app. It comes with the command-line tool, which sets up your
+              agents: turn on <strong>Keep the cboard command up to date</strong> in Settings. To run
+              the server without the app, download the tool by itself.
             </p>
           </div>
 
           <div class="quickstart-card">
-            <div class="tablist" role="tablist" aria-label="Quickstart mode">
+            <div class="tablist" role="tablist" aria-label="Desktop app or command line">
               <button
                 id="tab-desktop"
                 class="tab-btn"
@@ -1308,7 +1128,7 @@
                 aria-controls="panel-cli"
                 tabindex="-1"
               >
-                CLI + MCP
+                Command line
               </button>
             </div>
 
@@ -1319,23 +1139,23 @@
                   <h3>Download</h3>
                   <p>
                     Grab the native installer for Windows (<code>.msi</code>), macOS
-                    (<code>.dmg</code>), or Linux (<code>.AppImage</code>).
+                    (<code>.dmg</code>), or Linux (<code>.AppImage</code>, <code>.deb</code>).
                   </p>
                 </li>
                 <li class="step-item">
                   <span class="step-num">2</span>
                   <h3>Install</h3>
                   <p>
-                    Run the installer. All projects, boards, and graph data live locally in SQLite
-                    with zero account setup.
+                    Run it. The downloads are not code-signed yet, so your system may
+                    <a href="#unsigned">warn you first</a>.
                   </p>
                 </li>
                 <li class="step-item">
                   <span class="step-num">3</span>
-                  <h3>Launch</h3>
+                  <h3>Open a project</h3>
                   <p>
-                    Open cboard. Closing the window keeps it in the system tray so your local MCP
-                    server stays reachable at <code>127.0.0.1:3847/mcp</code>.
+                    Closing the window keeps cboard in the system tray, so your agents stay connected at
+                    <code>127.0.0.1:3847/mcp</code>.
                   </p>
                 </li>
               </ol>
@@ -1343,8 +1163,8 @@
               <div class="snippet-stack">
                 <div>
                   <p class="snippet-label">
-                    <span>Connect an AI client to the Desktop App (<code>.mcp.json</code>)</span>
-                    <span class="snippet-hint">Desktop default port: 3847</span>
+                    <span>Connect an agent (<code>.mcp.json</code>)</span>
+                    <span class="snippet-hint">Uses the project open in the app</span>
                   </p>
                   <div class="code-block">
                     <pre><code id="code-desktop-mcp">{
@@ -1359,7 +1179,7 @@
                       class="copy-btn"
                       type="button"
                       data-copy-target="code-desktop-mcp"
-                      aria-label="Copy Desktop App .mcp.json configuration"
+                      aria-label="Copy the .mcp.json configuration for the desktop app"
                     >
                       Copy
                     </button>
@@ -1372,19 +1192,16 @@
               <div class="snippet-stack">
                 <div>
                   <p class="snippet-label">
-                    <span>1. Start the local HTTP + MCP server</span>
-                    <span class="snippet-hint"
-                      >CLI default port: 3847, as Desktop (pass --project &lt;id-or-name&gt; for
-                      headless MCP, or --port N if Desktop is already running)</span
-                    >
+                    <span>1. Connect Claude Code, Antigravity and Codex</span>
+                    <span class="snippet-hint">Once per computer; add --dry-run to preview</span>
                   </p>
                   <div class="code-block">
-                    <pre><code id="code-cli-serve">cboard serve --open</code></pre>
+                    <pre><code id="code-cli-setup">cboard setup</code></pre>
                     <button
                       class="copy-btn"
                       type="button"
-                      data-copy-target="code-cli-serve"
-                      aria-label="Copy cboard serve command"
+                      data-copy-target="code-cli-setup"
+                      aria-label="Copy the setup command"
                     >
                       Copy
                     </button>
@@ -1393,15 +1210,51 @@
 
                 <div>
                   <p class="snippet-label">
-                    <span>2. Point Claude, Cursor, or Codex at <code>.mcp.json</code></span>
-                    <span class="snippet-hint">Uses Streamable HTTP at /mcp</span>
+                    <span>2. Link a repository to a project</span>
+                    <span class="snippet-hint">Run it in each repository</span>
+                  </p>
+                  <div class="code-block">
+                    <pre><code id="code-cli-init">cboard init</code></pre>
+                    <button
+                      class="copy-btn"
+                      type="button"
+                      data-copy-target="code-cli-init"
+                      aria-label="Copy the init command"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p class="snippet-label">
+                    <span>3. No desktop app? Run the server yourself</span>
+                    <span class="snippet-hint">Same port as the app: 3847</span>
+                  </p>
+                  <div class="code-block">
+                    <pre><code id="code-cli-serve">cboard serve</code></pre>
+                    <button
+                      class="copy-btn"
+                      type="button"
+                      data-copy-target="code-cli-serve"
+                      aria-label="Copy the serve command"
+                    >
+                      Copy
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <p class="snippet-label">
+                    <span>Other MCP clients (<code>.mcp.json</code>)</span>
+                    <span class="snippet-hint">Runs the command-line tool over stdio</span>
                   </p>
                   <div class="code-block">
                     <pre><code id="code-cli-mcp">{
   "mcpServers": {
     "cboard": {
-      "type": "http",
-      "url": "http://127.0.0.1:3847/mcp"
+      "command": "cboard",
+      "args": ["mcp"]
     }
   }
 }</code></pre>
@@ -1409,7 +1262,7 @@
                       class="copy-btn"
                       type="button"
                       data-copy-target="code-cli-mcp"
-                      aria-label="Copy CLI .mcp.json configuration"
+                      aria-label="Copy the .mcp.json configuration for the command-line tool"
                     >
                       Copy
                     </button>
@@ -1424,11 +1277,11 @@
       <section id="downloads" class="block" aria-labelledby="downloads-heading">
         <div class="container">
           <div class="section-header">
-            <p class="section-eyebrow">Downloads &amp; Verification</p>
-            <h2 id="downloads-heading">All platforms, CLI, and self-hosted relay</h2>
+            <p class="section-eyebrow">Downloads</p>
+            <h2 id="downloads-heading">All downloads</h2>
             <p>
-              Direct binaries published from GitHub Actions with SHA-256 checksums for every
-              artifact.
+              Built by GitHub Actions from the public source. SHA256SUMS.txt lists a checksum for every
+              file.
             </p>
           </div>
 
@@ -1454,37 +1307,36 @@
             <div class="dl-group">
               <div class="dl-group-head">
                 <h3>Desktop App</h3>
-                <span>Native Tauri app with system tray &amp; embedded UI</span>
+                <span>The app, with its server built in</span>
               </div>
               <ul id="dl-desktop" class="dl-rows"></ul>
             </div>
 
             <div class="dl-group">
               <div class="dl-group-head">
-                <h3>Headless CLI</h3>
-                <span>Standalone <code>cboard</code> binary for terminals &amp; automation</span>
+                <h3>Command-line tool</h3>
+                <span>The <code>cboard</code> command: agent setup, code sync and a server</span>
               </div>
               <ul id="dl-cli" class="dl-rows"></ul>
             </div>
 
             <div class="dl-group">
               <div class="dl-group-head">
-                <h3>Self-Hosted Relay</h3>
-                <span>Lightweight <code>cboard-relay</code> binary for CRDT sync</span>
+                <h3>Relay</h3>
+                <span>The <code>cboard-relay</code> server that syncs shared projects</span>
               </div>
               <ul id="dl-relay" class="dl-rows"></ul>
             </div>
           </div>
 
-          <details class="security-note">
+          <details id="unsigned" class="security-note">
             <summary>
-              <span>Unsigned binary notice (Windows SmartScreen &amp; macOS Gatekeeper)</span>
+              <span>If Windows or macOS warns you about the download</span>
               <span aria-hidden="true">▾</span>
             </summary>
             <div class="security-note-body">
               <p>
-                Early open-source releases are built transparently on GitHub Actions without a paid
-                code-signing certificate. You can verify any download against
+                The downloads are not code-signed yet. You can check any file against
                 <code>SHA256SUMS.txt</code>.
               </p>
               <p>
@@ -1505,7 +1357,12 @@
     <footer>
       <div class="container footer-inner">
         <div class="footer-links">
-          <a href="https://github.com/codyn06/cboard" rel="noopener noreferrer">GitHub Repo</a>
+          <a href="https://github.com/codyn06/cboard" rel="noopener noreferrer">GitHub</a>
+          <a
+            href="https://github.com/codyn06/cboard/blob/main/docs/guides/using-cboard.md"
+            rel="noopener noreferrer"
+            >User guide</a
+          >
           <a href="https://github.com/codyn06/cboard/releases" rel="noopener noreferrer"
             >Releases</a
           >
@@ -1514,7 +1371,7 @@
           >
         </div>
         <p class="footer-privacy">
-          No telemetry. No accounts required. Your data stays on your device.
+          No account. No telemetry. cboard sends a project to a relay only when you share it.
         </p>
       </div>
     </footer>
@@ -1543,10 +1400,20 @@
               filename: "cboard-macos-aarch64.dmg",
             },
             {
+              os: "macos",
+              label: "macOS Installer (Intel)",
+              filename: "cboard-macos-x86_64.dmg",
+            },
+            {
               os: "linux",
               label: "Linux AppImage (x86_64)",
               ctaLabel: "Download for Linux",
               filename: "cboard-linux-x86_64.AppImage",
+            },
+            {
+              os: "linux",
+              label: "Linux Debian package (x86_64)",
+              filename: "cboard-linux-x86_64.deb",
             },
           ],
           cli: [
@@ -1628,7 +1495,8 @@
             const matched = assetMap[entry.filename];
             const href = (matched && matched.url) || fallbackAssetUrl(entry.filename);
             const sizeLabel = matched && matched.size ? " · " + formatBytes(matched.size) : "";
-            const isRec = Boolean(highlightDetected && detectedOS && entry.os === detectedOS);
+            // Only the entry the hero button uses (it has a ctaLabel) is recommended.
+            const isRec = Boolean(highlightDetected && entry.ctaLabel && entry.os === detectedOS);
 
             const li = document.createElement("li");
             li.className = isRec ? "dl-row is-recommended" : "dl-row";
@@ -1676,7 +1544,7 @@
           if (heroPill) {
             heroPill.textContent = tag
               ? "Latest release · " + tag
-              : "Rust + SQLite · Latest release";
+              : "Windows, macOS and Linux";
           }
 
           if (heroCta && heroCtaLabel && heroCtaFilename) {
@@ -1754,18 +1622,6 @@
             });
         }
 
-        // Screenshot auto-detection: show web-downloader/screenshot.png if present
-        const screenshotImg = document.getElementById("app-screenshot");
-        const appMockup = document.getElementById("app-mockup");
-        if (screenshotImg && appMockup) {
-          const probe = new Image();
-          probe.onload = function () {
-            screenshotImg.hidden = false;
-            appMockup.hidden = true;
-          };
-          probe.src = "screenshot.png";
-        }
-
         // Interactive Quickstart Tabs (click + arrow keys)
         const tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
         function activateTab(tab) {
@@ -1796,6 +1652,14 @@
             }
           });
         });
+
+        const unsignedLink = document.querySelector('a[href="#unsigned"]');
+        const unsignedNote = document.getElementById("unsigned");
+        if (unsignedLink && unsignedNote) {
+          unsignedLink.addEventListener("click", function () {
+            unsignedNote.open = true;
+          });
+        }
 
         // One-click Copy buttons
         const copyButtons = document.querySelectorAll("[data-copy-target]");

@@ -12,10 +12,10 @@ Instead, report vulnerabilities privately through [GitHub Security Advisories](h
 
 - A description of the issue and potential impact
 - Steps to reproduce or a minimal proof of concept
-- Any affected versions, platforms, or components (`cboard-desktop`, `cboard-server`, `cboard-cli`, `cboard-relay`, `apps/web`, or `cboard-context`)
+- Any affected versions, platforms, or components (`cboard-desktop-gpui`, `cboard-server`, `cboard-cli`, `cboard-relay`, or `cboard-context`)
 
 ## Local security model
 
 - **Local-first by default:** cboard binds to loopback (`127.0.0.1`) and stores user data in a local SQLite database without cloud accounts.
-- **DNS-rebinding and cross-origin protection:** Browser API mutations validate `Host`, `Origin`/`Sec-Fetch-Site`, HttpOnly `SameSite=Strict` cookies, and CSRF headers (`x-cboard-csrf`). The unauthenticated `/mcp` endpoint enforces loopback `Host` and `Origin` validation to block malicious browser tabs from calling local MCP tools.
-- **Active-project scoping:** Local MCP clients on `/mcp` can only access the single project currently open in the cboard UI (or pinned via `cboard serve --project`).
+- **DNS-rebinding and cross-origin protection:** API mutations validate `Host`, `Origin`/`Sec-Fetch-Site`, HttpOnly `SameSite=Strict` cookies, and CSRF headers (`x-cboard-csrf`). The unauthenticated `/mcp` endpoint enforces loopback `Host` and `Origin` validation to block malicious browser tabs from calling local MCP tools.
+- **Active-project scoping:** Local MCP clients on `/mcp` can only access the single project currently open in the desktop app (or pinned via `cboard serve --project`).

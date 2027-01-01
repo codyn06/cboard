@@ -3,8 +3,8 @@
 //! already validated against the definition's `inputSchema` (`schema::validate`).
 
 use super::{
-    budget::{cut_text, fit_budget, fit_list, fits_budget, shrink_node_body, List, BUDGET},
-    fail_result, ok_result, tools_board, tools_journal, ToolFail,
+    budget::{cut_text, fit_budget, fit_list, fit_node, fit_nodes, fits_budget, List, BUDGET},
+    fail_result, ok_result, ToolFail,
 };
 use crate::{
     app::AppState,
@@ -18,26 +18,29 @@ use base64::{
 };
 use cboard_core::ids::Id;
 use cboard_core::{
+    graph::freshness::{classify, SyncStatus},
+    graph::pack::DEFAULT_TOKEN_BUDGET,
     graph::registry::{registry, KNOWLEDGE_LAYERS},
-    policy::{Action, Surface},
+    policy::Action,
     text::utf16_len,
 };
 use cboard_storage::{
     access::{self, Principal},
     graph::{
         contributions::get_contribution_status,
-        read::{GraphQuery, Reader},
+        read::{change_cursor_after, GraphQuery, Reader},
         GResult,
     },
+    workspaces,
 };
 use rusqlite::OptionalExtension;
 use serde_json::{json, Map, Value};
+use std::process::{Command, Stdio};
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 /// A tool result over this many bytes is replaced by a "narrow the request" notice.
 const RESULT_LIMIT: usize = 90_000;
-/// Board and journal results may be larger: 10 journal entries of 20,000 characters fit.
-const BOARD_RESULT_LIMIT: usize = 1024 * 1024;
 const SEARCH_BODY_LIMIT: usize = 300;
 const DEFAULT_QUERY_LIMIT: i64 = 20;
 
@@ -237,13 +240,16 @@ pub async fn call(
     };
     // The guide is the one tool without a project.
     if name == "graph_guide" {
-        return ok_result(&GUIDE, result_limit(name));
+        return ok_result(&GUIDE, RESULT_LIMIT);
     }
     let id = match resolve_project(st, binding).await {
         Ok(id) => id,
         Err(f) => return fail_result(&f),
     };
     let p = principal;
+    if name == "inspect_ui_frame" && flag(&a, "picture") {
+        return super::tools_scene::picture::call(st, p, id, a, RESULT_LIMIT).await;
+    }
     let out = match name {
         "whoami" => whoami(st, id).await,
         "get_project" => get_project(st, p, id, a).await,
@@ -257,44 +263,18 @@ pub async fn call(
         "get_contribution_status" => contribution_status(st, p, id, a).await,
         "graph_health" => graph_health(st, p, id, a).await,
         "render_view" => render_view(st, p, id, a).await,
-        "list_boards" => tools_board::list_boards(st, p, id, a).await,
-        "read_human_board" => tools_board::read_board(st, p, id, a, Surface::Human).await,
-        "read_ai_board" => tools_board::read_board(st, p, id, a, Surface::Ai).await,
-        "render_board_snapshot" => tools_board::render_board_snapshot(st, p, id, a).await,
-        "create_ai_board" => tools_board::create_ai_board(st, p, id, a).await,
-        "apply_ai_board_ops" => tools_board::apply_ai_board_ops(st, p, id, a).await,
-        "list_journal_entries" => tools_journal::list_journal_entries(st, p, id, a).await,
-        "add_journal_entry" => tools_journal::add_journal_entry(st, p, id, a).await,
-        "update_journal_entry" => tools_journal::update_journal_entry(st, p, id, a).await,
         "query_scene" => super::tools_scene::query_scene(st, p, id, a).await,
         "read_scene_node" => super::tools_scene::read_scene_node(st, p, id, a).await,
         "write_scene_ops" => super::tools_scene::write_scene_ops(st, p, id, a).await,
         "get_design_tokens" => super::tools_scene::get_design_tokens(st, p, id, a).await,
         "inspect_ui_frame" => super::tools_scene::inspect_ui_frame(st, p, id, a).await,
+        "graph_pack" => graph_pack(st, p, id, a).await,
+        "impacted_tests" => impacted_tests(st, p, id, a).await,
         other => Err(ToolFail::internal(format!("tool {other} has no handler"))),
     };
     match out {
-        Ok(data) => ok_result(&data, result_limit(name)),
+        Ok(data) => ok_result(&data, RESULT_LIMIT),
         Err(f) => fail_result(&f),
-    }
-}
-
-fn result_limit(name: &str) -> usize {
-    const BOARD_TOOLS: [&str; 9] = [
-        "list_boards",
-        "read_human_board",
-        "read_ai_board",
-        "render_board_snapshot",
-        "create_ai_board",
-        "apply_ai_board_ops",
-        "list_journal_entries",
-        "add_journal_entry",
-        "update_journal_entry",
-    ];
-    if BOARD_TOOLS.contains(&name) {
-        BOARD_RESULT_LIMIT
-    } else {
-        RESULT_LIMIT
     }
 }
 
@@ -342,17 +322,17 @@ fn graph_query(a: &Args) -> GraphQuery {
         node_id: uuid(a, "node_id"),
         depth: int(a, "depth"),
         limit: int(a, "limit"),
-        cursor: uuid(a, "cursor"),
+        cursor: text(a, "cursor"),
         relations: strings(a, "relations"),
         direction: text(a, "direction"),
         include_inactive: flag(a, "include_inactive"),
+        lifecycles: strings(a, "lifecycles"),
         since: int(a, "since"),
         derivations: strings(a, "derivations"),
         client_key: text(a, "client_key"),
         namespace: text(a, "namespace"),
         incident_edges: flag(a, "incident_edges"),
-        // Skeleton reads are HTTP-only (#312); MCP keeps full reads within its tool budget.
-        skeleton: false,
+        skeleton: a.get("fields").is_some_and(|f| f == "skeleton"),
     }
 }
 
@@ -372,7 +352,8 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> O
     {
         q.layers = Some(KNOWLEDGE_LAYERS.iter().map(|l| (*l).to_owned()).collect());
     }
-    let mut result = read(st, p, id, move |r| r.query_graph(&q)).await?;
+    let (mut result, demoted) =
+        read_synced(st, p, id, &a, move |r| r.query_graph_ranked(&q)).await?;
     if searching {
         for n in result["nodes"].as_array_mut().into_iter().flatten() {
             let body = n["body"].as_str().unwrap_or_default();
@@ -382,7 +363,135 @@ async fn query_graph(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> O
             }
         }
     }
-    Ok(fit_budget(result, incident))
+    Ok(fit_budget(result, incident, &demoted))
+}
+
+/// `read` for a tool that takes `head_commit`: a usable one adds `sync_status` to the result.
+/// `f` returns the result and whatever else the handler needs.
+async fn read_synced<T: Send + 'static>(
+    st: &Arc<AppState>,
+    principal: Principal,
+    project: String,
+    a: &Args,
+    f: impl FnOnce(&Reader<'_>) -> GResult<(Value, T)> + Send + 'static,
+) -> Result<(Value, T), ToolFail> {
+    let head = text(a, "head_commit")
+        .map(|h| h.to_ascii_lowercase())
+        .filter(|h| (7..=40).contains(&h.len()) && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    let (mut result, extra, synced, project) = read(st, principal, project, move |r| {
+        let (result, extra) = f(r)?;
+        let synced = match head {
+            Some(head) => synced_commit(r)?.map(|synced| (synced, head)),
+            None => None,
+        };
+        Ok((result, extra, synced, r.project_id().to_owned()))
+    })
+    .await?;
+    if let Some((synced, head)) = synced {
+        if let Some(status) = sync_status(st, project, synced, head).await? {
+            result["sync_status"] = status.as_str().into();
+        }
+    }
+    Ok((result, extra))
+}
+
+async fn graph_pack(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let target = text(&a, "target").unwrap_or_default();
+    let budget = int(&a, "token_budget").map_or(DEFAULT_TOKEN_BUDGET, |n| n as usize);
+    let (result, ()) = read_synced(st, p, id, &a, move |r| {
+        Ok((r.graph_pack(&target, budget)?, ()))
+    })
+    .await?;
+    Ok(result)
+}
+
+async fn impacted_tests(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
+    let paths = strings(&a, "paths").unwrap_or_default();
+    let symbols = strings(&a, "symbols").unwrap_or_default();
+    if paths.is_empty() && symbols.is_empty() {
+        return Err(invalid_request("Give a non-empty paths or symbols."));
+    }
+    let (result, ()) = read_synced(st, p, id, &a, move |r| {
+        Ok((r.impacted_tests(&paths, &symbols)?, ()))
+    })
+    .await?;
+    Ok(result)
+}
+
+/// The commit of the synced code graph; None without a repository node the caller may read.
+fn synced_commit(r: &Reader<'_>) -> GResult<Option<String>> {
+    let found = r.query_graph(&GraphQuery {
+        types: Some(vec!["repository".to_owned()]),
+        layers: Some(vec!["project_context".to_owned()]),
+        limit: Some(1),
+        ..Default::default()
+    })?;
+    Ok(found["nodes"][0]["provenance"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find_map(|p| p["commit"].as_str())
+        .map(str::to_owned))
+}
+
+/// Compares the synced commit with the caller's `HEAD`. Ancestry comes from Git in the project's
+/// bound workspace root (linked worktrees share its objects); both arguments are hex SHAs.
+async fn sync_status(
+    st: &Arc<AppState>,
+    project: String,
+    synced: String,
+    head: String,
+) -> Result<Option<SyncStatus>, ToolFail> {
+    blocking(st, move |st| {
+        Ok(classify(&synced, &head, || {
+            let conn = st.db.reader().ok()?;
+            let root = workspaces::get_root(&conn, &project).ok()??;
+            drop(conn);
+            is_ancestor(&root, &synced, &head)
+        }))
+    })
+    .await
+}
+
+/// `git merge-base --is-ancestor`, killed after 1.5 s; None when Git cannot tell.
+fn is_ancestor(root: &str, synced: &str, head: &str) -> Option<bool> {
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex(synced) || !hex(head) {
+        return None;
+    }
+    let mut command = Command::new("git");
+    command
+        .args(["merge-base", "--is-ancestor", synced, head])
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command.spawn().ok()?;
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return match status.code() {
+                    Some(0) => Some(true),
+                    Some(1) => Some(false),
+                    _ => None,
+                }
+            }
+            Ok(None) if started.elapsed() < Duration::from_millis(1500) => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
 }
 
 fn ids_of(result: &Value, key: &str) -> Vec<String> {
@@ -395,25 +504,22 @@ fn ids_of(result: &Value, key: &str) -> Vec<String> {
 }
 
 async fn get_graph_node(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
-    let node = uuid(&a, "node_id").unwrap_or_default();
     let (cursor, inactive) = (uuid(&a, "edge_cursor"), flag(&a, "include_inactive"));
+    let many = strings(&a, "node_ids");
+    let node = match (uuid(&a, "node_id"), many) {
+        (Some(node), None) => node,
+        (None, Some(ids)) if cursor.is_none() => {
+            let r = read(st, p, id, move |r| r.get_nodes(&ids, inactive)).await?;
+            return Ok(fit_nodes(r));
+        }
+        (None, Some(_)) => return Err(invalid_request("Give edge_cursor only with node_id.")),
+        _ => return Err(invalid_request("Give exactly one of node_id or node_ids.")),
+    };
     let r = read(st, p, id, move |r| {
         r.get_node(&node, cursor.as_deref(), inactive)
     })
     .await?;
-    let ids = ids_of(&r, "edges");
-    let at = |n: usize| ids.get(n - 1).cloned().unwrap_or_default();
-    Ok(fit_list(
-        r,
-        &List {
-            key: "edges",
-            notice:
-                "Edges trimmed to fit the size budget; continue with nextEdgeCursor as edge_cursor.",
-            cursor_field: Some("nextEdgeCursor"),
-            cursor_at: Some(&at),
-            shrink: Some(&shrink_node_body),
-        },
-    ))
+    Ok(fit_node(r, BUDGET))
 }
 
 async fn query_graph_edges(st: &Arc<AppState>, p: Principal, id: String, a: Args) -> Out {
@@ -493,7 +599,11 @@ async fn graph_changed_since(st: &Arc<AppState>, p: Principal, id: String, a: Ar
         .into();
     }
     let head = r["head"].as_i64().unwrap_or(0);
-    let at = |n: usize| format!("{head}:{}", offset + n);
+    let changes = r["changes"].as_array().cloned().unwrap_or_default();
+    let at = |n: usize| {
+        let at = i64::try_from(offset.saturating_add(n)).unwrap_or(i64::MAX);
+        change_cursor_after(head, at, n.checked_sub(1).and_then(|i| changes.get(i)))
+    };
     Ok(fit_list(
         r,
         &List {
@@ -628,8 +738,8 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        // 22 graph/board/journal tools plus 5 scene tools (M2).
-        assert_eq!(names.len(), 27);
+        // 13 graph tools, 5 scene tools and 2 pack tools.
+        assert_eq!(names.len(), 20);
         assert!(!names.contains(&"list_projects"));
         for t in definitions() {
             assert!(t["inputSchema"]["type"] == "object", "{}", t["name"]);

@@ -118,8 +118,7 @@ pub fn palette(mode: AppThemeMode) -> Palette {
             graph: hex(0xfb923c),
         },
         AppThemeMode::Light => Palette {
-            // The web client's light tokens (index.html :root, design Frame 1). text_3 is the
-            // web's muted-heading slate, not the frame's #94a3b8, which is too faint to read.
+            // Design Frame 1, except text_3: the frame's #94a3b8 is too faint to read.
             bg_app: hex(0xf1f5f9),
             surface: hex(0xffffff),
             surface_sidebar: hex(0xf8fafc),
@@ -155,6 +154,18 @@ pub fn palette(mode: AppThemeMode) -> Palette {
 /// its styled text under a clear-text field, and an opaque highlight would hide that text.
 pub fn selection_color(p: &Palette) -> Hsla {
     p.accent.alpha(0.35)
+}
+
+/// Darkens `live` green on light surfaces so small badge text meets 4.5:1 contrast.
+pub fn live_on(live: Hsla, background: Hsla) -> Hsla {
+    if background.l > 0.5 {
+        Hsla {
+            l: live.l * 0.7,
+            ..live
+        }
+    } else {
+        live
+    }
 }
 
 /// Synchronize `gpui-component`'s global `Theme` with our Ash Dark or Neutral Light palette.
@@ -250,62 +261,6 @@ mod tests {
         }
     }
 
-    /// The value of a CSS custom property in the web client's light token block.
-    fn web_token(name: &str) -> u32 {
-        const CSS: &str = include_str!("../../cboard-web/index.html");
-        let light = CSS
-            .split("[data-theme=\"light\"]")
-            .nth(1)
-            .expect("light block");
-        let (_, rest) = light.split_once(&format!("--{name}:")).expect(name);
-        let value = rest
-            .split(';')
-            .next()
-            .unwrap()
-            .trim()
-            .trim_start_matches('#');
-        let value = if value.len() == 3 {
-            value.chars().flat_map(|c| [c, c]).collect::<String>()
-        } else {
-            value.to_owned()
-        };
-        u32::from_str_radix(&value, 16).expect(name)
-    }
-
-    #[test]
-    fn light_palette_matches_the_web_clients_tokens() {
-        let p = palette(AppThemeMode::Light);
-        for (name, got) in [
-            ("bg-app", p.bg_app),
-            ("surface", p.surface),
-            ("surface-sidebar", p.surface_sidebar),
-            ("surface-2", p.surface_2),
-            ("surface-3", p.surface_3),
-            ("border", p.border),
-            ("border-strong", p.border_strong),
-            ("text", p.text),
-            ("text-2", p.text_2),
-            ("accent", p.accent),
-            ("accent-hover", p.accent_hover),
-            ("accent-soft", p.accent_soft),
-            ("accent-text", p.accent_text),
-            ("focus-ring", p.focus_ring),
-            ("info", p.info),
-            ("info-soft", p.info_soft),
-            ("live", p.live),
-            ("warn", p.warn),
-            ("warn-soft", p.warn_soft),
-            ("danger", p.danger),
-            ("offline", p.offline),
-            ("canvas", p.canvas),
-            ("notebooks", p.notebooks),
-            ("documents", p.documents),
-            ("graph", p.graph),
-        ] {
-            assert_eq!(got, hex(web_token(name)), "--{name}");
-        }
-    }
-
     #[test]
     fn theme_mode_toggles_and_parses() {
         assert_eq!(AppThemeMode::AshDark.toggle(), AppThemeMode::Light);
@@ -336,5 +291,14 @@ mod tests {
                 rgba.b
             );
         }
+    }
+
+    #[test]
+    fn live_on_light_surface_darkens_for_contrast() {
+        let light = palette(AppThemeMode::Light);
+        let dark = palette(AppThemeMode::AshDark);
+        let on_light = live_on(light.live, light.surface_2);
+        assert!(on_light.l < light.live.l);
+        assert_eq!(live_on(dark.live, dark.surface_2), dark.live);
     }
 }

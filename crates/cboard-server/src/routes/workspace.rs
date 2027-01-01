@@ -22,12 +22,16 @@ use cboard_storage::{
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
-    sync::Mutex,
-    time::UNIX_EPOCH,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Mutex, MutexGuard,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 /// Largest file the API reads or writes (decoded UTF-8 text for a write).
@@ -38,6 +42,10 @@ const PUT_BODY_MAX: usize = 7 * 1024 * 1024;
 pub(crate) const LIST_MAX: usize = 5000;
 /// Bytes read from each listed file to find its title.
 const TITLE_SCAN: u64 = 4096;
+/// Titles remembered at most, over all projects.
+const TITLES_MAX: usize = 20_000;
+/// A file changed more recently than this is not remembered: clocks of files are coarse.
+const SETTLED: Duration = Duration::from_secs(2);
 /// Folder levels below a section folder that the listing descends.
 const MAX_DEPTH: usize = 32;
 /// `.md` paths collected before the walk stops; below it, sort-then-cap is exact.
@@ -340,25 +348,102 @@ pub async fn clear_root(call: &mut Call, project: &str) -> ApiResult<Reply> {
     Ok(Reply::ok(json!({ "root": Value::Null })))
 }
 
-/// The first `# ` heading within the first bytes of a file, else the file name.
-fn title_of(file: &Path) -> String {
-    let fallback = || {
-        file.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    let mut head = Vec::new();
-    let read = fs::File::open(file).and_then(|f| f.take(TITLE_SCAN).read_to_end(&mut head));
-    if read.is_err() {
-        return fallback();
+/// Titles of listed files, so that a listing opens only the files that changed.
+#[derive(Default)]
+pub(crate) struct Titles {
+    /// By file path. The lock is never held while a file is read.
+    known: Mutex<HashMap<PathBuf, Title>>,
+    /// Files opened so far.
+    opened: AtomicU64,
+}
+
+/// A title, and the size and change time of the file it was read from.
+struct Title {
+    len: u64,
+    modified: SystemTime,
+    title: String,
+}
+
+impl Titles {
+    /// The title of `file`, whose metadata is `md`.
+    /// INV: a file with the same path, size and change time is not opened again, unless it changed
+    /// so shortly before it was read that a second change could carry the same time.
+    pub(crate) fn of(&self, file: &Path, md: &fs::Metadata) -> String {
+        let len = md.len();
+        let modified = md.modified().ok();
+        if let Some(known) = self.known().get(file) {
+            if known.len == len && Some(known.modified) == modified {
+                return known.title.clone();
+            }
+        }
+        // Judged before the read: a change made during or after it then has a later time.
+        let settled = modified.filter(|m| {
+            SystemTime::now()
+                .duration_since(*m)
+                .is_ok_and(|age| age >= SETTLED)
+        });
+        self.opened.fetch_add(1, Ordering::Relaxed);
+        let read = title_of(file);
+        // A failed read is tried again next time.
+        let remember = settled.filter(|_| read.is_ok());
+        let title = read.unwrap_or_else(|_| file_name(file));
+        let mut known = self.known();
+        match remember {
+            Some(modified) => {
+                if known.len() >= TITLES_MAX && !known.contains_key(file) {
+                    // shortcut: start over when full; evict by last use if that is ever felt.
+                    known.clear();
+                }
+                let entry = Title {
+                    len,
+                    modified,
+                    title: title.clone(),
+                };
+                known.insert(file.to_path_buf(), entry);
+            }
+            None => {
+                known.remove(file);
+            }
+        }
+        title
     }
+
+    /// Forgets the files under `root` that are not in `listed`.
+    fn keep(&self, root: &Path, listed: &HashSet<PathBuf>) {
+        self.known()
+            .retain(|file, _| !file.starts_with(root) || listed.contains(file));
+    }
+
+    fn known(&self) -> MutexGuard<'_, HashMap<PathBuf, Title>> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn opened(&self) -> u64 {
+        self.opened.load(Ordering::Relaxed)
+    }
+}
+
+fn file_name(file: &Path) -> String {
+    file.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// The first `# ` heading within the first bytes of a file, else the file name.
+fn title_of(file: &Path) -> io::Result<String> {
+    let mut head = Vec::new();
+    fs::File::open(file)?
+        .take(TITLE_SCAN)
+        .read_to_end(&mut head)?;
     let text = String::from_utf8_lossy(&head);
-    text.trim_start_matches('\u{feff}')
+    Ok(text
+        .trim_start_matches('\u{feff}')
         .lines()
         .find_map(|l| l.strip_prefix("# ").map(str::trim))
         .filter(|t| !t.is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(fallback)
+        .unwrap_or_else(|| file_name(file)))
 }
 
 /// Every `.md` file under a section folder, as request paths. Links are never followed,
@@ -423,6 +508,7 @@ pub async fn list(call: &mut Call, project: &str) -> ApiResult<Reply> {
         paths.sort();
         let truncated = stopped || paths.len() > LIST_MAX;
         paths.truncate(LIST_MAX);
+        let mut listed = HashSet::with_capacity(paths.len());
         let entries: Vec<Value> = paths
             .into_iter()
             .filter_map(|(section, path)| {
@@ -433,15 +519,18 @@ pub async fn list(call: &mut Call, project: &str) -> ApiResult<Reply> {
                     .ok()
                     .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                     .map_or(0, |d| d.as_millis() as u64);
+                let title = st.titles.of(&file, &md);
+                listed.insert(file);
                 Some(json!({
                     "section": section.name(),
                     "path": path,
-                    "title": title_of(&file),
+                    "title": title,
                     "size": md.len(),
                     "mtimeMs": mtime_ms,
                 }))
             })
             .collect();
+        st.titles.keep(&root, &listed);
         Ok(json!({ "entries": entries, "truncated": truncated }))
     })
     .await?;
@@ -609,8 +698,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_title_is_read_again_only_after_the_file_changed() {
+        let dir = cboard_testdir::tempdir().unwrap();
+        let file = dir.path().join("a.md");
+        let write = |text: &str, age: u64| {
+            fs::write(&file, text).unwrap();
+            let at = std::time::SystemTime::now() - std::time::Duration::from_secs(age);
+            let f = fs::File::options().write(true).open(&file).unwrap();
+            f.set_modified(at).unwrap();
+        };
+        let titles = Titles::default();
+        let title = || titles.of(&file, &fs::symlink_metadata(&file).unwrap());
+        write("# One", 60);
+        assert_eq!((title(), title()), ("One".into(), "One".into()));
+        assert_eq!(titles.opened(), 1);
+        write("# Two", 30);
+        assert_eq!((title(), titles.opened()), ("Two".into(), 2));
+        // Changed just now: the next change could carry the same time, so it is not remembered.
+        write("# Six", 0);
+        assert_eq!((title(), title()), ("Six".into(), "Six".into()));
+        assert_eq!(titles.opened(), 4);
+    }
+
+    #[test]
+    fn a_listing_forgets_the_files_it_no_longer_returns_and_the_memory_is_bounded() {
+        let dir = cboard_testdir::tempdir().unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(60);
+        let files = ["a/x.md", "a/y.md", "b/z.md"].map(|name| {
+            let file = dir.path().join(name);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(&file, "# T").unwrap();
+            let f = fs::File::options().write(true).open(&file).unwrap();
+            f.set_modified(old).unwrap();
+            file
+        });
+        let titles = Titles::default();
+        for file in &files {
+            titles.of(file, &fs::symlink_metadata(file).unwrap());
+        }
+        let listed = HashSet::from([files[0].clone()]);
+        titles.keep(&dir.path().join("a"), &listed);
+        let mut left: Vec<PathBuf> = titles.known().keys().cloned().collect();
+        left.sort();
+        assert_eq!(left, [files[0].clone(), files[2].clone()]);
+
+        for i in 0..TITLES_MAX {
+            let entry = Title {
+                len: 0,
+                modified: old,
+                title: String::new(),
+            };
+            titles.known().insert(PathBuf::from(i.to_string()), entry);
+        }
+        titles.of(&files[1], &fs::symlink_metadata(&files[1]).unwrap());
+        assert!(titles.known().len() <= TITLES_MAX);
+        assert!(titles.known().contains_key(&files[1]));
+    }
+
+    #[test]
     fn walk_stops_at_the_depth_and_scan_limits() {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = cboard_testdir::tempdir().unwrap();
         let mut deep = dir.path().to_path_buf();
         for i in 0..4 {
             fs::write(deep.join(format!("l{i}.md")), "x").unwrap();

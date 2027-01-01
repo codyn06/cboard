@@ -2,6 +2,7 @@
 //! approves it in the browser and picks the project, and the token comes back encrypted to a key
 //! that never leaves this process (`cboard-device-v1`: X25519 + HKDF-SHA256 + AES-256-GCM).
 //! Port of `scripts/cboard-kit/device.js`. Never logs or prints the token.
+//! LEGACY hosted client (see `kit`): the server in this repository has no `/v1/device` routes.
 
 use std::sync::Arc;
 use std::time::Duration;

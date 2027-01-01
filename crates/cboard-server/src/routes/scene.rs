@@ -1,29 +1,52 @@
-//! Scene HTTP for the `/next` shell (D3, thin client): viewport reads from the `scene_nodes`
+//! Scene HTTP for the desktop app, a thin client: viewport reads from the `scene_nodes`
 //! projection and writes through `SceneStore::write_ops`. The scene is the human layer, so reads
 //! need membership and writes a writer role on the human surface (the journal rules).
 
+mod components;
+pub(crate) mod replies;
+
 use super::uuid_segment;
 use crate::{
-    app::{blocking, Call, Reply},
+    app::{blocking, AppState, Call, Reply},
     errors::{map_access, ApiError, ApiResult},
     mcp::tools_scene::{row_json, COLUMNS},
 };
 use cboard_core::{
     policy::{Action, Surface},
-    scene::{valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL, MAX_READ_ROWS},
+    scene::{
+        valid_node_id, SceneError, SceneOp, MAX_OPS_PER_CALL, MAX_READ_ROWS, NOTEBOOK_FORMATS,
+    },
 };
 use cboard_storage::access::{self, Principal};
-use cboard_sync::{scene::richtext_of, scene_store::Origin};
-use rusqlite::types::Value as SqlValue;
+use cboard_sync::{
+    scene::{richtext_of, styles_of},
+    scene_store::Origin,
+};
+use rusqlite::{types::Value as SqlValue, Connection, OptionalExtension as _};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 /// 500 operations with text splices and meta fit well inside this.
 const OPS_BODY_MAX: usize = 2 * 1024 * 1024;
 /// Root canvases listed with every read, so the shell can pick one to draw and create in.
 const MAX_CANVASES: usize = 100;
+/// The root notebooks, in order. The index keeps every other kind of row unread.
+const NOTEBOOK_ROWS: &str = "SELECT node_id, position, title, json_extract(meta, '$.format')
+    FROM scene_nodes INDEXED BY scene_nodes_kind
+    WHERE project_id = ?1 AND kind = 'NotebookDoc' AND parent_id IS NULL AND valid = 1
+      AND json_extract(meta, '$.legacy_id') IS NULL
+    ORDER BY position LIMIT ?2";
+/// The first child of a notebook that the app shows: not a journal row, not a legacy import.
+const FIRST_PAGE: &str = "SELECT node_id, kind, position, json_extract(meta, '$.template')
+    FROM scene_nodes
+    WHERE project_id = ?1 AND parent_id = ?2 AND valid = 1
+      AND kind NOT IN ('JournalDay', 'JournalEntry')
+      AND json_extract(meta, '$.legacy_id') IS NULL
+    ORDER BY position LIMIT 1";
 
 async fn authorize(
-    st: &std::sync::Arc<crate::app::AppState>,
+    st: &Arc<AppState>,
     principal: Principal,
     project: String,
     action: Action,
@@ -79,15 +102,18 @@ fn parse_query(raw: Option<&str>) -> ApiResult<Query> {
 /// given; only nodes whose `x`/`y`/`w`/`h` box meets `bbox` when given), in depth then sibling
 /// order, at most [`MAX_READ_ROWS`]. Text rows also carry `richtext` (the Loro delta with marks), which
 /// the projection does not keep, so the editor can split and merge blocks without losing marks.
-/// `canvases` lists root canvases that were not imported from legacy whiteboards (S7); `designs`
+/// `canvases` lists root canvases that were not imported from legacy whiteboards; `designs`
 /// lists those with meta `surface: "design"` (#286), and `design_pages` the same canvases with
-/// their titles for the /next Pages list (#315).
+/// their titles for the Pages list (#315). `styles` holds the project's named styles (#410).
+/// `component_nodes` and `components` are the mains (#411), see [`components::add`].
 pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
     let q = parse_query(call.query.as_deref())?;
     let principal = Principal::Human { id: call.actor() };
     let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
     let project_id = id.clone();
+    // Before the rows, so that it is never newer than them.
+    let revision = call.st.scene.revision(&id);
     let mut body = blocking(&call.st, move |st| {
         st.read(|conn| {
             let mut args: Vec<SqlValue> = vec![SqlValue::Text(id.clone())];
@@ -146,35 +172,10 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
                 .collect::<Result<_, _>>()?;
             let truncated = nodes.len() > MAX_READ_ROWS;
             nodes.truncate(MAX_READ_ROWS);
-            let mut canvases = conn.prepare(&format!(
-                "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
-                   AND kind = 'SpatialCanvas' AND parent_id IS NULL
-                   AND json_extract(meta, '$.legacy_id') IS NULL
-                 ORDER BY position LIMIT {MAX_CANVASES}"
-            ))?;
-            let canvases: Vec<String> = canvases
-                .query_map([&id], |r| r.get(0))?
-                .collect::<Result<_, _>>()?;
-            // #286: root canvases of the design workspace, first by position.
-            let mut designs = conn.prepare(&format!(
-                "SELECT node_id, title FROM scene_nodes WHERE project_id = ?1 AND valid = 1
-                   AND kind = 'SpatialCanvas' AND parent_id IS NULL
-                   AND json_extract(meta, '$.legacy_id') IS NULL
-                   AND json_extract(meta, '$.surface') = 'design'
-                 ORDER BY position LIMIT {MAX_CANVASES}"
-            ))?;
-            let pages: Vec<(String, String)> = designs
-                .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            let designs: Vec<&str> = pages.iter().map(|(id, _)| id.as_str()).collect();
-            let design_pages: Vec<Value> = pages
-                .iter()
-                .map(|(id, title)| json!({"id": id, "title": title}))
-                .collect();
-            Ok(
-                json!({"nodes": nodes, "truncated": truncated, "canvases": canvases,
-                "designs": designs, "design_pages": design_pages}),
-            )
+            let mut body = json!({"nodes": nodes, "truncated": truncated});
+            add_page_lists(conn, &id, &mut body)?;
+            components::add(conn, &id, &mut body)?;
+            Ok(body)
         })
     })
     .await?;
@@ -190,19 +191,124 @@ pub async fn get(call: &mut Call, project: &str) -> ApiResult<Reply> {
         })
         .filter_map(|n| n["id"].as_str().map(str::to_owned))
         .collect();
-    if !text_ids.is_empty() {
-        let mut rich = call
-            .st
-            .scene
-            .read(&project_id, |doc| richtext_of(doc, &text_ids))
-            .await
-            .map_err(scene_error)?;
-        for n in body["nodes"].as_array_mut().into_iter().flatten() {
-            if let Some(r) = n["id"].as_str().and_then(|id| rich.remove(id)) {
-                n["richtext"] = r;
-            }
+    let (mut rich, styles) = call
+        .st
+        .scene
+        .read(&project_id, |doc| {
+            (richtext_of(doc, &text_ids), styles_of(doc))
+        })
+        .await
+        .map_err(scene_error)?;
+    for n in body["nodes"].as_array_mut().into_iter().flatten() {
+        if let Some(r) = n["id"].as_str().and_then(|id| rich.remove(id)) {
+            n["richtext"] = r;
         }
     }
+    body["styles"] = json!(styles);
+    body["revision"] = json!(revision);
+    Ok(Reply::ok(body))
+}
+
+/// A meta value of one key as `{key: value}`, or `{}` when it is not a string.
+fn text_meta(key: &str, value: SqlValue) -> Value {
+    match value {
+        SqlValue::Text(v) => json!({ key: v }),
+        _ => json!({}),
+    }
+}
+
+/// The rows `cboard_notes::notes::notebooks` reads from a whole scene, with only the fields it
+/// reads: the root notebooks, and the first page of each one that does not name its format.
+fn notebook_list(conn: &Connection, project: &str) -> ApiResult<Value> {
+    let mut books = conn.prepare(NOTEBOOK_ROWS)?;
+    let mut first = conn.prepare(FIRST_PAGE)?;
+    let mut rows = books.query(rusqlite::params![project, MAX_READ_ROWS as i64 + 1])?;
+    let (mut nodes, mut count, mut truncated) = (Vec::new(), 0, false);
+    while let Some(r) = rows.next()? {
+        if count == MAX_READ_ROWS {
+            truncated = true;
+            break;
+        }
+        count += 1;
+        let id: String = r.get(0)?;
+        let format: SqlValue = r.get(3)?;
+        let named = matches!(&format, SqlValue::Text(f) if NOTEBOOK_FORMATS.contains(&f.as_str()));
+        nodes.push(json!({"id": id, "kind": "NotebookDoc", "parent": null,
+            "position": r.get::<_, i64>(1)?, "title": r.get::<_, String>(2)?,
+            "meta": text_meta("format", format)}));
+        if named {
+            continue;
+        }
+        let page = first
+            .query_row([project, id.as_str()], |p| {
+                Ok(
+                    json!({"id": p.get::<_, String>(0)?, "kind": p.get::<_, String>(1)?,
+                    "parent": id, "position": p.get::<_, i64>(2)?,
+                    "meta": text_meta("template", p.get(3)?)}),
+                )
+            })
+            .optional()?;
+        nodes.extend(page);
+    }
+    Ok(json!({"nodes": nodes, "truncated": truncated}))
+}
+
+/// `GET /v1/projects/:id/scene/notebooks`: the notebook list as a small scene reply, so its
+/// time and size do not follow the text and ink of the project (#423). Access as [`get`].
+pub async fn notebooks(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    let principal = Principal::Human { id: call.actor() };
+    let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
+    let body = blocking(&call.st, move |st| st.read(|conn| notebook_list(conn, &id))).await?;
+    Ok(Reply::ok(body))
+}
+
+/// Adds `canvases`, `designs` and `design_pages`; one place, so both reads list the same pages.
+fn add_page_lists(conn: &Connection, project: &str, body: &mut Value) -> ApiResult<()> {
+    let mut canvases = conn.prepare(&format!(
+        "SELECT node_id FROM scene_nodes WHERE project_id = ?1 AND valid = 1
+           AND kind = 'SpatialCanvas' AND parent_id IS NULL
+           AND json_extract(meta, '$.legacy_id') IS NULL
+         ORDER BY position LIMIT {MAX_CANVASES}"
+    ))?;
+    let canvases: Vec<String> = canvases
+        .query_map([project], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    // #286: root canvases of the design workspace, first by position.
+    let mut designs = conn.prepare(&format!(
+        "SELECT node_id, title FROM scene_nodes WHERE project_id = ?1 AND valid = 1
+           AND kind = 'SpatialCanvas' AND parent_id IS NULL
+           AND json_extract(meta, '$.legacy_id') IS NULL
+           AND json_extract(meta, '$.surface') = 'design'
+         ORDER BY position LIMIT {MAX_CANVASES}"
+    ))?;
+    let pages: Vec<(String, String)> = designs
+        .query_map([project], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    body["canvases"] = json!(canvases);
+    body["designs"] = json!(pages.iter().map(|(id, _)| id).collect::<Vec<_>>());
+    body["design_pages"] = pages
+        .iter()
+        .map(|(id, title)| json!({"id": id, "title": title}))
+        .collect();
+    Ok(())
+}
+
+/// `GET /v1/projects/:id/scene/pages`: the page lists of [`get`] without any node, so the app
+/// can pick the page to open before it reads one (#451). Access as [`get`].
+pub async fn pages(call: &mut Call, project: &str) -> ApiResult<Reply> {
+    let project = uuid_segment(project, "project id")?;
+    let principal = Principal::Human { id: call.actor() };
+    let id = authorize(&call.st, principal, project, Action::JournalRead, None).await?;
+    let revision = call.st.scene.revision(&id);
+    let body = blocking(&call.st, move |st| {
+        st.read(|conn| {
+            let mut body = json!({"revision": revision});
+            add_page_lists(conn, &id, &mut body)?;
+            Ok(body)
+        })
+    })
+    .await?;
     Ok(Reply::ok(body))
 }
 
@@ -213,10 +319,27 @@ pub(crate) fn scene_error(e: SceneError) -> ApiError {
     }
 }
 
+/// Stores the operations and tells everyone who shows the scene.
+async fn write(st: &AppState, project: &str, ops: &[SceneOp]) -> ApiResult<Value> {
+    let out = st
+        .scene
+        .write_ops(project, ops, Origin::Local)
+        .await
+        .map_err(scene_error)?;
+    if !out.update.is_empty() {
+        st.scene_committed(project);
+    }
+    Ok(json!({"applied": ops.len(), "created": out.created,
+        "revision": out.revision, "previousRevision": out.previous_revision}))
+}
+
 /// `POST /v1/projects/:id/scene/ops`: a JSON array of scene operations, applied atomically.
+/// With an `Idempotency-Key` header (a UUID), a repeat of a stored write gets the first reply and
+/// writes nothing; the key with other operations is a 409. See [`replies`].
 pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
     let project = uuid_segment(project, "project id")?;
-    let principal = Principal::Human { id: call.actor() };
+    let caller = call.actor();
+    let principal = Principal::Human { id: caller.clone() };
     let id = authorize(
         &call.st,
         principal,
@@ -225,6 +348,10 @@ pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
         Some(Surface::Human),
     )
     .await?;
+    let key = match call.headers.get("idempotency-key") {
+        Some(v) => Some(uuid_segment(v.to_str().unwrap_or(""), "Idempotency-Key")?),
+        None => None,
+    };
     let list = match call.json_body(OPS_BODY_MAX).await? {
         Value::Array(list) => list,
         _ => {
@@ -243,23 +370,72 @@ pub async fn ops(call: &mut Call, project: &str) -> ApiResult<Reply> {
             format!("ops do not match the scene operation schema: {e}"),
         )
     })?;
-    let out = call
-        .st
-        .scene
-        .write_ops(&id, &ops, Origin::Local)
-        .await
-        .map_err(scene_error)?;
-    if !out.update.is_empty() {
-        call.st.scene_committed(&id);
+    let Some(key) = key else {
+        return Ok(Reply::ok(write(&call.st, &id, &ops).await?));
+    };
+    let digest = Sha256::digest(serde_json::to_vec(&ops).map_err(ApiError::internal)?).into();
+    let st = Arc::clone(&call.st);
+    let key = replies::Key {
+        project: id.clone(),
+        caller,
+        key,
+    };
+    // Waits for the same write if it is still running.
+    let mut slot = st.scene_replies.slot(key, st.now()).lock_owned().await;
+    if let Some(stored) = slot.as_ref() {
+        if stored.ops != digest {
+            return Err(ApiError::new(
+                409,
+                "IDEMPOTENCY_KEY_REUSED",
+                "this Idempotency-Key was used for other operations",
+            ));
+        }
+        return Ok(Reply::ok(stored.reply.clone()));
     }
-    Ok(Reply::ok(
-        json!({"applied": ops.len(), "created": out.created}),
-    ))
+    // A task of its own: a client that hangs up ends this handler, but not the write, so a stored
+    // write is always remembered.
+    let reply = tokio::spawn(async move {
+        let reply = write(&st, &id, &ops).await?;
+        *slot = Some(replies::Stored {
+            at: st.now(),
+            ops: digest,
+            reply: reply.clone(),
+        });
+        Ok::<_, ApiError>(reply)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    Ok(Reply::ok(reply))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cboard_storage::db::Db;
+
+    #[test]
+    fn the_notebook_list_reads_no_content_rows() {
+        let db = Db::open_in_memory().unwrap();
+        cboard_storage::migrate::migrate(&db).unwrap();
+        let conn = db.writer();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let steps = stmt
+                .query_map(["p", "1"], |r| r.get::<_, String>(3))
+                .unwrap();
+            steps.map(|s| s.unwrap()).collect::<Vec<_>>().join("; ")
+        };
+        let books = plan(NOTEBOOK_ROWS);
+        assert!(
+            books.contains("USING INDEX scene_nodes_kind (project_id=? AND kind=?)"),
+            "{books}"
+        );
+        // In sibling order from the index, so it stops at the first page it keeps.
+        assert_eq!(
+            plan(FIRST_PAGE),
+            "SEARCH scene_nodes USING INDEX scene_nodes_children (project_id=? AND parent_id=?)"
+        );
+    }
 
     #[test]
     fn query_parsing() {

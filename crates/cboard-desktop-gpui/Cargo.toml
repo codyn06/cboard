@@ -12,22 +12,59 @@ path = "src/lib.rs"
 name = "cboard-desktop-gpui"
 path = "src/main.rs"
 
+[features]
+# Test-only hooks (held writes, separately delivered reads). Turned on by the dev-dependency on this
+# crate below, so `cargo build` never compiles them in.
+test-seams = []
+
 [dependencies]
 gpui-kit = "1"
+# Pasted bitmaps become PNG, and WebP does for Word. Already in the tree through gpui.
+image = { version = "0.25", default-features = false, features = ["bmp", "png", "tiff", "webp"] }
 cboard-core.workspace = true
 cboard-graph-layout.workspace = true
 cboard-canvas.workspace = true
-cboard-web = { path = "../cboard-web" }
-cboard-server = { path = "../cboard-server" }
+cboard-notes.workspace = true
+cboard-export.workspace = true
+cboard-release.workspace = true
+cboard-server = { path = "../cboard-server", features = ["pdf"] }
 cboard-storage = { path = "../cboard-storage" }
 getrandom.workspace = true
-reqwest.workspace = true
+# `stream` sends a project file from disk.
+reqwest = { workspace = true, features = ["stream"] }
 tokio.workspace = true
 tokio-tungstenite.workspace = true
 futures-util.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
+uuid.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_System_Registry",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# The tray icon. Linux uses ksni itself, to know whether the desktop shows tray icons.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.27", default-features = false }
+
+[target.'cfg(not(any(windows, target_os = "ios", target_os = "android")))'.dependencies]
+png = "0.18"
+
+[target.'cfg(not(any(windows, target_os = "macos", target_os = "ios", target_os = "android")))'.dependencies]
+ksni = { version = "0.4", features = ["blocking"] }
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+cboard-desktop-gpui = { path = ".", features = ["test-seams"] }
+cboard-relay = { path = "../cboard-relay" }
 gpui-kit = { version = "1", features = ["test-support"] }
+base64.workspace = true
+minisign = "0.7.9"
+png = "0.18"
+sha2.workspace = true
 tempfile.workspace = true

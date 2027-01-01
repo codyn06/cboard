@@ -2,12 +2,13 @@
 //! did (id segments, then content type, then size, then JSON, then fields) and then call storage.
 
 mod account;
-pub(crate) mod boards;
+mod archive;
 pub(crate) mod graph;
-mod journal;
 mod pdf;
+mod picture;
 mod projects;
-mod scene;
+pub(crate) mod scene;
+pub(crate) mod search;
 mod sync;
 pub mod workspace;
 
@@ -29,6 +30,8 @@ pub enum Route<'a> {
     ActiveProjectSet,
     DisplayName,
     ProjectCreate,
+    ProjectExport(&'a str),
+    ProjectImport,
     ProjectArchive(&'a str),
     ProjectRestore(&'a str),
     ProjectRename(&'a str),
@@ -36,17 +39,19 @@ pub enum Route<'a> {
     ProjectDelete(&'a str),
     NodeVisibility(&'a str, &'a str),
     Members(&'a str),
-    JournalList(&'a str),
-    JournalCreate(&'a str),
-    JournalUpdate(&'a str, &'a str),
-    JournalDelete(&'a str, &'a str),
-    JournalDone(&'a str, &'a str),
     SceneGet(&'a str),
     SceneOps(&'a str),
+    SceneNotebooks(&'a str),
+    ScenePages(&'a str),
+    Search(&'a str),
     PdfImport(&'a str),
     PdfPage(&'a str, &'a str, &'a str),
+    ImageUpload(&'a str),
+    ImageGet(&'a str, &'a str),
     SyncStatus(&'a str),
     SyncShare(&'a str),
+    SyncRevoke(&'a str),
+    SyncRegenerate(&'a str),
     SyncJoin,
     WorkspaceGet(&'a str),
     WorkspaceSet(&'a str),
@@ -68,6 +73,8 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("POST", ["v1", "session", "active-project"]) => ActiveProjectSet,
         ("POST", ["v1", "account", "display-name"]) => DisplayName,
         ("POST", ["v1", "projects"]) => ProjectCreate,
+        ("GET", ["v1", "projects", p, "export"]) => ProjectExport(p),
+        ("POST", ["v1", "projects", "import"]) => ProjectImport,
         ("DELETE", ["v1", "projects", p]) => ProjectDelete(p),
         ("POST", ["v1", "projects", p, "archive"]) => ProjectArchive(p),
         ("POST", ["v1", "projects", p, "restore"]) => ProjectRestore(p),
@@ -75,17 +82,19 @@ pub fn match_route<'a>(method: &Method, segs: &[&'a str]) -> Option<Route<'a>> {
         ("POST", ["v1", "projects", p, "visibility"]) => ProjectVisibility(p),
         ("PUT", ["v1", "projects", p, "nodes", n, "visibility"]) => NodeVisibility(p, n),
         ("GET", ["v1", "projects", p, "members"]) => Members(p),
-        ("GET", ["v1", "projects", p, "journal"]) => JournalList(p),
-        ("POST", ["v1", "projects", p, "journal"]) => JournalCreate(p),
-        ("PATCH", ["v1", "projects", p, "journal", e]) => JournalUpdate(p, e),
-        ("DELETE", ["v1", "projects", p, "journal", e]) => JournalDelete(p, e),
-        ("POST", ["v1", "projects", p, "journal", e, "done"]) => JournalDone(p, e),
         ("GET", ["v1", "projects", p, "scene"]) => SceneGet(p),
         ("POST", ["v1", "projects", p, "scene", "ops"]) => SceneOps(p),
+        ("GET", ["v1", "projects", p, "scene", "notebooks"]) => SceneNotebooks(p),
+        ("GET", ["v1", "projects", p, "scene", "pages"]) => ScenePages(p),
+        ("GET", ["v1", "projects", p, "search"]) => Search(p),
         ("POST", ["v1", "projects", p, "pdf"]) => PdfImport(p),
         ("GET", ["v1", "projects", p, "pdf", a, "page", n]) => PdfPage(p, a, n),
+        ("POST", ["v1", "projects", p, "images"]) => ImageUpload(p),
+        ("GET", ["v1", "projects", p, "images", a]) => ImageGet(p, a),
         ("GET", ["v1", "projects", p, "sync"]) => SyncStatus(p),
         ("POST", ["v1", "projects", p, "sync", "share"]) => SyncShare(p),
+        ("DELETE", ["v1", "projects", p, "sync"]) => SyncRevoke(p),
+        ("POST", ["v1", "projects", p, "sync", "regenerate"]) => SyncRegenerate(p),
         ("POST", ["v1", "sync", "join"]) => SyncJoin,
         ("GET", ["v1", "projects", p, "workspace"]) => WorkspaceGet(p),
         ("PUT", ["v1", "projects", p, "workspace"]) => WorkspaceSet(p),
@@ -107,6 +116,8 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         ActiveProjectSet => account::active_project_set(call).await,
         DisplayName => account::display_name(call).await,
         ProjectCreate => projects::create(call).await,
+        ProjectExport(p) => archive::export(call, p).await,
+        ProjectImport => archive::import(call).await,
         ProjectArchive(p) => projects::archive(call, p).await,
         ProjectRestore(p) => projects::restore(call, p).await,
         ProjectRename(p) => projects::rename(call, p).await,
@@ -114,17 +125,19 @@ pub async fn dispatch(route: Route<'_>, call: &mut Call) -> ApiResult<Reply> {
         ProjectDelete(p) => projects::delete(call, p).await,
         NodeVisibility(p, n) => projects::node_visibility(call, p, n).await,
         Members(p) => account::members(call, p).await,
-        JournalList(p) => journal::list(call, p).await,
-        JournalCreate(p) => journal::create(call, p).await,
-        JournalUpdate(p, e) => journal::update(call, p, e).await,
-        JournalDelete(p, e) => journal::remove(call, p, e).await,
-        JournalDone(p, e) => journal::done(call, p, e).await,
         SceneGet(p) => scene::get(call, p).await,
         SceneOps(p) => scene::ops(call, p).await,
+        SceneNotebooks(p) => scene::notebooks(call, p).await,
+        ScenePages(p) => scene::pages(call, p).await,
+        Search(p) => search::get(call, p).await,
         PdfImport(p) => pdf::import(call, p).await,
         PdfPage(p, a, n) => pdf::page(call, p, a, n).await,
+        ImageUpload(p) => picture::upload(call, p).await,
+        ImageGet(p, a) => picture::get(call, p, a).await,
         SyncStatus(p) => sync::status(call, p).await,
         SyncShare(p) => sync::share(call, p).await,
+        SyncRevoke(p) => sync::revoke(call, p).await,
+        SyncRegenerate(p) => sync::regenerate(call, p).await,
         SyncJoin => sync::join(call).await,
         WorkspaceGet(p) => workspace::get_root(call, p).await,
         WorkspaceSet(p) => workspace::set_root(call, p).await,
@@ -148,7 +161,7 @@ pub(crate) fn str_field<'v>(body: &'v Value, key: &str) -> &'v str {
     body.get(key).and_then(Value::as_str).unwrap_or("")
 }
 
-/// `jsonObject`: journal and node-visibility bodies must be objects.
+/// `jsonObject`: node-visibility and sync bodies must be objects.
 pub(crate) fn json_object(v: Value) -> ApiResult<Map<String, Value>> {
     match v {
         Value::Object(m) => Ok(m),

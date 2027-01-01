@@ -19,7 +19,7 @@ use cboard_core::{
     notes::Span,
     scene::{parse_links, RichBlockKind, SceneNodeKind, SceneOp},
 };
-use cboard_web::notes::{self, Align, Block, BlockLook, DocFont, ListStyle};
+use cboard_notes::notes::{self, Align, Block, BlockLook, DocFont, ListStyle, Picture};
 use serde_json::{json, Map, Value};
 use std::{collections::HashMap, ops::Range, time::Instant};
 
@@ -311,6 +311,15 @@ pub fn tail_spans(spans: &[Span], at: usize) -> Vec<Span> {
 
 // ---- The document ---------------------------------------------------------------------------
 
+pub fn is_picture(b: &Block) -> bool {
+    b.picture.is_some()
+}
+
+/// A rule or a picture: a block with no text of its own.
+pub fn is_object(b: &Block) -> bool {
+    is_divider(b) || is_picture(b)
+}
+
 pub fn is_divider(b: &Block) -> bool {
     b.look.divider
 }
@@ -362,6 +371,79 @@ pub fn text_between(blocks: &[Block], a: Pos, b: Pos) -> String {
     out
 }
 
+/// The blocks of `a..b`, the first and last cut to what the range covers.
+pub fn blocks_between(blocks: &[Block], a: Pos, b: Pos) -> Vec<Block> {
+    if blocks.is_empty() {
+        return Vec::new();
+    }
+    let (a, b) = (clamp(blocks, a.min(b)), clamp(blocks, a.max(b)));
+    let mut out = blocks[a.block..=b.block].to_vec();
+    // The end first: cutting the start would move it.
+    if let Some(last) = out.last_mut() {
+        let text = text_of(last);
+        last.spans = head_spans(&last.spans, byte_to_char(&text, b.byte));
+    }
+    let text = text_of(&out[0]);
+    out[0].spans = tail_spans(&out[0].spans, byte_to_char(&text, a.byte));
+    out
+}
+
+/// Puts copied blocks in at `at`: the first joins the text before it and the last the text after
+/// it, except where one of the two is a rule or a picture. Returns the caret after them.
+pub fn insert_blocks(blocks: &mut Vec<Block>, at: Pos, copied: &[Block], ids: &mut TempIds) -> Pos {
+    if blocks.is_empty() || copied.is_empty() {
+        return at;
+    }
+    let mut at = clamp(blocks, at);
+    if is_object(&blocks[at.block]) {
+        at = split_at(blocks, at, ids);
+    }
+    let here = blocks[at.block].clone();
+    let s = byte_to_char(&text_of(&here), at.byte);
+    let (head, tail) = (head_spans(&here.spans, s), tail_spans(&here.spans, s));
+    let mut new: Vec<Block> = copied
+        .iter()
+        .map(|b| Block {
+            id: ids.next(),
+            ..b.clone()
+        })
+        .collect();
+    let empty = scalars(&head) == 0;
+    if is_object(&new[0]) {
+        if !empty {
+            new.insert(
+                0,
+                Block {
+                    spans: head,
+                    ..here.clone()
+                },
+            );
+        }
+    } else if empty {
+        new[0].id = here.id.clone();
+    } else {
+        let spans = head.into_iter().chain(std::mem::take(&mut new[0].spans));
+        new[0] = Block {
+            spans: normalize(spans.collect()),
+            ..here.clone()
+        };
+    }
+    let end = new.len() - 1;
+    let caret = if is_object(&new[end]) {
+        let kept = new.iter().any(|b| b.id == here.id);
+        let id = if kept { ids.next() } else { here.id.clone() };
+        new.push(new_block(id, &here, here.kind, tail));
+        Pos::new(at.block + end + 1, 0)
+    } else {
+        let caret = Pos::new(at.block + end, text_of(&new[end]).len());
+        let spans = std::mem::take(&mut new[end].spans).into_iter().chain(tail);
+        new[end].spans = normalize(spans.collect());
+        caret
+    };
+    blocks.splice(at.block..=at.block, new);
+    caret
+}
+
 /// Deletes `a..b`, joining its two ends into one block (the first block's type stays; a rule at the
 /// start goes). Returns where the caret lands.
 pub fn delete_range(blocks: &mut Vec<Block>, a: Pos, b: Pos) -> Pos {
@@ -378,10 +460,16 @@ pub fn delete_range(blocks: &mut Vec<Block>, a: Pos, b: Pos) -> Pos {
         blocks[a.block].spans = notes::apply_edit(&blocks[a.block].spans, s, e - s, "");
         return a;
     }
+    if is_picture(&blocks[b.block]) && is_object(&blocks[a.block]) {
+        // Nothing with text is left of the range.
+        blocks.drain(a.block..b.block);
+        remove_picture(blocks, a.block);
+        return clamp(blocks, Pos::new(a.block, 0));
+    }
     let tail_text = text_of(&blocks[b.block]);
     let tail = tail_spans(&blocks[b.block].spans, byte_to_char(&tail_text, b.byte));
-    if is_divider(&blocks[a.block]) {
-        // The rule goes; the block that holds the end of the range keeps its own type.
+    if is_object(&blocks[a.block]) {
+        // The rule or picture goes; the block that holds the end of the range keeps its own type.
         blocks[b.block].spans = tail;
         blocks.drain(a.block..b.block);
         return Pos::new(a.block, 0);
@@ -417,6 +505,7 @@ fn new_block(id: String, from: &Block, kind: RichBlockKind, spans: Vec<Span>) ->
             divider: false,
             ..from.look
         },
+        picture: None,
     }
 }
 
@@ -434,6 +523,7 @@ pub fn blank(id: String) -> Block {
         y: None,
         w: None,
         look: BlockLook::default(),
+        picture: None,
     }
 }
 
@@ -453,7 +543,7 @@ pub fn split_at(blocks: &mut Vec<Block>, at: Pos, ids: &mut TempIds) -> Pos {
     }
     let at = clamp(blocks, at);
     let b = blocks[at.block].clone();
-    if is_divider(&b) {
+    if is_object(&b) {
         let plain = new_block(ids.next(), &b, RichBlockKind::Paragraph, Vec::new());
         blocks.insert(at.block + 1, plain);
         return Pos::new(at.block + 1, 0);
@@ -508,6 +598,9 @@ pub fn insert_text(
         if line.is_empty() {
             continue;
         }
+        if is_picture(&blocks[at.block]) {
+            at = split_at(blocks, at, ids);
+        }
         if is_divider(&blocks[at.block]) {
             blocks[at.block].look.divider = false;
         }
@@ -533,6 +626,16 @@ pub fn insert_text(
 /// `None` when there is nothing to do. Returns the caret.
 pub fn backspace_at_start(blocks: &mut Vec<Block>, ix: usize) -> Option<Pos> {
     let cur = blocks.get(ix)?.clone();
+    if is_picture(&cur) {
+        remove_picture(blocks, ix);
+        let above = ix.saturating_sub(1);
+        let end = if ix == 0 {
+            0
+        } else {
+            text_of(&blocks[above]).len()
+        };
+        return Some(Pos::new(above, end));
+    }
     let empty = text_of(&cur).is_empty();
     let kind = DocBlock::of(&cur);
     if kind != DocBlock::Paragraph && !is_divider(&cur) && (empty || ix == 0 || kind.is_list()) {
@@ -549,6 +652,13 @@ pub fn backspace_at_start(blocks: &mut Vec<Block>, ix: usize) -> Option<Pos> {
     }
     if is_divider(&blocks[ix - 1]) {
         blocks.remove(ix - 1);
+        return Some(Pos::new(ix - 1, 0));
+    }
+    // A picture above is selected first; the next press removes it.
+    if is_picture(&blocks[ix - 1]) {
+        if empty {
+            blocks.remove(ix);
+        }
         return Some(Pos::new(ix - 1, 0));
     }
     if is_divider(&cur) {
@@ -588,6 +698,10 @@ pub fn delete_forward(blocks: &mut Vec<Block>, sel: Sel) -> Option<Pos> {
         return Some(delete_range(blocks, sel.start(), sel.end()));
     }
     let at = clamp(blocks, sel.head);
+    if is_picture(&blocks[at.block]) {
+        remove_picture(blocks, at.block);
+        return Some(clamp(blocks, Pos::new(at.block, 0)));
+    }
     let text = text_of(&blocks[at.block]);
     if at.byte < text.len() {
         let to = next_stop(&text, at.byte);
@@ -600,7 +714,45 @@ pub fn delete_forward(blocks: &mut Vec<Block>, sel: Sel) -> Option<Pos> {
         blocks.remove(at.block + 1);
         return Some(at);
     }
+    if is_picture(&blocks[at.block + 1]) {
+        if text.is_empty() {
+            blocks.remove(at.block);
+            return Some(at);
+        }
+        return Some(Pos::new(at.block + 1, 0));
+    }
     Some(delete_range(blocks, at, Pos::new(at.block + 1, 0)))
+}
+
+/// Puts `picture` in the document after block `ix`, or in the place of an empty line, with a block
+/// after it to write in. Returns the caret, at the start of that block.
+pub fn insert_picture(
+    blocks: &mut Vec<Block>,
+    ix: usize,
+    picture: Picture,
+    ids: &mut TempIds,
+) -> Pos {
+    ensure_block(blocks, ids);
+    let ix = ix.min(blocks.len() - 1);
+    let empty_line = !is_object(&blocks[ix])
+        && text_of(&blocks[ix]).is_empty()
+        && DocBlock::of(&blocks[ix]) == DocBlock::Paragraph;
+    let at = if empty_line { ix } else { ix + 1 };
+    let mut block = blank(ids.next());
+    block.picture = Some(Box::new(picture));
+    blocks.insert(at, block);
+    if at + 1 == blocks.len() {
+        blocks.push(blank(ids.next()));
+    }
+    Pos::new(at + 1, 0)
+}
+
+/// Removes the picture at `ix`; a document keeps a block to write in.
+fn remove_picture(blocks: &mut Vec<Block>, ix: usize) {
+    blocks.remove(ix);
+    if blocks.is_empty() {
+        blocks.push(blank("~empty".into()));
+    }
 }
 
 // ---- Block types and looks ------------------------------------------------------------------
@@ -627,14 +779,14 @@ pub fn set_type(b: &mut Block, to: DocBlock) {
     }
 }
 
-/// The blocks a selection touches that can take a type or look: no rules.
+/// The blocks a selection touches that can take a type or look: no rules or pictures.
 pub fn blocks_in(blocks: &[Block], sel: Sel) -> Vec<usize> {
     if blocks.is_empty() {
         return Vec::new();
     }
     let (a, b) = (clamp(blocks, sel.start()), clamp(blocks, sel.end()));
     (a.block..=b.block)
-        .filter(|&i| !is_divider(&blocks[i]))
+        .filter(|&i| !is_object(&blocks[i]))
         .collect()
 }
 
@@ -896,6 +1048,7 @@ pub fn same_content(a: &[Block], b: &[Block]) -> bool {
                 && x.list == y.list
                 && x.checked == y.checked
                 && x.look == y.look
+                && x.picture == y.picture
                 && normalize(x.spans.clone()) == normalize(y.spans.clone())
         })
 }
@@ -912,8 +1065,35 @@ fn set_meta(node: &str, key: &str, value: Value) -> SceneOp {
     }
 }
 
+/// The meta of a new `ImageNode`.
+fn picture_meta(b: &Block, picture: &Picture) -> Map<String, Value> {
+    let mut meta = Map::new();
+    if let Some(asset) = &picture.asset {
+        meta.insert("asset".into(), json!(asset));
+    }
+    if let Some((w, h)) = picture.size {
+        meta.insert("w".into(), json!(w));
+        meta.insert("h".into(), json!(h));
+    }
+    for (key, value) in [("alt", &picture.alt), ("caption", &picture.caption)] {
+        if !value.is_empty() {
+            meta.insert(key.into(), json!(value));
+        }
+    }
+    if b.look.align != Align::Left {
+        meta.insert("align".into(), json!(b.look.align.as_str()));
+    }
+    if b.look.indent > 0 {
+        meta.insert("indent".into(), json!(b.look.indent));
+    }
+    meta
+}
+
 /// The meta of a new block of the page.
 fn create_meta(b: &Block) -> Map<String, Value> {
+    if let Some(picture) = &b.picture {
+        return picture_meta(b, picture);
+    }
     let mut meta = Map::new();
     meta.insert("block".into(), kind_name(b.kind));
     if b.kind == RichBlockKind::Heading {
@@ -1021,6 +1201,22 @@ fn meta_ops(from: &Block, to: &Block) -> Vec<SceneOp> {
             if b.divider { json!(true) } else { Value::Null },
         ));
     }
+    if let (Some(a), Some(b)) = (&from.picture, &to.picture) {
+        // A picture is only aligned, indented and described.
+        ops.retain(
+            |op| matches!(op, SceneOp::SetMeta { key, .. } if key == "align" || key == "indent"),
+        );
+        for (key, old, new) in [("alt", &a.alt, &b.alt), ("caption", &a.caption, &b.caption)] {
+            if old != new {
+                let value = if new.is_empty() {
+                    Value::Null
+                } else {
+                    json!(new)
+                };
+                ops.push(set_meta(id, key, value));
+            }
+        }
+    }
     ops
 }
 
@@ -1102,15 +1298,26 @@ fn block_ops(from: &Block, to: &Block) -> Vec<SceneOp> {
     ops
 }
 
-/// What the plan writes, and what the server then holds.
+/// What one group of ops does to the blocks the server holds.
+#[derive(Debug, Clone)]
+pub enum Step {
+    Delete(String),
+    Change(Block),
+    /// A new block, still under its "~" name, and its client id.
+    Create(Block, String),
+}
+
+/// Ops that must be sent in one write, all on one block.
+#[derive(Debug, Clone)]
+pub struct Group {
+    pub ops: Vec<SceneOp>,
+    pub step: Step,
+}
+
+/// The groups that write the difference, in the order to send.
 #[derive(Debug, Clone)]
 pub struct SyncPlan {
-    /// Ops in the order to send, in groups that can be cut between (each group is whole).
-    pub groups: Vec<Vec<SceneOp>>,
-    /// The blocks once the groups are applied, new ones still under their "~" names.
-    pub after: Vec<Block>,
-    /// The client id and the temp id of each block the plan creates.
-    pub created: Vec<(String, String)>,
+    pub groups: Vec<Group>,
 }
 
 impl SyncPlan {
@@ -1119,15 +1326,14 @@ impl SyncPlan {
     }
 
     pub fn op_count(&self) -> usize {
-        self.groups.iter().map(Vec::len).sum()
+        self.groups.iter().map(|g| g.ops.len()).sum()
     }
 }
 
 /// The ops that turn `base` (the blocks the server holds, with their child positions) into `local`,
 /// both the blocks of `page`. `seq` numbers the client ids so no two writes share one.
 pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> SyncPlan {
-    let mut groups: Vec<Vec<SceneOp>> = Vec::new();
-    let mut created: Vec<(String, String)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     let by_id: HashMap<&str, &Block> = base.iter().map(|b| (b.id.as_str(), b)).collect();
     let kept: std::collections::HashSet<&str> = local.iter().map(|b| b.id.as_str()).collect();
     // The child position of every block the server holds, as the plan changes them.
@@ -1137,25 +1343,26 @@ pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> 
         for p in pos.values_mut().filter(|p| **p > gone) {
             *p -= 1;
         }
-        groups.push(vec![SceneOp::Delete { node: b.id.clone() }]);
+        groups.push(Group {
+            ops: vec![SceneOp::Delete { node: b.id.clone() }],
+            step: Step::Delete(b.id.clone()),
+        });
     }
     let first_kept = local
         .iter()
         .find_map(|b| by_id.contains_key(b.id.as_str()).then(|| pos[&b.id]));
     let mut prev: Option<usize> = None;
-    let mut after: Vec<Block> = Vec::with_capacity(local.len());
     for b in local {
         match by_id.get(b.id.as_str()) {
             Some(old) => {
                 let ops = block_ops(old, b);
                 if !ops.is_empty() {
-                    groups.push(ops);
+                    groups.push(Group {
+                        ops,
+                        step: Step::Change(b.clone()),
+                    });
                 }
-                let at = pos[&b.id];
-                prev = Some(at);
-                let mut same = b.clone();
-                same.pos = at;
-                after.push(same);
+                prev = Some(pos[&b.id]);
             }
             None => {
                 *seq += 1;
@@ -1170,7 +1377,11 @@ pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> 
                 }
                 let text = text_of(b);
                 let mut ops = vec![SceneOp::Create {
-                    kind: SceneNodeKind::RichBlock,
+                    kind: if is_picture(b) {
+                        SceneNodeKind::ImageNode
+                    } else {
+                        SceneNodeKind::RichBlock
+                    },
                     parent: Some(page.into()),
                     index: Some(at),
                     client_id: Some(client.clone()),
@@ -1184,31 +1395,74 @@ pub fn plan_sync(page: &str, base: &[Block], local: &[Block], seq: &mut u64) -> 
                     vec![Span::plain(&text)]
                 };
                 ops.extend(mark_ops(&reference, &plain, &b.spans));
-                groups.push(ops);
-                created.push((client, b.id.clone()));
                 pos.insert(b.id.clone(), at);
                 prev = Some(at);
                 let mut made = b.clone();
                 made.pos = at;
-                after.push(made);
+                groups.push(Group {
+                    ops,
+                    step: Step::Create(made, client),
+                });
             }
         }
     }
-    SyncPlan {
-        groups,
-        after,
-        created,
-    }
+    SyncPlan { groups }
 }
 
-/// Cuts a plan's groups into writes of at most `max` ops each (a group is never cut, so a block
-/// created in a write is always marked in the same one).
-pub fn chunk_groups(groups: &[Vec<SceneOp>], max: usize) -> Vec<Vec<SceneOp>> {
-    let mut out: Vec<Vec<SceneOp>> = Vec::new();
+/// Moves `base` on by the steps of a stored write. `made` has the real id of each client id; returns
+/// the real id of each "~" name.
+pub fn advance(
+    base: &mut Vec<Block>,
+    steps: &[Step],
+    made: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut real = HashMap::new();
+    for step in steps {
+        match step {
+            Step::Delete(id) => {
+                if let Some(i) = base.iter().position(|b| b.id == *id) {
+                    let gone = base.remove(i).pos;
+                    for b in base.iter_mut().filter(|b| b.pos > gone) {
+                        b.pos -= 1;
+                    }
+                }
+            }
+            Step::Change(to) => {
+                if let Some(b) = base.iter_mut().find(|b| b.id == to.id) {
+                    let pos = b.pos;
+                    *b = to.clone();
+                    b.pos = pos;
+                }
+            }
+            Step::Create(new, client) => {
+                for b in base.iter_mut().filter(|b| b.pos >= new.pos) {
+                    b.pos += 1;
+                }
+                let mut new = new.clone();
+                if let Some(id) = made.get(client) {
+                    real.insert(std::mem::replace(&mut new.id, id.clone()), id.clone());
+                }
+                base.push(new);
+            }
+        }
+    }
+    base.sort_by_key(|b| b.pos);
+    real
+}
+
+/// Cuts a plan into writes of at most `max` ops each (a group is never cut, so a block created in a
+/// write is always marked in the same one).
+pub fn chunk_groups(groups: Vec<Group>, max: usize) -> Vec<Vec<Group>> {
+    let mut out: Vec<Vec<Group>> = Vec::new();
+    let mut len = 0;
     for g in groups {
+        len += g.ops.len();
         match out.last_mut() {
-            Some(last) if last.len() + g.len() <= max => last.extend(g.iter().cloned()),
-            _ => out.push(g.clone()),
+            Some(last) if len <= max => last.push(g),
+            _ => {
+                len = g.ops.len();
+                out.push(vec![g]);
+            }
         }
     }
     out
@@ -1218,7 +1472,7 @@ pub fn chunk_groups(groups: &[Vec<SceneOp>], max: usize) -> Vec<Vec<SceneOp>> {
 mod tests {
     use super::*;
     use crate::notebooks_model::{apply_local_ordered, create_document_ops, empty_scene};
-    use cboard_web::model::SceneResponse;
+    use cboard_notes::model::SceneResponse;
 
     fn blk(id: &str, text: &str) -> Block {
         Block {
@@ -1237,6 +1491,7 @@ mod tests {
             y: None,
             w: None,
             look: BlockLook::default(),
+            picture: None,
         }
     }
 
@@ -1504,6 +1759,235 @@ mod tests {
         assert_eq!(p.undo(snap(1)).unwrap(), snap(0));
     }
 
+    fn photo(alt: &str) -> Picture {
+        Picture {
+            asset: Some("ab".repeat(32)),
+            size: Some((40, 30)),
+            alt: alt.into(),
+            ..Picture::default()
+        }
+    }
+
+    fn shape(blocks: &[Block]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|b| match &b.picture {
+                Some(p) => format!("<{}>", p.alt),
+                None => text_of(b),
+            })
+            .collect()
+    }
+
+    fn with_picture(texts: &[&str], at: usize) -> Vec<Block> {
+        let mut blocks = doc(texts);
+        let mut b = blk("p@1", "");
+        b.picture = Some(Box::new(photo("p")));
+        blocks.insert(at, b);
+        blocks
+    }
+
+    #[test]
+    fn a_picture_goes_in_after_the_block_at_the_caret_with_a_place_to_write_after_it() {
+        let mut ids = TempIds::default();
+        let mut blocks = doc(&["one", "two"]);
+        let at = insert_picture(&mut blocks, 0, photo("p"), &mut ids);
+        assert_eq!(
+            (shape(&blocks), at),
+            (
+                vec!["one".into(), "<p>".into(), "two".into()],
+                Pos::new(2, 0)
+            )
+        );
+        let mut blocks = doc(&["one"]);
+        let at = insert_picture(&mut blocks, 0, photo("p"), &mut ids);
+        assert_eq!(
+            (shape(&blocks), at),
+            (vec!["one".into(), "<p>".into(), "".into()], Pos::new(2, 0))
+        );
+        // An empty line becomes the place after the picture.
+        let mut blocks = doc(&["one", "", "two"]);
+        let at = insert_picture(&mut blocks, 1, photo("p"), &mut ids);
+        assert_eq!(shape(&blocks), ["one", "<p>", "", "two"]);
+        assert_eq!(at, Pos::new(2, 0));
+    }
+
+    #[test]
+    fn writing_at_a_picture_goes_below_it_and_never_into_it() {
+        let mut ids = TempIds::default();
+        let mut blocks = with_picture(&["one"], 1);
+        let at = split_at(&mut blocks, Pos::new(1, 0), &mut ids);
+        assert_eq!(
+            (shape(&blocks), at),
+            (vec!["one".into(), "<p>".into(), "".into()], Pos::new(2, 0))
+        );
+        let mut blocks = with_picture(&["one"], 0);
+        let at = insert_text(&mut blocks, Pos::new(0, 0), "hi\nthere", None, &mut ids);
+        assert_eq!(shape(&blocks), ["<p>", "hi", "there", "one"]);
+        assert_eq!(at, Pos::new(2, 5));
+    }
+
+    #[test]
+    fn the_keyboard_selects_a_picture_first_and_then_deletes_it() {
+        let gone = |blocks: &mut Vec<Block>, at: Pos, back: bool| {
+            let sel = Sel::caret(at);
+            let to = if back {
+                backspace(blocks, sel)
+            } else {
+                delete_forward(blocks, sel)
+            };
+            (shape(blocks), to)
+        };
+        // On the picture: it goes.
+        let mut b = with_picture(&["one", "two"], 1);
+        assert_eq!(
+            gone(&mut b, Pos::new(1, 0), true),
+            (vec!["one".into(), "two".into()], Some(Pos::new(0, 3)))
+        );
+        let mut b = with_picture(&["one", "two"], 1);
+        assert_eq!(
+            gone(&mut b, Pos::new(1, 0), false),
+            (vec!["one".into(), "two".into()], Some(Pos::new(1, 0)))
+        );
+        let mut b = with_picture(&[], 0);
+        assert_eq!(
+            gone(&mut b, Pos::new(0, 0), true).0,
+            [""],
+            "a document keeps a block"
+        );
+        // Beside it: it is selected, and an empty line in between is removed.
+        let mut b = with_picture(&["one", "two"], 1);
+        assert_eq!(
+            gone(&mut b, Pos::new(2, 0), true),
+            (
+                vec!["one".into(), "<p>".into(), "two".into()],
+                Some(Pos::new(1, 0))
+            )
+        );
+        assert_eq!(
+            gone(&mut b, Pos::new(0, 3), false),
+            (
+                vec!["one".into(), "<p>".into(), "two".into()],
+                Some(Pos::new(1, 0))
+            )
+        );
+        let mut b = with_picture(&["one", ""], 1);
+        assert_eq!(
+            gone(&mut b, Pos::new(2, 0), true),
+            (vec!["one".into(), "<p>".into()], Some(Pos::new(1, 0)))
+        );
+        let mut b = with_picture(&["", "two"], 1);
+        assert_eq!(
+            gone(&mut b, Pos::new(0, 0), false),
+            (vec!["<p>".into(), "two".into()], Some(Pos::new(0, 0)))
+        );
+    }
+
+    #[test]
+    fn copied_blocks_with_pictures_go_back_in_as_they_were() {
+        let mut ids = TempIds::default();
+        let source = with_picture(&["one", "two"], 1);
+        let part = blocks_between(&source, Pos::new(0, 1), Pos::new(2, 2));
+        assert_eq!(shape(&part), ["ne", "<p>", "tw"]);
+        let alone = blocks_between(&source, Pos::new(1, 0), Pos::new(1, 0));
+        assert_eq!(shape(&alone), ["<p>"]);
+        assert_eq!(
+            shape(&blocks_between(&source, Pos::new(0, 1), Pos::new(0, 2))),
+            ["n"]
+        );
+
+        let mut put = |texts: &[&str], at: Pos, copied: &[Block]| {
+            let mut blocks = doc(texts);
+            let caret = insert_blocks(&mut blocks, at, copied, &mut ids);
+            let mut seen = std::collections::HashSet::new();
+            assert!(blocks.iter().all(|b| seen.insert(b.id.clone())));
+            (shape(&blocks).join("|"), caret)
+        };
+        assert_eq!(
+            put(&["abcd"], Pos::new(0, 2), &part),
+            ("abne|<p>|twcd".into(), Pos::new(2, 2))
+        );
+        assert_eq!(
+            put(&[""], Pos::new(0, 0), &part),
+            ("ne|<p>|tw".into(), Pos::new(2, 2))
+        );
+        assert_eq!(
+            put(&["abcd"], Pos::new(0, 2), &alone),
+            ("ab|<p>|cd".into(), Pos::new(2, 0))
+        );
+        assert_eq!(
+            put(&["ab"], Pos::new(0, 2), &alone),
+            ("ab|<p>|".into(), Pos::new(2, 0))
+        );
+        assert_eq!(
+            put(&["", "x"], Pos::new(0, 0), &alone),
+            ("<p>||x".into(), Pos::new(1, 0))
+        );
+        // At a picture they go below it.
+        let mut blocks = with_picture(&["x"], 0);
+        let caret = insert_blocks(&mut blocks, Pos::new(0, 0), &part, &mut ids);
+        assert_eq!(shape(&blocks), ["<p>", "ne", "<p>", "tw", "x"]);
+        assert_eq!(caret, Pos::new(3, 2));
+        assert_eq!(
+            insert_blocks(&mut blocks, Pos::new(1, 0), &[], &mut ids),
+            Pos::new(1, 0)
+        );
+    }
+
+    #[test]
+    fn a_selection_over_pictures_takes_them_with_it() {
+        let mut b = with_picture(&["one", "two"], 1);
+        delete_range(&mut b, Pos::new(0, 1), Pos::new(2, 1));
+        assert_eq!(shape(&b), ["owo"]);
+        let mut b = with_picture(&["one"], 0);
+        delete_range(&mut b, Pos::new(0, 0), Pos::new(1, 1));
+        assert_eq!(shape(&b), ["ne"]);
+        let mut b = with_picture(&["one"], 1);
+        delete_range(&mut b, Pos::new(0, 1), Pos::new(1, 0));
+        assert_eq!(shape(&b), ["o"]);
+        let mut b = with_picture(&[], 0);
+        b.extend(with_picture(&["mid"], 1));
+        delete_range(&mut b, Pos::new(0, 0), Pos::new(2, 0));
+        assert_eq!(shape(&b), [""]);
+    }
+
+    #[test]
+    fn saving_a_picture_its_words_and_its_removal_reads_back_as_shown() {
+        let got = saves_as_shown(&["Alpha", "Bravo"], |b, ids| {
+            insert_picture(b, 0, photo("first"), ids);
+        });
+        assert_eq!(shape(&got), ["Alpha", "<first>", "Bravo"]);
+        assert_eq!(got[1].picture.as_deref(), Some(&photo("first")));
+
+        // Save, then change its words, delete it, and bring it back as undo does.
+        let (mut scene, nb, page, mut seq) = scene_with(&["Alpha"]);
+        let mut save = |base: &[Block], local: &[Block]| {
+            let plan = plan_sync(&page, base, local, &mut seq);
+            let ops: Vec<SceneOp> = plan.groups.into_iter().flat_map(|g| g.ops).collect();
+            let ops = serde_json::to_value(ops).unwrap();
+            apply_local_ordered(&mut scene, &ops, &mut seq).unwrap();
+            read(&scene, &nb)
+        };
+        let mut ids = TempIds::default();
+        let start = save(&[], &[]);
+        let mut local = start.clone();
+        insert_picture(&mut local, 0, photo("x"), &mut ids);
+        let with = save(&start, &local);
+        let mut local = with.clone();
+        let p = local[1].picture.as_mut().unwrap();
+        (p.alt, p.caption) = ("A cat".into(), "Tom".into());
+        local[1].look.align = Align::Center;
+        let named = save(&with, &local);
+        assert!(same_content(&named, &local), "{named:#?}");
+        let mut local = named.clone();
+        backspace(&mut local, Sel::caret(Pos::new(1, 0)));
+        let without = save(&named, &local);
+        assert_eq!(shape(&without), ["Alpha", ""]);
+        let back = save(&without, &named);
+        assert_eq!(shape(&back), ["Alpha", "<A cat>", ""]);
+        assert_eq!(back[1].picture, named[1].picture);
+        assert_eq!(back[1].look, named[1].look);
+    }
+
     // ---- The plan writes what the screen shows ----------------------------------------------
 
     fn scene_with(texts: &[&str]) -> (SceneResponse, String, String, u64) {
@@ -1543,30 +2027,27 @@ mod tests {
         let mut local = base.clone();
         let mut ids = TempIds::default();
         edit(&mut local, &mut ids);
-        let plan = plan_sync(&page, &base, &local, &mut seq);
-        let ops: Vec<Value> = chunk_groups(&plan.groups, 500)
-            .iter()
-            .flatten()
-            .map(|o| serde_json::to_value(o).unwrap())
-            .collect();
-        let made = apply_local_ordered(&mut scene, &Value::Array(ops), &mut seq).unwrap();
-        let real: HashMap<String, String> = plan
-            .created
-            .iter()
-            .filter_map(|(client, temp)| {
-                made.iter()
-                    .find(|c| c.client_id.as_deref() == Some(client))
-                    .map(|c| (temp.clone(), c.node_id.clone()))
-            })
-            .collect();
-        let want: Vec<Block> = plan
-            .after
-            .iter()
-            .map(|b| Block {
-                id: real.get(&b.id).cloned().unwrap_or_else(|| b.id.clone()),
-                ..b.clone()
-            })
-            .collect();
+        let mut want = base.clone();
+        let mut names = HashMap::new();
+        // Each write moves the base to what the scene then holds.
+        for write in chunk_groups(plan_sync(&page, &base, &local, &mut seq).groups, 3) {
+            let ops: Vec<&SceneOp> = write.iter().flat_map(|g| &g.ops).collect();
+            let ops = serde_json::to_value(ops).unwrap();
+            let made = apply_local_ordered(&mut scene, &ops, &mut seq).unwrap();
+            let made = made
+                .into_iter()
+                .filter_map(|c| Some((c.client_id?, c.node_id)));
+            let steps: Vec<Step> = write.into_iter().map(|g| g.step).collect();
+            names.extend(advance(&mut want, &steps, &made.collect()));
+            let got = read(&scene, &nb);
+            assert!(same_content(&want, &got), "want {want:#?}\ngot  {got:#?}");
+        }
+        for b in &mut local {
+            if let Some(id) = names.get(&b.id) {
+                b.id = id.clone();
+            }
+        }
+        assert!(same_content(&want, &local), "all of the edit is written");
         let got = read(&scene, &nb);
         assert!(
             same_content(&want, &got),
@@ -1662,8 +2143,12 @@ mod tests {
             .collect();
         let plan = plan_sync(&page, &base, &local, &mut seq);
         assert!(plan.op_count() > 500);
-        let chunks = chunk_groups(&plan.groups, 500);
-        assert!(chunks.iter().all(|c| c.len() <= 500) && chunks.len() > 1);
-        assert_eq!(chunks.iter().map(Vec::len).sum::<usize>(), plan.op_count());
+        let count = plan.op_count();
+        let chunks: Vec<usize> = chunk_groups(plan.groups, 500)
+            .iter()
+            .map(|c| c.iter().map(|g| g.ops.len()).sum())
+            .collect();
+        assert!(chunks.iter().all(|c| *c <= 500) && chunks.len() > 1);
+        assert_eq!(chunks.iter().sum::<usize>(), count);
     }
 }

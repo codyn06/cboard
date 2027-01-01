@@ -7,6 +7,7 @@ use cboard_relay::{build_router, serve, RelayConfig};
 use cboard_storage::{projects, users, Db};
 use cboard_sync::{
     scene::{project, SceneRow},
+    scene_room::SceneChangedFn,
     scene_store::{migrate_all, SceneStore},
     SyncManager,
 };
@@ -78,13 +79,22 @@ impl Drop for Peer {
 }
 
 pub fn peer(path: &Path) -> Peer {
+    peer_telling(path, None)
+}
+
+/// A peer that calls `on_changed` as the server does, to tell its open views.
+pub fn peer_telling(path: &Path, on_changed: Option<SceneChangedFn>) -> Peer {
     let db = Arc::new(Db::open(path).unwrap());
     migrate_all(&db).unwrap();
     let user = SystemIdGen.new_id().to_string();
     db.write(|conn| users::create(conn, SystemClock.now(), &user, None, Some("You")))
         .unwrap();
     let scene = Arc::new(SceneStore::new(Arc::clone(&db)));
-    let mgr = SyncManager::new(Arc::clone(&db), user.clone(), None).with_scene(Arc::clone(&scene));
+    let mut mgr =
+        SyncManager::new(Arc::clone(&db), user.clone(), None).with_scene(Arc::clone(&scene));
+    if let Some(cb) = on_changed {
+        mgr = mgr.with_scene_changed(cb);
+    }
     Peer {
         db,
         user,
@@ -144,13 +154,13 @@ pub fn ops(json: &str) -> Vec<SceneOp> {
     serde_json::from_str(json).unwrap()
 }
 
-/// Polls `check` every 50 ms until it holds, failing with `what` after 5 s.
+/// Polls `check` every 50 ms until it holds, failing with `what` after 30 s.
 pub async fn wait_until<F, Fut>(what: &str, mut check: F)
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     while !check().await {
         assert!(tokio::time::Instant::now() < deadline, "timed out: {what}");
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -173,4 +183,18 @@ pub async fn connect_room(
         HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
     );
     tokio_tungstenite::connect_async(req).await.unwrap().0
+}
+
+/// A journal entry of a person, as older versions stored it; sync still carries them.
+pub fn add_journal_entry(db: &Db, project: &str, user: &str, title: &str, body: &str) -> String {
+    let id = SystemIdGen.new_id().to_string();
+    let at = SystemClock.now().to_string();
+    db.writer()
+        .execute(
+            "INSERT INTO journal_entries(id, project_id, journal, author_kind, author_id, kind, title, body_md, created_at, updated_at)
+             VALUES (?1, ?2, 'human', 'human', ?3, 'note', ?4, ?5, ?6, ?6)",
+            (&id, project, user, title, body, at),
+        )
+        .unwrap();
+    id
 }

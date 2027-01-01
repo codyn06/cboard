@@ -1,5 +1,6 @@
 //! Rust. Port of `adapters/rust.ts`.
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -94,8 +95,58 @@ fn crate_root(from: &str, files: &ImportFiles) -> Option<String> {
     }
 }
 
-/// `source` is a whole `use` statement, or the name of a `mod foo;`. See the JS for the rules;
-/// shortcut (as in the JS): no `#[path]` attributes and no 2015-style `use a::b` paths.
+/// Name in `use` paths and root file (relative to the manifest) of the library a `Cargo.toml` declares.
+/// Reads only plain `key = "value"` lines, which is how Cargo writes them.
+fn library(manifest: &str) -> Option<(String, String)> {
+    let (mut section, mut package, mut lib, mut path) = ("", None, None, None);
+    for line in manifest.lines().map(str::trim) {
+        if line.starts_with('[') {
+            section = line.split('#').next().unwrap_or("").trim_end();
+        } else if let Some((key, value)) = line.split_once('=') {
+            let value = value.trim();
+            let text = value
+                .chars()
+                .next()
+                .filter(|q| matches!(q, '"' | '\''))
+                .and_then(|q| value[1..].split(q).next());
+            match (section, key.trim()) {
+                ("[package]", "name") => package = text,
+                ("[lib]", "name") => lib = text,
+                ("[lib]", "path") => path = text,
+                _ => {}
+            }
+        }
+    }
+    Some((
+        lib.or(package)?.replace('-', "_"),
+        path.unwrap_or("src/lib.rs").to_string(),
+    ))
+}
+
+/// Library name -> root file of every crate in the snapshot; None when two crates share the name.
+fn crates_by_name(files: &ImportFiles) -> HashMap<String, Option<String>> {
+    let mut found = HashMap::new();
+    for manifest in files.list {
+        if posix::basename(manifest) != "Cargo.toml" {
+            continue;
+        }
+        let Some((name, path)) = files.read(manifest).and_then(library) else {
+            continue;
+        };
+        let root = posix::join(&[&posix::dirname(manifest), &path]);
+        if files.has(&root) {
+            found
+                .entry(name)
+                .and_modify(|r| *r = None)
+                .or_insert(Some(root));
+        }
+    }
+    found
+}
+
+/// `source` is a whole `use` statement, or the name of a `mod foo;`. See the JS for the rules, plus one:
+/// a path may start with the name of a crate in this repository. Shortcut (as in the JS): no `#[path]`
+/// attributes and no `use a::b` paths through a module `a` of the same file.
 pub fn resolve_import(source: &str, from: &str, files: &ImportFiles) -> Vec<String> {
     let text = source.trim();
     if MOD_NAME.is_match(text) {
@@ -110,18 +161,22 @@ pub fn resolve_import(source: &str, from: &str, files: &ImportFiles) -> Vec<Stri
     let mut segments = path.split("::");
     let first = segments.next().unwrap_or("");
     let rest: Vec<&str> = segments.collect();
-    if !["crate", "self", "super"].contains(&first) {
-        return Vec::new();
-    }
-    let start = if first == "crate" {
-        crate_root(from, files)
-    } else {
-        Some(from.to_string())
+    let start = match first {
+        "crate" => crate_root(from, files),
+        "self" | "super" => Some(from.to_string()),
+        // A module of this file hides a crate of the same name.
+        _ if child(from, first, files).is_some() => None,
+        _ => files
+            .rust_crates
+            .get_or_init(|| crates_by_name(files))
+            .get(first)
+            .cloned()
+            .flatten(),
     };
     let Some(start) = start else {
         return Vec::new();
     };
-    // `super` is walked as a segment (each one steps up a module); `crate` and `self` only pick the start.
+    // `super` is walked as a segment (each one steps up a module); the others only pick the start.
     let walked: Vec<&str> = if first == "super" {
         std::iter::once(first).chain(rest).collect()
     } else {

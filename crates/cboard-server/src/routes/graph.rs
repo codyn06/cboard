@@ -20,7 +20,7 @@ use cboard_storage::{
     access::{self, AccessError, Principal},
     graph::{
         contributions::{submit_contribution, Contributor},
-        read::{GraphQuery, Reader, SKELETON_LIMIT},
+        read::{split_cursor, GraphQuery, Reader, SKELETON_LIMIT},
         GraphError,
     },
 };
@@ -100,22 +100,54 @@ fn markdown_response(text: String) -> Response<Body> {
 /// the Host hostname must be a loopback name or one of the allowed origins' hostnames, and a
 /// present Origin must be as well. Answers 403 with the SDK's JSON-RPC error body.
 pub(crate) fn guard(headers: &HeaderMap, allowed_origins: &[String]) -> Option<Response<Body>> {
+    guard_host(headers, allowed_origins).or_else(|| guard_origin(headers, allowed_origins))
+}
+
+fn allowed_hosts(allowed_origins: &[String]) -> Vec<String> {
     let mut hosts: Vec<String> = ["localhost", "127.0.0.1", "[::1]"]
         .map(str::to_owned)
         .to_vec();
-    hosts.extend(allowed_origins.iter().filter_map(|o| {
-        o.split_once("://")
-            .map(|(_, authority)| hostname(authority))
-    }));
+    hosts.extend(allowed_origins.iter().filter_map(|o| parse_origin_host(o)));
+    hosts
+}
+
+/// Validates that the request carries exactly one `Host` header whose hostname is loopback or in
+/// `allowed_origins`. Called once at the top of the HTTP dispatcher to block DNS rebinding across
+/// every route (API, static, WebSocket, MCP, and health).
+pub(crate) fn guard_host(
+    headers: &HeaderMap,
+    allowed_origins: &[String],
+) -> Option<Response<Body>> {
+    let hosts = allowed_hosts(allowed_origins);
     let allowed = |name: &str| hosts.iter().any(|h| h == name);
-    match headers.get(header::HOST).and_then(|v| v.to_str().ok()) {
-        None => return Some(refuse("Missing Host header".to_owned())),
-        Some(h) if !allowed(&hostname(h)) => return Some(refuse(format!("Invalid Host: {h}"))),
-        Some(_) => {}
+    let mut all = headers.get_all(header::HOST).iter();
+    let Some(first) = all.next() else {
+        return Some(refuse("Missing Host header".to_owned()));
+    };
+    if all.next().is_some() {
+        return Some(refuse("Duplicate Host header".to_owned()));
     }
-    if let Some(origin) = headers.get(header::ORIGIN) {
-        let origin = origin.to_str().unwrap_or("");
-        match origin.split_once("://").map(|(_, a)| hostname(a)) {
+    match first.to_str().ok() {
+        None => Some(refuse("Invalid Host header".to_owned())),
+        Some(h) => match parse_authority_host(h) {
+            Some(host) if allowed(&host) => None,
+            _ => Some(refuse(format!("Invalid Host: {h}"))),
+        },
+    }
+}
+
+/// Validates that any present `Origin` header names a loopback host or an allowed origin's host.
+pub(crate) fn guard_origin(
+    headers: &HeaderMap,
+    allowed_origins: &[String],
+) -> Option<Response<Body>> {
+    let hosts = allowed_hosts(allowed_origins);
+    let allowed = |name: &str| hosts.iter().any(|h| h == name);
+    for raw in headers.get_all(header::ORIGIN) {
+        let Ok(origin) = raw.to_str() else {
+            return Some(refuse("Invalid Origin header".to_owned()));
+        };
+        match parse_origin_host(origin) {
             Some(h) if allowed(&h) => {}
             Some(h) => return Some(refuse(format!("Invalid Origin: {h}"))),
             None => return Some(refuse(format!("Invalid Origin: {origin}"))),
@@ -124,18 +156,57 @@ pub(crate) fn guard(headers: &HeaderMap, allowed_origins: &[String]) -> Option<R
     None
 }
 
-/// Lower-case hostname of `host[:port]` or `scheme://`-less authority (IPv6 keeps its brackets).
-fn hostname(authority: &str) -> String {
-    let authority = authority.split('/').next().unwrap_or("");
-    let authority = authority.rsplit('@').next().unwrap_or("");
-    let name = if authority.starts_with('[') {
-        authority
-            .find(']')
-            .map_or(authority, |end| &authority[..=end])
+/// Parses an `http(s)://<host>[:<port>]` origin strictly, rejecting paths, queries, fragments,
+/// userinfo, and trailing host bytes.
+fn parse_origin_host(origin: &str) -> Option<String> {
+    let (scheme, authority) = origin.split_once("://")?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return None;
+    }
+    parse_authority_host(authority)
+}
+
+/// Strictly parses `host[:port]` (RFC 9110 `Host` syntax; IPv6 keeps its brackets) and returns
+/// the lower-case host. Rejects userinfo (`@`), paths (`/`), queries (`?`), fragments (`#`),
+/// whitespace, invalid ports, and trailing bytes after `]`.
+fn parse_authority_host(authority: &str) -> Option<String> {
+    if authority.is_empty()
+        || authority.chars().any(|c| {
+            matches!(c, '/' | '@' | '?' | '#' | '\\') || c.is_ascii_control() || c.is_whitespace()
+        })
+    {
+        return None;
+    }
+    let (host, port) = if authority.starts_with('[') {
+        let end = authority.find(']')?;
+        let host = &authority[..=end];
+        let rest = &authority[end + 1..];
+        let port = if rest.is_empty() {
+            None
+        } else {
+            Some(rest.strip_prefix(':')?)
+        };
+        (host, port)
+    } else if let Some((host, port)) = authority.split_once(':') {
+        if host.contains('[') || host.contains(']') || port.contains(':') {
+            return None;
+        }
+        (host, Some(port))
     } else {
-        authority.split(':').next().unwrap_or("")
+        if authority.contains('[') || authority.contains(']') {
+            return None;
+        }
+        (authority, None)
     };
-    name.to_ascii_lowercase()
+    if host.is_empty() {
+        return None;
+    }
+    if let Some(p) = port {
+        if p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.parse::<u16>().is_err() {
+            return None;
+        }
+    }
+    Some(host.to_ascii_lowercase())
 }
 
 fn refuse(message: String) -> Response<Body> {
@@ -197,12 +268,26 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
                 .await
             }
             "projects" => {
+                let include_metrics =
+                    form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
+                        .any(|(k, v)| k == "include_metrics" && v == "true");
                 return read_json(st, move |st, conn| {
                     let list = access::list_projects(conn, st.now(), &principal)
                         .map_err(rest_access_error)?;
-                    Ok(json!({"projects": list.iter().map(|p| p.to_json()).collect::<Vec<_>>()}))
+                    if !include_metrics {
+                        return Ok(
+                            json!({"projects": list.iter().map(|p| p.to_json()).collect::<Vec<_>>()}),
+                        );
+                    }
+                    let mut out = Vec::with_capacity(list.len());
+                    for p in &list {
+                        let metrics = access::project_metrics(conn, &p.id, p.read_context)
+                            .map_err(rest_access_error)?;
+                        out.push(p.to_json_with_metrics(&metrics, p.read_context));
+                    }
+                    Ok(json!({ "projects": out }))
                 })
-                .await
+                .await;
             }
             _ => {}
         }
@@ -301,6 +386,34 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
                     layers.as_deref(),
                     skeleton,
                 )
+                .map_err(rest_graph_error)
+            })
+            .await
+        }
+        ["changes"] => {
+            let limit = match param("limit") {
+                None => 20,
+                Some(v) => js_int(&v).ok_or_else(invalid_bound)?,
+            };
+            let cursor = param("cursor");
+            read_with(st, principal, project, move |r| {
+                r.recent_changes(limit, cursor.as_deref())
+                    .map_err(rest_graph_error)
+            })
+            .await
+        }
+        ["clean"] => {
+            let limit = match param("limit") {
+                None => 100,
+                Some(v) => js_int(&v).ok_or_else(invalid_bound)?,
+            };
+            let (check, cursor) = (param("check"), param("cursor"));
+            let now = st.now();
+            read_with(st, principal, project, move |r| {
+                match check {
+                    Some(name) => r.clean_check(&name, cursor.as_deref(), limit, now),
+                    None => r.clean_counts(now),
+                }
                 .map_err(rest_graph_error)
             })
             .await
@@ -422,8 +535,13 @@ fn parse_query(params: &[(String, String)]) -> Result<GraphQuery, ()> {
             "statuses" => q.statuses = Some(list(v, 30)?),
             "relations" => q.relations = Some(list(v, 20)?),
             "derivations" => q.derivations = Some(list(v, 3)?),
+            "lifecycles" => q.lifecycles = Some(list(v, 10)?),
             "node_id" => q.node_id = Some(uuid(v)?),
-            "cursor" => q.cursor = Some(uuid(v)?),
+            // `<uuid>` or `<rank>:<uuid>`: an opaque `nextCursor` passed back.
+            "cursor" => {
+                uuid(split_cursor(v).0)?;
+                q.cursor = Some(v.to_ascii_lowercase());
+            }
             "depth" => q.depth = Some(int(v, 0, 2)?),
             "limit" => q.limit = Some(int(v, 1, SKELETON_LIMIT)?),
             "fields" => q.skeleton = skeleton_fields(Some(v)).map_err(|_| ())?,
@@ -570,10 +688,30 @@ mod tests {
 
     #[test]
     fn graph_http_hostnames() {
-        assert_eq!(hostname("127.0.0.1:5393"), "127.0.0.1");
-        assert_eq!(hostname("LocalHost"), "localhost");
-        assert_eq!(hostname("[::1]:80"), "[::1]");
-        assert_eq!(hostname("user@evil.example:1/x"), "evil.example");
+        assert_eq!(
+            parse_authority_host("127.0.0.1:5393").as_deref(),
+            Some("127.0.0.1")
+        );
+        assert_eq!(
+            parse_authority_host("LocalHost").as_deref(),
+            Some("localhost")
+        );
+        assert_eq!(parse_authority_host("[::1]:80").as_deref(), Some("[::1]"));
+        assert_eq!(parse_authority_host("[::1]").as_deref(), Some("[::1]"));
+        for bad in [
+            "",
+            "[::1]evil.com",
+            "evil.com@localhost",
+            "localhost/evil",
+            "localhost?x=1",
+            "localhost#frag",
+            "localhost:99999",
+            "localhost:abc",
+            "localhost:",
+            "user@evil.example:1/x",
+        ] {
+            assert_eq!(parse_authority_host(bad), None, "expected None for {bad:?}");
+        }
     }
 
     #[test]
@@ -591,9 +729,20 @@ mod tests {
         ]));
         assert!(!ok(&[]), "no Host header");
         assert!(!ok(&[("host", "evil.example")]));
+        assert!(!ok(&[("host", "[::1]evil.com")]));
+        assert!(!ok(&[("host", "evil.com@localhost")]));
+        assert!(!ok(&[("host", "localhost/evil")]));
         assert!(!ok(&[
             ("host", "127.0.0.1"),
             ("origin", "http://evil.example")
+        ]));
+        assert!(!ok(&[
+            ("host", "127.0.0.1"),
+            ("origin", "https://evil.com?@127.0.0.1")
+        ]));
+        assert!(!ok(&[
+            ("host", "127.0.0.1"),
+            ("origin", "http://[::1]evil.com")
         ]));
         assert!(!ok(&[("host", "127.0.0.1"), ("origin", "null")]));
     }

@@ -1,12 +1,12 @@
 //! `cboard serve`: initializes the data directory, runs migrations, ensures the single local user
-//! and persistent session secret, starts the HTTP/WS/MCP server, and optionally opens a browser.
+//! and persistent session secret, and starts the HTTP/WS/MCP server.
 
 use crate::{config::ServeConfig, migrate::DB_FILE};
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::{build_app, ensure_local_user, serve, ServerConfig};
 use cboard_storage::{
     access::{self, Principal},
-    Db,
+    copies, Db,
 };
 use cboard_sync::scene_store::migrate_all as migrate;
 use std::{io::Write, path::Path, sync::Arc, time::Instant};
@@ -76,27 +76,6 @@ fn allowed_origins(host: &str, port: u16) -> Vec<String> {
         origins.push(url);
     }
     origins
-}
-
-/// Opt-in browser launch (only called when `--open` is passed).
-fn open_browser(url: &str) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .spawn()?;
-        Ok(())
-    }
-    #[cfg(target_os = "macos")]
-    {
-        std::process::Command::new("open").arg(url).spawn()?;
-        Ok(())
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        std::process::Command::new("xdg-open").arg(url).spawn()?;
-        Ok(())
-    }
 }
 
 async fn shutdown_signal() {
@@ -181,6 +160,7 @@ pub fn resolve_project(db: &Db, user: &str, query: &str) -> Result<String, Strin
 
 /// CLI entrypoint for `cboard serve`.
 pub async fn run(cfg: ServeConfig) -> Result<(), String> {
+    let host = crate::config::normalize_loopback_host(&cfg.host)?;
     let started = Instant::now();
 
     std::fs::create_dir_all(&cfg.data_dir)
@@ -195,18 +175,22 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     };
     let key = session_key(&cfg.data_dir)?;
 
-    let listener = tokio::net::TcpListener::bind((cfg.host.as_str(), cfg.port))
+    let listener = tokio::net::TcpListener::bind((host.as_str(), cfg.port))
         .await
-        .map_err(|e| bind_error(&cfg.host, cfg.port, &e))?;
-    let actual_port = listener
+        .map_err(|e| bind_error(&host, cfg.port, &e))?;
+    let local_addr = listener
         .local_addr()
-        .map_err(|e| format!("cannot read bound address: {e}"))?
-        .port();
+        .map_err(|e| format!("cannot read bound address: {e}"))?;
+    if !local_addr.ip().is_loopback() {
+        return Err(format!(
+            "refusing to bind non-loopback address {}: local cboard has no network authentication",
+            local_addr.ip()
+        ));
+    }
+    let actual_port = local_addr.port();
 
     let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
-    server_cfg.allowed_origins = allowed_origins(&cfg.host, actual_port);
-    server_cfg.web_dist = cfg.web_dir;
-    server_cfg.embed_web = true;
+    server_cfg.allowed_origins = allowed_origins(&host, actual_port);
     server_cfg.initial_active_project = initial_active_project;
     // A relative --workspace is taken from the current directory.
     server_cfg.initial_workspace = match cfg.workspace {
@@ -215,17 +199,14 @@ pub async fn run(cfg: ServeConfig) -> Result<(), String> {
     };
     let app = build_app(server_cfg).map_err(|e| e.to_string())?;
 
-    let url = format_url(&cfg.host, actual_port);
+    let url = format_url(&host, actual_port);
     let elapsed_ms = started.elapsed().as_millis();
     println!("cboard listening on {url} (ready in {elapsed_ms}ms)");
     let _ = std::io::stdout().flush();
 
-    if cfg.open_browser {
-        if let Err(e) = open_browser(&url) {
-            eprintln!("cboard: could not open browser: {e}");
-        }
-    }
-
+    // Held while serving; its errors reach stderr.
+    let _daily_copies =
+        copies::start_daily(cfg.data_dir.join(DB_FILE), copies::CopyStatus::default());
     serve(listener, app, shutdown_signal())
         .await
         .map_err(|e| e.to_string())

@@ -5,6 +5,12 @@
 //! applying validated operations, deriving backlinks, building the SQLite projection rows,
 //! and importing legacy whiteboards and journal entries. Persistence lives in `scene_store`.
 
+mod components;
+pub(crate) mod index;
+#[cfg(test)]
+mod index_tests;
+
+use cboard_core::component::{is_override_key, MAX_OVERRIDE_KEY};
 use cboard_core::repo_path;
 use cboard_core::scene::{
     check_block_level, check_mark_value, check_notebook_meta, check_page_meta, parse_links,
@@ -18,6 +24,12 @@ use loro::{
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, DefaultHasher};
+
+pub(crate) mod layout;
+pub mod portable;
+mod styles;
+use index::{Index, Seen};
+pub use styles::styles_of;
 
 pub const SCENE_TREE: &str = "scene";
 pub const TOKENS: &str = "tokens";
@@ -267,18 +279,18 @@ fn create_node(
     Ok(id)
 }
 
-/// Applies a batch of operations to `doc` and commits. On error the doc may hold part of the
-/// batch: callers apply to a fork and drop it on error (see `scene_store`).
+/// Applies a batch of operations to `doc` with the backlinks they change, and commits. On error the
+/// doc may hold part of the batch.
 pub fn apply_ops(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneError> {
-    apply_ops_projected(doc, ops).map(|(created, _)| created)
+    let created = edit(doc, ops)?;
+    update_backlinks(doc)?;
+    doc.commit();
+    Ok(created)
 }
 
-/// [`apply_ops`] that also returns the projection it computed for the backlinks, so the store
-/// writes it to SQLite without walking the tree a second time (#332).
-pub fn apply_ops_projected(
-    doc: &LoroDoc,
-    ops: &[SceneOp],
-) -> Result<(Vec<Created>, Projected), SceneError> {
+/// Applies a batch of operations to `doc` without the backlinks, which the store brings up to date.
+/// On error the doc may hold part of the batch, and the store drops it.
+pub(crate) fn edit(doc: &LoroDoc, ops: &[SceneOp]) -> Result<Vec<Created>, SceneError> {
     if ops.len() > MAX_OPS_PER_CALL {
         return Err(SceneError::TooManyOps(ops.len()));
     }
@@ -288,7 +300,12 @@ pub fn apply_ops_projected(
         _doc: doc,
     };
     let mut created = Vec::new();
+    let mut styles = styles::Writer::default();
+    // Nodes whose place or component this batch set, for the loop check.
+    let mut placed = Vec::new();
+    let mut touched = Vec::new();
     for op in ops {
+        layout::note_parent(&cx.tree, op, &mut touched);
         match op {
             SceneOp::Create {
                 kind,
@@ -317,7 +334,15 @@ pub fn apply_ops_projected(
                         return Err(SceneError::DuplicateClientId(c.clone()));
                     }
                 }
-                let id = create_node(&cx.tree, *kind, parent, *index, meta, text.as_deref())?;
+                let mut meta = meta.clone();
+                for (key, value) in &mut meta {
+                    *value = components::prepare(&cx, *kind, key, value)?;
+                }
+                let id = create_node(&cx.tree, *kind, parent, *index, &meta, text.as_deref())?;
+                placed.push(id);
+                for key in meta.keys() {
+                    styles.touch(doc, id, key);
+                }
                 if let Some(c) = client_id {
                     cx.refs.insert(c.clone(), id);
                 }
@@ -355,19 +380,27 @@ pub fn apply_ops_projected(
                     }
                     None => cx.tree.mov(id, parent_id).map_err(|_| invalid())?,
                 }
+                placed.push(id);
             }
             SceneOp::Delete { node } => {
                 let id = cx.resolve(node)?;
                 if kind_of(&cx.tree, id) == Some(SceneNodeKind::RepoDoc) {
                     return Err(SceneError::ServerManaged(node.clone()));
                 }
-                cx.tree.delete(id).map_err(storage)?;
+                if components::keep_mains(&cx, id)? {
+                    cx.tree.delete(id).map_err(storage)?;
+                }
             }
             SceneOp::SetMeta { node, key, value } => {
                 if PROTECTED_META.contains(&key.as_str()) {
                     return Err(SceneError::ProtectedKey(key.clone()));
                 }
-                if key.is_empty() || key.len() > 64 {
+                let max = if is_override_key(key) {
+                    MAX_OVERRIDE_KEY
+                } else {
+                    64
+                };
+                if key.is_empty() || key.len() > max {
                     return Err(SceneError::InvalidMeta {
                         key: key.clone(),
                         reason: "keys are 1 to 64 bytes".into(),
@@ -392,12 +425,17 @@ pub fn apply_ops_projected(
                 {
                     check_meta(kind, &probe)?;
                 }
+                let value = &components::prepare(&cx, kind, key, value)?;
+                if key == "component" {
+                    placed.push(id);
+                }
                 let meta = cx.tree.get_meta(id).map_err(storage)?;
                 if value.is_null() {
                     meta.delete(key).map_err(storage)?;
                 } else {
                     meta.insert(key, json_to_loro(value)).map_err(storage)?;
                 }
+                styles.touch(doc, id, key);
             }
             SceneOp::EditText {
                 node,
@@ -433,11 +471,33 @@ pub fn apply_ops_projected(
                 t.mark(*start..*end, key, json_to_loro(value))
                     .map_err(storage)?;
             }
+            SceneOp::SetStyle { name, value } => styles.set(doc, name, value)?,
+            SceneOp::RenameStyle { name, to } => styles.rename(doc, name, to)?,
+            SceneOp::DeleteStyle { name } => styles.delete(doc, name)?,
+            SceneOp::ApplyStyle { node, slot, name } => {
+                let id = cx.resolve(node)?;
+                styles.apply(doc, id, node, *slot, name)?;
+            }
         }
     }
-    let projected = sync_backlinks(doc)?;
-    doc.commit();
-    Ok((created, projected))
+    touched.extend(styles.finish(doc)?);
+    components::refuse_loops(&cx, &placed)?;
+    let made = created.iter().map(|c| c.node_id.as_str());
+    let named = ops.iter().filter_map(|op| match op {
+        SceneOp::Create { .. } | SceneOp::Mark { .. } => None,
+        SceneOp::Move { node, .. }
+        | SceneOp::Delete { node }
+        | SceneOp::SetMeta { node, .. }
+        | SceneOp::EditText { node, .. }
+        | SceneOp::ApplyStyle { node, .. } => Some(node.as_str()),
+        // The layers these resize are in `touched` already.
+        SceneOp::SetStyle { .. } | SceneOp::RenameStyle { .. } | SceneOp::DeleteStyle { .. } => {
+            None
+        }
+    });
+    touched.extend(made.chain(named).filter_map(|r| cx.resolve(r).ok()));
+    layout::apply(doc, &touched)?;
+    Ok(created)
 }
 
 /// One row of the `scene_nodes` projection.
@@ -524,20 +584,84 @@ pub fn ensure_repo_doc(doc: &LoroDoc, path: &str) -> Result<(String, bool), Scen
     Ok((id.to_string(), true))
 }
 
-/// Pending DFS visit: (node, parent, parent kind, parent valid, depth, position).
-type Visit = (
-    TreeID,
-    Option<TreeID>,
-    Option<SceneNodeKind>,
-    bool,
-    i64,
-    i64,
-);
+/// Links of one node, sorted, each once.
+type Links = Vec<(LinkKind, String)>;
 
-/// Projection of the whole scene: every live node in tree order, plus the links of valid nodes.
-/// A node is valid when its kind is known, it may sit under its parent, its parent is valid,
-/// and it is the oldest node carrying its `legacy_id` (two independent legacy imports merged).
-pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
+fn links_of(text: &str) -> Links {
+    let mut links: Links = parse_links(text)
+        .into_iter()
+        .map(|l| (l.kind, l.target))
+        .collect();
+    links.sort();
+    links.dedup();
+    links
+}
+
+/// A node as the document holds it, without its place.
+struct Content {
+    kind_str: String,
+    kind: Option<SceneNodeKind>,
+    meta: Map<String, Value>,
+    text: String,
+    legacy_id: Option<String>,
+}
+
+fn read_content(tree: &LoroTree, id: TreeID) -> Option<Content> {
+    let m = tree.get_meta(id).ok()?;
+    let kind_str = meta_str(&m, "kind").unwrap_or_default();
+    Some(Content {
+        kind: SceneNodeKind::parse(&kind_str),
+        kind_str,
+        meta: meta_json(&m),
+        text: meta_text(&m).map(|t| t.to_string()).unwrap_or_default(),
+        legacy_id: meta_str(&m, "legacy_id"),
+    })
+}
+
+impl Content {
+    fn into_row(self, id: TreeID, seen: &Seen) -> SceneRow {
+        SceneRow {
+            node_id: id.to_string(),
+            parent_id: seen.parent.map(|p| p.to_string()),
+            kind: self.kind_str,
+            position: seen.position,
+            depth: seen.depth,
+            title: self
+                .kind
+                .map(|k| title_for(k, &self.meta, &self.text))
+                .unwrap_or_default(),
+            text: self.text,
+            meta: Value::Object(self.meta),
+            legacy_id: self.legacy_id,
+            valid: seen.valid,
+        }
+    }
+}
+
+/// Whether the node has a known kind and the meta that kind needs.
+fn well_formed(content: &Content) -> bool {
+    content.kind.is_some_and(|k| {
+        k != SceneNodeKind::JournalDay
+            || content
+                .meta
+                .get("date")
+                .and_then(Value::as_str)
+                .is_some_and(valid_journal_day)
+    })
+}
+
+/// One node of the projection.
+struct Walked {
+    id: TreeID,
+    seen: Seen,
+    row: SceneRow,
+    links: Links,
+}
+
+/// Every live node in tree order. A node is valid when its kind is known, it may sit under its
+/// parent, its parent is valid, and it is the oldest node carrying its `legacy_id` (two independent
+/// legacy imports merged).
+fn walk(doc: &LoroDoc) -> Vec<Walked> {
     let tree = doc.get_tree(SCENE_TREE);
     // Oldest node per legacy id wins (deterministic across peers: compare (peer, counter)).
     let mut winners: HashMap<String, TreeID> = HashMap::new();
@@ -557,107 +681,77 @@ pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
         }
     }
     let repo_docs = repo_doc_winners(&tree);
-    let mut rows = Vec::new();
-    let mut links = Vec::new();
-    let mut stack: Vec<Visit> = Vec::new();
-    let roots = tree.roots();
-    for (i, r) in roots.iter().enumerate().rev() {
-        stack.push((*r, None, None, true, 0, i as i64));
+    let mut out: Vec<Walked> = Vec::new();
+    // (node, index of its parent in `out`, position)
+    let mut stack: Vec<(TreeID, Option<usize>, i64)> = Vec::new();
+    for (i, r) in tree.roots().iter().enumerate().rev() {
+        stack.push((*r, None, i as i64));
     }
-    while let Some((id, parent, parent_kind, parent_valid, depth, position)) = stack.pop() {
-        let Ok(m) = tree.get_meta(id) else { continue };
-        let kind_str = meta_str(&m, "kind").unwrap_or_default();
-        let kind = SceneNodeKind::parse(&kind_str);
-        let meta = meta_json(&m);
-        let text = meta_text(&m).map(|t| t.to_string()).unwrap_or_default();
-        let legacy_id = meta_str(&m, "legacy_id");
-        let unique = legacy_id
+    while let Some((id, parent, position)) = stack.pop() {
+        let Some(content) = read_content(&tree, id) else {
+            continue;
+        };
+        let above = parent.map(|p| (out[p].id, out[p].seen));
+        let unique = content
+            .legacy_id
             .as_ref()
             .is_none_or(|l| winners.get(l) == Some(&id));
-        let valid = parent_valid
-            && unique
-            && kind.is_some_and(|k| {
-                k.allowed_under(parent_kind)
-                    && (k != SceneNodeKind::JournalDay
-                        || meta
-                            .get("date")
-                            .and_then(Value::as_str)
-                            .is_some_and(valid_journal_day))
-                    && (k != SceneNodeKind::RepoDoc
-                        || meta
-                            .get("path")
-                            .and_then(Value::as_str)
-                            .and_then(|p| repo_docs.get(p))
-                            == Some(&id))
-            });
-        if valid && !text.is_empty() {
-            for l in parse_links(&text) {
-                links.push(LinkRow {
-                    source: id.to_string(),
-                    kind: l.kind,
-                    target: l.target,
-                });
-            }
-        }
-        rows.push(SceneRow {
-            node_id: id.to_string(),
-            parent_id: parent.map(|p| p.to_string()),
-            kind: kind_str,
+        let counts = content.kind != Some(SceneNodeKind::RepoDoc)
+            || content
+                .meta
+                .get("path")
+                .and_then(Value::as_str)
+                .and_then(|p| repo_docs.get(p))
+                == Some(&id);
+        let fit = unique && counts && well_formed(&content);
+        let seen = Seen {
+            parent: above.map(|(p, _)| p),
+            kind: content.kind,
             position,
-            depth,
-            title: kind.map(|k| title_for(k, &meta, &text)).unwrap_or_default(),
-            text,
-            meta: Value::Object(meta),
-            legacy_id,
-            valid,
-        });
-        if let Some(children) = tree.children(id) {
-            for (i, c) in children.iter().enumerate().rev() {
-                stack.push((*c, Some(id), kind, valid, depth + 1, i as i64));
-            }
+            depth: above.map_or(0, |(_, s)| s.depth + 1),
+            fit,
+            valid: fit
+                && above.is_none_or(|(_, s)| s.valid)
+                && content
+                    .kind
+                    .is_some_and(|k| k.allowed_under(above.and_then(|(_, s)| s.kind))),
+        };
+        let links = if seen.valid {
+            links_of(&content.text)
+        } else {
+            Links::new()
+        };
+        let at = out.len();
+        for (i, c) in tree
+            .children(id)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .rev()
+        {
+            stack.push((*c, Some(at), i as i64));
         }
+        out.push(Walked {
+            id,
+            seen,
+            row: content.into_row(id, &seen),
+            links,
+        });
     }
-    links.sort();
-    links.dedup();
+    out
+}
+
+/// Projection of the whole scene: every live node in tree order, plus the links of valid nodes.
+pub fn project(doc: &LoroDoc) -> (Vec<SceneRow>, Vec<LinkRow>) {
+    let (_, rows, links) = Index::build(doc);
     (rows, links)
 }
 
 /// Rewrites the `backlinks` map from the links of valid nodes: key = link target, value = JSON
-/// array of `{source, kind}` sorted. Never edited directly; recomputed on every write/import.
+/// array of `{source, kind}` sorted. Never edited directly; every write and import brings it up to
+/// date.
 pub fn update_backlinks(doc: &LoroDoc) -> Result<(), SceneError> {
-    sync_backlinks(doc).map(|_| ())
-}
-
-/// The scene projection: rows plus the links of valid nodes.
-pub type Projected = (Vec<SceneRow>, Vec<LinkRow>);
-
-/// [`update_backlinks`] returning the [`project`] result it used. The `backlinks` map is not
-/// part of the projection, so the result stays valid after the map is rewritten.
-pub fn sync_backlinks(doc: &LoroDoc) -> Result<Projected, SceneError> {
-    let projected = project(doc);
-    let mut want: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for l in &projected.1 {
-        want.entry(l.target.clone())
-            .or_default()
-            .push(json!({"source": l.source, "kind": l.kind.as_str()}));
-    }
-    let map = doc.get_map(BACKLINKS);
-    let mut stale = Vec::new();
-    map.for_each(|k, _| {
-        if !want.contains_key(k) {
-            stale.push(k.to_owned());
-        }
-    });
-    for k in stale {
-        map.delete(&k).map_err(storage)?;
-    }
-    for (target, sources) in want {
-        let encoded = Value::Array(sources).to_string();
-        if meta_str(&map, &target).as_deref() != Some(encoded.as_str()) {
-            map.insert(&target, encoded).map_err(storage)?;
-        }
-    }
-    Ok(projected)
+    Index::build(doc).0.write_all_backlinks(doc)
 }
 
 /// Backlinks of one target as stored in the `backlinks` map.
@@ -695,7 +789,7 @@ pub fn node_json(doc: &LoroDoc, node: &str) -> Result<Value, SceneError> {
     }))
 }
 
-/// The rich-text delta of each live text node in `ids` (others are left out), for the `/next`
+/// The rich-text delta of each live text node in `ids` (others are left out), for the app's
 /// editor: the projection keeps plain text only.
 pub fn richtext_of(doc: &LoroDoc, ids: &[String]) -> HashMap<String, Value> {
     let tree = doc.get_tree(SCENE_TREE);
@@ -805,20 +899,19 @@ pub fn legacy_journal_key(id: &str) -> String {
     format!("journal:{id}")
 }
 
-/// Legacy ids already present in the scene (alive nodes only), with their node ids.
-pub fn legacy_ids(doc: &LoroDoc) -> HashMap<String, TreeID> {
+/// The legacy ids the scene has had so far. `None` stands for a node that was deleted: its older row
+/// is still there, and must not bring it back.
+fn legacy_ids(doc: &LoroDoc) -> HashMap<String, Option<TreeID>> {
     let tree = doc.get_tree(SCENE_TREE);
     let mut out = HashMap::new();
     for id in tree.nodes() {
-        if !alive(&tree, id) {
-            continue;
-        }
-        if let Some(l) = tree
-            .get_meta(id)
-            .ok()
-            .and_then(|m| meta_str(&m, "legacy_id"))
-        {
-            out.entry(l).or_insert(id);
+        let alive = alive(&tree, id);
+        let meta = doc.get_map(id.associated_meta_container());
+        if let Some(l) = meta_str(&meta, "legacy_id") {
+            let known = out.entry(l).or_insert(None);
+            if alive && known.is_none() {
+                *known = Some(id);
+            }
         }
     }
     out
@@ -853,7 +946,8 @@ pub fn add_legacy(
     for b in boards {
         let key = legacy_board_key(&b.id);
         let canvas = match known.get(&key) {
-            Some(id) => *id,
+            Some(Some(id)) => *id,
+            Some(None) => continue,
             None => {
                 let mut meta = Map::new();
                 meta.insert("legacy_id".into(), json!(key));
@@ -862,7 +956,7 @@ pub fn add_legacy(
                 meta.insert("archived".into(), json!(b.archived));
                 meta.insert("created_at".into(), json!(b.created_at));
                 let id = create_node(&tree, SceneNodeKind::SpatialCanvas, None, None, &meta, None)?;
-                known.insert(key, id);
+                known.insert(key, Some(id));
                 added += 1;
                 id
             }
@@ -904,7 +998,7 @@ pub fn add_legacy(
                 .filter(|_| kind == SceneNodeKind::TextNode)
                 .and_then(|v| v.get("text").and_then(Value::as_str));
             let id = create_node(&tree, kind, Some(canvas), None, &meta, text)?;
-            known.insert(key, id);
+            known.insert(key, Some(id));
             added += 1;
         }
     }
@@ -967,7 +1061,7 @@ pub fn add_legacy(
             &meta,
             Some(&e.body_md),
         )?;
-        known.insert(key, id);
+        known.insert(key, Some(id));
         added += 1;
     }
     if added > 0 {

@@ -42,45 +42,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Build web bundle for embedding
-        run: |
-          npm ci
-          npm run build:web
-
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }},wasm32-unknown-unknown
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Read the wasm-bindgen version from Cargo.lock
-        id: wasm-bindgen
-        shell: bash
-        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
-
-      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
-      - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
-
-      - name: Build the /next wasm bundle
-        shell: bash
-        run: bash scripts/build-next.sh
+          # Only main's caches can be read by other branches and tags.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build release binary
         run: cargo build --release -p cboard-cli --target ${{ matrix.target }}
 
-      # Fails a binary that shipped the "not built" page instead of the /next bundle.
-      - name: Smoke test /next in the built binary
+      - name: Smoke test the built binary
         shell: bash
         run: |
           bin="target/${{ matrix.target }}/release/cboard"
@@ -91,16 +67,13 @@ jobs:
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           for _ in $(seq 1 60); do
-            curl -fsS "http://127.0.0.1:$port/healthz" >/dev/null 2>&1 && break
+            if curl -fsS "http://127.0.0.1:$port/healthz" 2>/dev/null; then
+              exit 0
+            fi
             sleep 1
           done
-          body="$(curl -fsS "http://127.0.0.1:$port/next/")"
-          if grep -q cboard-next-not-built <<<"$body" || ! grep -q '<script' <<<"$body"; then
-            echo "::error::/next/ is not the built wasm bundle"
-            echo "$body"
-            exit 1
-          fi
-          echo "/next/ serves the wasm bundle"
+          echo "::error::cboard serve did not answer /healthz within a minute"
+          exit 1
 
       - name: Package Windows archive
         if: matrix.ext == 'zip'
@@ -129,139 +102,111 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # formats: what cargo-packager builds. files: the extensions to publish.
         include:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            bundle: msi
-            asset: cboard-windows-x86_64.msi
+            asset: cboard-windows-x86_64
+            formats: wix
+            files: msi
           - os: macos-latest
             target: aarch64-apple-darwin
-            bundle: app,dmg
-            asset: cboard-macos-aarch64.dmg
+            asset: cboard-macos-aarch64
+            formats: app,dmg
+            files: dmg
           # Cross-compiled on the arm64 runner; the target comes from rustup via the toolchain step.
           - os: macos-latest
             target: x86_64-apple-darwin
-            bundle: app,dmg
-            asset: cboard-macos-x86_64.dmg
+            asset: cboard-macos-x86_64
+            formats: app,dmg
+            files: dmg
+          # The oldest supported image: its glibc is the oldest the app then runs on.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
-            bundle: appimage
-            asset: cboard-linux-x86_64.AppImage
+            asset: cboard-linux-x86_64
+            formats: deb,appimage
+            files: deb AppImage
 
     steps:
       - uses: actions/checkout@v7
 
       - name: Install Linux desktop dependencies
-        if: matrix.bundle == 'appimage'
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-
-      - name: Build web bundle for embedding
-        run: |
-          npm ci
-          npm run build:web
+          sudo apt-get update -q
+          sudo apt-get install -yq dpkg-dev patchelf libfontconfig1-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-xcb-dev libvulkan-dev libasound2-dev libzstd-dev libssl-dev
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }},wasm32-unknown-unknown
+          targets: ${{ matrix.target }}
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
-
-      - name: Read the wasm-bindgen version from Cargo.lock
-        id: wasm-bindgen
-        shell: bash
-        run: echo "version=$(awk '/^name = "wasm-bindgen"$/ { getline; gsub(/version = |"/, ""); print; exit }' Cargo.lock)" >> "$GITHUB_OUTPUT"
-
-      # scripts/build-next.sh refuses a CLI whose version differs from Cargo.lock.
-      - name: Install wasm-bindgen-cli
-        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
-          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+          key: ${{ matrix.target }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Build the /next wasm bundle
+      # scripts/package-desktop.sh refuses any other version.
+      - name: Install cargo-packager
         shell: bash
-        run: bash scripts/build-next.sh
+        run: |
+          if [ "$(cargo packager --version 2>/dev/null)" != "cargo-packager 0.11.8" ]; then
+            cargo install cargo-packager --locked --force --version 0.11.8
+          fi
 
-      - name: Build Tauri desktop bundle
-        working-directory: crates/cboard-desktop
+      - name: Build the app and its installers
         shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: 1
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          extra_args=()
-          if [ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]; then
-            printf '{"bundle":{"createUpdaterArtifacts":false}}\n' > ./.tauri-no-updater.json
-            trap 'rm -f ./.tauri-no-updater.json' EXIT
-            extra_args+=(--config ./.tauri-no-updater.json)
-          fi
-          npx --yes @tauri-apps/cli@2 build --target "${{ matrix.target }}" --bundles "${{ matrix.bundle }}" "${extra_args[@]}"
+        run: bash scripts/package-desktop.sh "${{ matrix.target }}" "${{ matrix.formats }}" out
 
-      - name: Collect Windows MSI installer
-        if: matrix.bundle == 'msi'
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          $msi = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi" | Select-Object -First 1
-          if (-not $msi) { throw "No MSI installer found" }
-          Copy-Item -Path $msi.FullName -Destination "dist/${{ matrix.asset }}" -Force
-          $sig = Get-ChildItem -Path "target/${{ matrix.target }}/release/bundle/msi/*.msi.sig" | Select-Object -First 1
-          if ($sig) {
-            Copy-Item -Path $sig.FullName -Destination "dist/${{ matrix.asset }}.sig" -Force
-          }
-
-      - name: Collect macOS DMG and updater bundle
-        if: contains(matrix.bundle, 'dmg')
+      - name: Collect installers
         shell: bash
         env:
-          TARGET: ${{ matrix.target }}
+          FILES: ${{ matrix.files }}
         run: |
           mkdir -p dist
-          dmg=$(find "target/${{ matrix.target }}/release/bundle/dmg" -maxdepth 1 -name '*.dmg' -print -quit)
-          test -n "$dmg"
-          cp "$dmg" "dist/${{ matrix.asset }}"
-          arch="${TARGET%%-*}"
-          tar_gz=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz' -print -quit 2>/dev/null || true)
-          sig=$(find "target/$TARGET/release/bundle/macos" -maxdepth 1 -name '*.app.tar.gz.sig' -print -quit 2>/dev/null || true)
-          if [ -n "$tar_gz" ] && [ -n "$sig" ]; then
-            cp "$tar_gz" "dist/cboard-macos-$arch.app.tar.gz"
-            cp "$sig" "dist/cboard-macos-$arch.app.tar.gz.sig"
-          elif [ "$TARGET" = "x86_64-apple-darwin" ]; then
-            # The Intel updater row must not silently disappear from latest.json.
-            echo "::error::Missing .app.tar.gz or .sig for $TARGET (tar_gz='$tar_gz' sig='$sig')"
-            exit 1
-          else
-            echo "::warning::Missing .app.tar.gz or .sig for $TARGET; skipping its updater artifacts (tar_gz='$tar_gz' sig='$sig')"
-          fi
+          for ext in $FILES; do
+            file="$(find out -maxdepth 1 -name "*.$ext" -print -quit)"
+            if [ -z "$file" ]; then
+              echo "::error::No .$ext was built"
+              exit 1
+            fi
+            cp "$file" "dist/${{ matrix.asset }}.$ext"
+          done
+          ls -l dist
 
-      - name: Collect Linux AppImage
-        if: matrix.bundle == 'appimage'
+      # The app installs it from there; without it, Settings does not offer that.
+      - name: Check that the cboard command is in the packages
+        if: runner.os == 'Linux'
         shell: bash
         run: |
-          mkdir -p dist
-          appimage=$(find "target/${{ matrix.target }}/release/bundle/appimage" -maxdepth 1 -name '*.AppImage' -print -quit)
-          test -n "$appimage"
-          cp "$appimage" "dist/${{ matrix.asset }}"
-          sig=$(find "target/${{ matrix.target }}/release/bundle/appimage" -maxdepth 1 -name '*.AppImage.sig' -print -quit 2>/dev/null || true)
-          if [ -n "$sig" ]; then
-            cp "$sig" "dist/${{ matrix.asset }}.sig"
-          fi
+          dpkg-deb -x "dist/${{ matrix.asset }}.deb" "$RUNNER_TEMP/deb"
+          "$RUNNER_TEMP/deb/usr/bin/cboard-cli" --version
+          chmod +x "dist/${{ matrix.asset }}.AppImage"
+          image="$PWD/dist/${{ matrix.asset }}.AppImage"
+          cd "$RUNNER_TEMP"
+          "$image" --appimage-extract usr/bin/cboard-cli >/dev/null
+          squashfs-root/usr/bin/cboard-cli --version
+
+      # What the app downloads to update itself: a .dmg cannot be unpacked in place.
+      - name: Archive the app bundle for updates
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          # Keep macOS's ._ files out of the archive.
+          COPYFILE_DISABLE: "1"
+        run: |
+          test -x out/cboard.app/Contents/MacOS/cboard
+          test -x out/cboard.app/Contents/MacOS/cboard-cli
+          tar -C out -czf "dist/${{ matrix.asset }}.app.tar.gz" cboard.app
 
       - name: Upload desktop artifact
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ matrix.asset }}
+          name: desktop-${{ matrix.asset }}
           path: dist/*
           if-no-files-found: error
 
@@ -296,6 +241,9 @@ jobs:
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
+        with:
+          # Only main's caches can be read by other branches and tags.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build relay release binary
         env:
@@ -316,9 +264,117 @@ jobs:
           path: dist/${{ matrix.asset }}
           if-no-files-found: error
 
+  # update.json names each platform's file with its size and SHA-256, and update.json.sig signs it.
+  # The app updates itself only from a release that has both. A pre-release gets neither, and a
+  # release without the signing secret is published without them. A dry run signs with a key made for
+  # that run, so the real one signs only tagged releases. The job that holds the secret cannot write
+  # to the repository.
+  update-files:
+    name: Sign the update files
+    needs: [build-desktop]
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # No cache: what runs next to the signing key is built or installed in this job.
+      - name: Decide what to sign
+        id: plan
+        shell: bash
+        run: |
+          built="$(cargo pkgid -p cboard-desktop-gpui | sed 's/.*[#@]//')"
+          sign=true
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [[ "$version" == *-* ]]; then
+              echo "::notice::$GITHUB_REF_NAME is a pre-release, which is never offered: no update files"
+              sign=false
+            elif [ "$version" != "$built" ]; then
+              echo "::error::The tag is $GITHUB_REF_NAME but the app was built as $built: it would offer itself the update again"
+              exit 1
+            elif [ "$HAS_KEY" != true ]; then
+              echo "::warning::TAURI_SIGNING_PRIVATE_KEY is not set: this release has no update.json, so the app cannot update itself to it"
+              sign=false
+            fi
+          else
+            version="${built%%-*}"
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "sign=$sign" >>"$GITHUB_OUTPUT"
+
+      - name: Download the installers
+        if: steps.plan.outputs.sign == 'true'
+        uses: actions/download-artifact@v8
+        with:
+          path: dist
+          pattern: desktop-*
+          merge-multiple: true
+
+      # The release key was made by this tool with an empty password. cargo-packager 0.11.8 uses a
+      # newer minisign, which cannot open such a key ("Wrong password for that key").
+      - name: Install the signing tool
+        if: steps.plan.outputs.sign == 'true'
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/signer" --ignore-scripts --no-audit --no-fund @tauri-apps/cli@2.9.0
+
+      - name: Write update.json
+        if: steps.plan.outputs.sign == 'true'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: cargo run --release -p cboard-release --bin cboard-update-manifest -- create dist "$VERSION"
+
+      - name: Sign update.json
+        if: steps.plan.outputs.sign == 'true' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          # The tool reads the key and the password from these variables. The password is empty.
+          TAURI_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: '"$RUNNER_TEMP/signer/node_modules/.bin/tauri" signer sign dist/update.json'
+
+      # The check reads the files as the app does, with the key built into it, so a wrong secret
+      # fails here instead of in every installed app. It runs without the signing key.
+      - name: Check update.json
+        if: steps.plan.outputs.sign == 'true' && github.ref_type == 'tag'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: cargo run --release -p cboard-release --bin cboard-update-manifest -- check dist "$VERSION"
+
+      - name: Sign update.json with a throwaway key and check it (dry run)
+        if: steps.plan.outputs.sign == 'true' && github.ref_type != 'tag'
+        shell: bash
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          key="$RUNNER_TEMP/throwaway.key"
+          tauri="$RUNNER_TEMP/signer/node_modules/.bin/tauri"
+          # Like the release key, it has an empty password.
+          "$tauri" signer generate --ci --password "" --write-keys "$key"
+          # The same command as for a release, with the key as text too.
+          TAURI_PRIVATE_KEY="$(cat "$key")" TAURI_PRIVATE_KEY_PASSWORD="" "$tauri" signer sign dist/update.json
+          cargo run --release -p cboard-release --bin cboard-update-manifest -- check dist "$VERSION" "$(cat "$key.pub")"
+
+      - name: Upload the update files
+        if: steps.plan.outputs.sign == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: update-files
+          path: |
+            dist/update.json
+            dist/update.json.sig
+          if-no-files-found: error
+
   release:
     name: Publish GitHub Release
-    needs: [build, build-desktop, build-relay]
+    needs: [build, build-desktop, build-relay, update-files]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -336,52 +392,16 @@ jobs:
           sha256sum cboard-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: Generate latest.json for desktop updater
-        if: startsWith(github.ref, 'refs/tags/v')
+      # The Tauri app (v0.3.0 and older) updates to whatever the newest release's latest.json names.
+      # Publishing v0.3.0's own file keeps those installs where they are, without a failed check. They
+      # can move to this app, which updates itself from update.json, once that has been tried by hand.
+      - name: Keep the Tauri app's update file at v0.3.0
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          node <<'EOF'
-          const fs = require("fs");
-          const path = require("path");
-          const tag = process.env.RELEASE_TAG;
-          const version = tag.replace(/^v/, "");
-          const repo = process.env.REPO;
-          const base = `https://github.com/${repo}/releases/download/${tag}`;
-          const candidates = [
-            ["windows-x86_64", "cboard-windows-x86_64.msi", "cboard-windows-x86_64.msi.sig"],
-            ["darwin-aarch64", "cboard-macos-aarch64.app.tar.gz", "cboard-macos-aarch64.app.tar.gz.sig"],
-            ["darwin-x86_64", "cboard-macos-x86_64.app.tar.gz", "cboard-macos-x86_64.app.tar.gz.sig"],
-            ["linux-x86_64", "cboard-linux-x86_64.AppImage", "cboard-linux-x86_64.AppImage.sig"],
-          ];
-          const platforms = {};
-          for (const [key, file, sigFile] of candidates) {
-            const filePath = path.join("dist", file);
-            const sigPath = path.join("dist", sigFile);
-            if (fs.existsSync(filePath) && fs.existsSync(sigPath)) {
-              platforms[key] = {
-                signature: fs.readFileSync(sigPath, "utf8").trim(),
-                url: `${base}/${file}`,
-              };
-            } else {
-              console.log(`Skipping ${key}: missing ${file} or ${sigFile}`);
-            }
-          }
-          if (Object.keys(platforms).length === 0) {
-            console.log("No signed updater artifacts found; skipping latest.json");
-            process.exit(0);
-          }
-          const manifest = {
-            version,
-            notes: `cboard ${tag}`,
-            pub_date: new Date().toISOString(),
-            platforms,
-          };
-          fs.writeFileSync(path.join("dist", "latest.json"), JSON.stringify(manifest, null, 2) + "\n");
-          console.log(fs.readFileSync(path.join("dist", "latest.json"), "utf8"));
-          EOF
+          gh release download v0.3.0 --repo "$GITHUB_REPOSITORY" --pattern latest.json --dir dist
+          jq -e '.version == "0.3.0"' dist/latest.json
 
       - name: Upload combined dry-run bundle
         if: github.event_name == 'workflow_dispatch'
@@ -396,3 +416,6 @@ jobs:
         with:
           files: dist/*
           generate_release_notes: true
+          # A tag such as v0.4.0-rc.1. GitHub never makes a pre-release the latest release, which is
+          # what the download page, the Tauri updater and `cboard brief` read.
+          prerelease: ${{ contains(github.ref_name, '-') }}

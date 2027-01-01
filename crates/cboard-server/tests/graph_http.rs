@@ -40,7 +40,6 @@ async fn graph_http_routes_auth_and_the_closed_set() {
     w.play("graph/project-bad-uuid").await;
     for name in [
         "graph/unknown-subroute",
-        "graph/unknown-subroute-changes",
         "graph/unknown-top-route",
         "graph/delete-method",
         "graph/put-method",
@@ -636,7 +635,6 @@ async fn graph_http_only_the_closed_route_set_exists() {
     missing(&r, 404, "NOT_FOUND", "Not found.");
     for tail in [
         "paths",
-        "changes",
         "activity",
         "health",
         "guide",
@@ -941,4 +939,69 @@ async fn graph_http_reads_legacy_inline_and_pointer_docs_nodes_alike() {
     assert_eq!(pointer["properties"]["pointer"], "repo");
     let legacy = nodes.iter().find(|n| n["title"] == "Legacy guide").unwrap();
     assert!(legacy["properties"].get("pointer").is_none());
+}
+
+#[tokio::test]
+async fn graph_http_edges_by_layer_leave_out_edges_to_other_layers() {
+    let mut w = World::loaded().await;
+    let p = w.p.clone();
+    let nodes = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/query?limit=300"))
+        .await
+        .json();
+    let research: std::collections::HashSet<&str> = nodes["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["layer"] == "research")
+        .filter_map(|n| n["id"].as_str())
+        .collect();
+    let all = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/edges"))
+        .await
+        .json();
+    let all = all["edges"].as_array().unwrap();
+    let want: Vec<&serde_json::Value> = all
+        .iter()
+        .filter(|e| {
+            ["from", "to"]
+                .iter()
+                .all(|k| research.contains(e[k].as_str().unwrap()))
+        })
+        .map(|e| &e["id"])
+        .collect();
+    assert!(want.len() < all.len(), "the fixtures link across layers");
+    let page = w
+        .app
+        .get(&format!("/v1/graph/projects/{p}/edges?layers=research"))
+        .await
+        .json();
+    let got: Vec<&serde_json::Value> = page["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| &e["id"])
+        .collect();
+    assert_eq!(got, want);
+}
+
+#[tokio::test]
+async fn graph_http_query_filters_by_lifecycle() {
+    let mut w = seeded_world(3, 0).await;
+    let p = w.p.clone();
+    for (list, count) in [
+        ("active", 3),
+        ("superseded,merged", 0),
+        ("superseded,active", 3),
+    ] {
+        let url = format!("/v1/graph/projects/{p}/query?lifecycles={list}");
+        let r = w.app.get(&url).await;
+        assert_eq!(r.status, 200, "{list}");
+        assert_eq!(r.json()["nodes"].as_array().unwrap().len(), count, "{list}");
+    }
+    let long = ["active"; 11].join(",");
+    let url = format!("/v1/graph/projects/{p}/query?lifecycles={long}");
+    assert_eq!(w.app.get(&url).await.status, 400);
 }

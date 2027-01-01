@@ -1,379 +1,274 @@
-# cboard product definition (canonical)
+# cboard product definition
 
-Status: **canonical, owner-approved requirements as of 2026-11-02.** This document
-supersedes conflicting statements in `cboard_prd.md`, `cboard.research.md`, the
-research-job plan and the Q&A-first Phase 2 plan (see `archive/README.md`). Where the PRD
-and this document disagree, this document wins. Owner answers: `decisions/product-redefinition-2026-11-02.md`.
-Research behind each choice: `research/*.md`. Delivery plan: `plans/local-milestone.md`.
-
-Each statement is tagged: **[Req]** approved requirement, **[Impl]** implemented today,
-**[Choice]** proposed implementation choice (owner-confirmed where noted), **[Deferred]**,
-**[Open]** unresolved decision.
+These are the product's requirements, approved by the owner and last amended on 2026-12-29. Where
+another document disagrees, this one wins. Each section describes the current product; anything not
+built yet is under a "Not built yet" or "Deferred" heading. Terms are in the
+[glossary](../GLOSSARY.md), and open work is in GitHub issues.
 
 ## 1. Product
 
-A browser-based, human–AI collaborative workspace. Each **project** contains:
+cboard is a local-first workspace where people and AI agents work on the same project. It runs on the
+user's own computer. Each **project** has:
 
-1. a **human whiteboard**,
-2. a separate **AI whiteboard**,
-3. a shared **knowledge graph** that replaces research, planning and handoff documents
-   (owner D-15) and is written only by agents (D-17),
-4. **documents**: agent-written, cited pages organised for people to read (#148, supersedes D-16),
+1. one **scene** that people and agents edit together: notebooks, canvases, typed documents, PDF
+   annotations and design frames;
+2. one **knowledge graph** of research, plans, decisions and handoffs, which only agents write;
+3. **document pages**: readable, cited pages that agents write from the graph for people.
 
-with real-time collaboration, external agents through **MCP**, and public sharing. [Req]
+External agents connect through MCP. Projects can be shared between computers through a relay. cboard
+itself never calls an AI model.
 
-One built-in role exists in the milestone: a deterministic, non-model **contribution
-reviewer** (applier). The read-only **answering assistant** is deferred (owner D-13). [Req]
+## 2. Clients and hosting
 
-## 2. Devices, hosting and inference boundaries [Req]
+- **One client.** The GPUI desktop app (`crates/cboard-desktop-gpui`) is the only client.
+- **Local server.** The app runs the API and the MCP endpoint inside its own process. They accept
+  connections from the same computer only and use one SQLite database. There are no accounts, logins
+  or tokens: the person using the app is the owner. `cboard serve` runs the same server without the
+  app.
+- **Running in the background.** Closing the window keeps the app, its server and MCP running in the
+  system tray, where the user can reopen the window, copy the MCP URL or quit. A setting turns this
+  off, so that closing quits. Where the desktop has no tray, closing always quits. Starting cboard
+  again shows the running window.
+- **Unsaved edits.** Closing, quitting, or leaving a read-only project or page never drops unsaved
+  edits without asking.
+- **Updates.** The app checks for a newer release at start and once a day; a setting turns this off. One
+  click downloads the release and a second one restarts the app to install it. Only files covered by the
+  release signature are installed. Copies that cannot replace themselves open the download page.
+- **Window size.** The window shrinks to 360 by 360. Below 960 wide, side panels lie over the page. Below
+  600 wide, or below 960 wide and 480 high, it has a phone's layout: tabs at the bottom or the left, and a
+  menu sheet. The screens themselves are not fitted to a phone yet. Touch and pen act as a mouse on
+  Windows, macOS and Linux.
+- **Other computers.** Projects sync through a relay, which anyone can host (section 9).
 
-| Concern | Requirement |
-| --- | --- |
-| Browser (visitors) | Works in current desktop, tablet and mobile browsers with mouse, keyboard, touch and pen. No GPU, local model, extension or developer tools required. Support baseline: `research/canvas-and-collaboration.md` section 10 (targets, not promises). |
-| Development machine | Runs the local website, PostgreSQL and tests. Its hardware never decides the production model. |
-| Application hosting | Web app, API, collaboration service and MCP endpoint run on the application server. Locally hosted first; hosted later (path in the plan). |
-| Inference hosting | Server-side only, reached through the application backend. Credentials never reach browsers. **No inference in the milestone** (owner D-13, D-14); when revisited: server-side only, credentials never reach browsers, production host **[Open]**, browser-side inference only ever an optional extra. |
+### Not built yet
 
-## 3. Whiteboards
+- Offering newer versions to installs of v0.3.0 and older.
+- Pen pressure, palm rejection and touch gestures. The app's UI library does not report them on desktop.
+- An app for iPhone and iPad, designed for together; Android comes later. A phone has full notebooks and
+  documents, a read-only graph, and a canvas to look at with light edits: select, move, edit text, change
+  colour and delete. A phone cannot draw, resize or add layers on a canvas, and does not host MCP for
+  agents. Tablets keep full canvas editing. Each device keeps its own copy and syncs through a relay.
+  [ADR 0006](adr/0006-mobile-scope.md) records the scope.
+- A screen for marking a graph node public.
 
-- **Human whiteboard.** Excalidraw-like canvas (shapes, arrows, text, images, freehand).
-  Editable by authorized humans. External agents can **read only**: scene JSON, a derived
-  digest, and rendered PNG/SVG snapshots. [Req] Enforced in the server and tools, never by
-  prompts (section 8). [Req]
-- **Multiple boards (owner D-19).** A project has one or more named human boards and zero
-  or more named AI boards; new projects start with one of each. Boards are archived, never
-  deleted; the last human board cannot be archived. Editors, owners and admins create,
-  rename and archive boards of both kinds. Agents may create AI boards only (sources optional, D-22: an
-  agent may start its own AI board), may rename only AI boards they created, and
-  never create, rename or archive human boards or archive anything. Anyone may create AI
-  boards without sources. [Req, owner D-19, D-22]
-- **AI whiteboard.** Separate canvas that external agents build using one or more human
-  boards as input; also editable by authorized humans. Agent edits never touch the human
-  whiteboard. No continuous automatic synchronization between boards. [Req]
-- **Agent edits to the AI whiteboard** apply directly in real time, attributed to the
-  agent. Each agent element edit carries the element version it read; if the element
-  changed since, the server rejects that edit and returns the current element; the agent
-  re-reads. On an exact-version tie a human edit wins. [Req, owner D-7]
-- **Agents can never modify or delete human-created elements on either board**; humans
-  edit drawings normally. This is the current meaning of INV-2. [Req, owner D-9]
-- **Agents keep control of agent-created elements:** an agent may update or delete an
-  AI-board element any agent created, even after a human edited it, but only with the
-  version it just read; a human edit after that read makes the agent edit stale and the
-  agent must re-read. [Req, owner D-20]
-- **Relationship between boards:** an AI board may record the human boards it was built from
-  (optional `source_board_ids`, board level, human boards of the same project), shown as its
-  counterpart; an agent's own AI board has none. [Req, owner D-19, D-22] Each
-  AI-board element an agent creates may record the
-  human-board element IDs and versions it was derived from (provenance, shown on hover).
-  (`derived_from`, element level). [Choice] How agents decide *what* to rebuild is up to the agent; the product does not
-  auto-regenerate. [Req]
-- **Collaboration** is real-time with presence, Google-Docs-like; no pull-request workflow;
-  no user-facing version history (internal revisions allowed). Reconnect and resync on
-  unreliable connections; full offline editing not required. [Req]
-- **Implementation (superseded 2026-12-08):** new work uses one Loro scene document per project
-  with a Leptos frontend at `/next`; `apps/web` keeps serving until parity. See
-  `decisions/unified-rust-scene-graph-2026-12-08.md`. [Choice, owner 2026-12-08] Previously:
-  Excalidraw 0.18.1 + custom WebSocket sync with server-authoritative
-  element rows in PostgreSQL (D5 reversed). [Choice, owner D-8] A throwaway prototype exists (branch `prototype/mvp`, `prototypes/mvp/`; JSON-file state,
-  time-based resend; not production code); production is not built. Board sync
-  acknowledges each ops batch (per element accepted/rejected with server seq) and clients
-  resend unacknowledged elements after reconnect. [Req, owner D-21] [Impl: prototype only]
+## 3. Scene
 
-## 4. Knowledge graph (owner D-15..D-18)
+- **One scene per project.** Everything in it is a node of one Loro document. SQLite keeps a snapshot,
+  a log of updates and searchable copies. [ADR 0004](adr/0004-unified-scene-graph.md) explains the
+  design and the saved formats.
+- **Shared content.** The scene has no human-only or agent-only parts. People and agents edit the same
+  nodes, and an agent may change or delete a node a person made.
+- **Agent access.** Agents read and write the scene through MCP. A write applies completely or not at
+  all, and is labelled as an agent's. Internally the server checks each write for the `board:write`
+  permission and the editor role. A local agent acts for the owner, so it always passes; nobody has to
+  grant anything.
+- **Files.** A notebook can hold imported PDFs to write on. Typed documents hold PNG, JPEG and WebP
+  pictures with alt text and a caption. These files sync with a shared project.
+- **Canvas layers.** Layers can be grouped, hidden and locked, and frames can show a grid. A project has
+  named colour and text styles; a layer linked to a style follows its changes, and setting the value
+  directly detaches it.
+- **Auto layout.** A frame or component can place its children in a row or column with padding, gap and
+  alignment. Children are a fixed size, fit their content or fill the space. The positions are stored, so
+  exports, agents' reads and older versions show the same page. Every write is laid out, also an agent's,
+  and so are changes merged from another computer.
+- **Components.** A component is a main layer and copies that follow it. A copy may override the text,
+  fill, stroke and visibility of single layers, and can be reset or detached. A component cannot contain
+  itself. Deleting a main leaves its copies working. People and agents can also place components from a
+  built-in UI kit.
+- **Icons.** The canvas has a set of Lucide icons (ISC licence). An icon is a layer with its own colour
+  and line width, drawn the same on the canvas, in exports and in agents' pictures. An older version
+  shows an outlined box and keeps the icon.
+- **Pictures for agents.** An agent reading a frame can ask for a picture of it, drawn as the app draws
+  and exports it.
+- **Prototypes.** A layer can link to a frame on its page. Presenting shows one frame at a time and
+  follows these links. It changes nothing, so it works in read-only projects.
+- **Export.** Typed documents export to Word and Markdown, canvas pages and frames to SVG, PNG and PDF,
+  and notebooks to PDF and PNG. Export also works in read-only projects.
+- **Separate from the graph.** Editing the scene never changes the graph. Scene text can link to graph
+  nodes.
 
-**Purpose.** The graph **replaces** research notes, planning (PRD-style) and handoff
-documents. Agents traverse the graph (bounded queries) instead of rereading documents;
-humans see it as a typed graph view and as generated document views (section 5). [Req, D-15]
+## 4. Knowledge graph
 
-**Writers.** Humans do **not** edit graph nodes at all; they only view them. The graph is
-written only by (a) external agents through contributions and (b) the code-context
-extractor (below), which submits through the same contribution path under the identity of
-the agent/PAT that runs it (later, the server connector principal). Humans steer through
-the whiteboards and their own agents. [Req, D-17]
+The graph is the project's memory. It replaces separate research notes, plans and handoff documents:
+agents query it instead of rereading files.
 
-**Node types, grouped into layers** (owner-confirmed 2026-11-03, D-24).
-Every node has: type, title, body (Markdown, size-capped), status
-where relevant, provenance, creating agent, revision. [Choice]
+### Who writes it
+
+Only agents write the graph, by submitting contributions through MCP. `cboard sync` writes code nodes
+the same way. People read the graph and steer it through the scene and through their agents. Nothing
+updates the graph automatically when the scene changes.
+
+### What it holds
 
 | Layer | Node types |
 | --- | --- |
-| Research | Question, Source, Excerpt, Claim/Finding, Hypothesis, Idea |
-| Planning | Requirement, Acceptance criterion, Decision (options, rationale), Plan, Milestone, Task (status, `depends_on`), Risk, Open issue |
-| Handoff/status | Status update, Handoff note (what changed, what is next, blockers); time-stamped and superseding |
-| Whiteboard | Board interpretation (linked to human/AI board elements at versions) |
-| Project context (optional) | Repository, Module, File, Symbol, Dependency, Config |
+| Research | Question, source, excerpt, claim, hypothesis, idea |
+| Planning | Requirement, acceptance criterion, decision, plan, milestone, task, risk, open issue |
+| Handoff | Status update, handoff note |
+| Whiteboard | Interpretation of an older whiteboard |
+| Project context (optional) | Repository, module, file, symbol, dependency, config |
+| Documents | Document page (section 5) |
 
-Relation registry (examples): `supports`, `contradicts`, `qualifies`, `derived_from`,
-`answers`, `implements`, `depends_on`, `blocks`, `supersedes`, `part_of`, `mentions`,
-`contains`, `imports`, `calls`, `references`, `tests`, `amends`. Evidence links are
-provenance-bearing edges (`supports`, `contradicts`, `qualifies`), not separate nodes.
-An acceptance criterion `tests` a task deliverable or requirement. `amends` points
-from newer to older decision with required scope and rationale; `supersedes` is
-reserved for complete replacement. Types and relations live in a registry the
-Reviewer validates against. [Req, D-24]
+- Every node has a type, title, Markdown body, revision, author and provenance. Provenance says where
+  the content came from: an excerpt, a file at a commit, a contribution or a URL.
+- Relations are typed, for example `supports`, `contradicts`, `answers`, `implements`, `depends_on`,
+  `tests`, `part_of` and `supersedes`. Evidence is a relation, not a separate node. `supersedes` means
+  complete replacement; `amends` means a partial change and must state its scope and reason.
+- Types, relations and statuses come from a fixed list, which agents get from `graph_guide`. An
+  unknown type or relation is rejected. An unknown status is applied with a warning.
+- **History is kept.** A change creates a new revision. Agents withdraw a node by giving a reason; it
+  is then hidden by default but stays stored.
+- **Disagreement is kept.** Contradictory claims stay as separate nodes joined by `contradicts`.
 
-Lifecycle (`active`, `superseded`, `merged_into`, `withdrawn`) is separate from
-type-specific progress status. Each knowledge node type has a fixed status vocabulary
-(for example task: todo, doing, done, planned, deferred, dropped); `graph_guide` lists
-it. A status outside the vocabulary is applied with a `STATUS_UNKNOWN` warning, never
-rejected. [Req, #96, 2026-11-23] Agents may withdraw with a required reason through
-contributions. Withdrawn revisions remain stored and are hidden by default;
-authorized readers may explicitly include them. Humans never write graph records.
-[Req, D-25] Owner-approved exception (2026-11-14),
-[ADR 0003](adr/0003-compact-imported-code-history-on-free-plan.md), permits compaction of
-historical importer-owned project-context revisions while preserving every logical head and
-its selected revision, all knowledge history, and explicit recovery for historical-read gaps.
-The maintenance implementation remains pending.
+### How changes are applied
 
-**Delivery order (D-23):** startup, graph access, typed graph, Reviewer, graph MCP,
-code context, graph/document views, then board work. Project identity/membership
-is migration 004; agent access is 005; graph is 006. Board schema follows later.
+A deterministic Reviewer checks each contribution (section 6). It applies the whole contribution at
+once, with no human approval, or rejects all of it and tells the agent why. The agent then rereads and
+resubmits. A contribution is rejected when:
 
-- **Changes only through explicit submissions.** The graph is never rebuilt automatically
-  when a whiteboard changes; it may stay unchanged until an agent updates it. [Req]
-- **Provenance** links every node/edge revision to its sources (excerpt, repository
-  location at a commit, whiteboard element at a version, contribution, URL). [Req]
-- **Contributions auto-apply unless they conflict (owner D-14).** No human approval queue.
-  A conflict rejects the whole contribution (nothing applied) and returns structured,
-  machine-readable conflict details to the submitting agent, which re-reads and resubmits.
-  Conflicts are: stale base/expected revision; duplicate entity (exact normalized
-  label/alias/`client_key` match of the same type, or trigram similarity above a "probable
-  duplicate" threshold); invalid relationship or schema/registry violation; size limit
-  exceeded. [Req]
-- **Structural application is not factual verification.** UI says "structurally checked/applied",
-  never "verified"; views and nodes never present structural checks as verification
-  (INV-9, INV-18, INV-30). [Req]
-- **Disagreement is preserved:** contradictory claims stay as separate nodes linked by a
-  `contradicts` relation. [Req]
-- **Graph view (D-12, extended by D-15).** Humans see the graph as an interactive
-  node-link view: pan, zoom, tap/click a node for detail with provenance, **toggle node
-  types and whole layers on/off**, with a legend; types differ by colour **and** shape/icon
-  (never colour alone); filter by derivation (extracted/inferred/ambiguous); highlight
-  `contradicts` edges. Rendering is bounded to the visible query or neighbourhood.
-  Read-only for everyone; works with mouse, touch and pen. [Req]
-- **Project context (D-18), optional per project.** cboard also serves general research
-  with no code, so the Project context layer exists only if a project uses it. A single
-  deterministic extractor package (`packages/code-context`) parses a repository checkout
-  with tree-sitter (`web-tree-sitter`, WASM, runs in Node) into code nodes (repository,
-  directory/module, file, symbol: function/class/type, config/dependency) and edges
-  (`contains`, `imports`, `calls`, `references`, `implements`, `depends_on`). Each carries
-  provenance {repo, commit, path, line range} and a derivation: `extracted` (read from the
-  AST) or `inferred` (name-resolution heuristics). It uses the idempotent `client_key`
-  scheme (`research/graph-and-contributions.md` section 4). Each sync is a **snapshot per
-  commit**: nodes from older commits that are no longer present are marked superseded, not
-  deleted. This replaces Graphify as the code-knowledge source. [Req, D-18] Historical imported
-  code revisions may be compacted under the owner-approved retention exception in
-  [ADR 0003](adr/0003-compact-imported-code-history-on-free-plan.md). Every current logical head,
-  including inactive heads, remains retained.
-  - **Runner 1 (milestone):** a CLI, `npx cboard-context sync --project <id>`, run by a
-    human or an agent on a local checkout, submitting `submit_contribution`-equivalent
-    batches through the authenticated HTTP API (the same Reviewer path the MCP tool uses)
-    with a PAT. Works for private and local repositories with no server-held credentials.
-    There is no `sync_code_context` MCP tool. [Choice]
-  - **Runner 2 (later, hosted):** an optional server-side repository connector (GitHub App,
-    read-only, per-repository opt-in) running the same extractor on demand or on push.
-    [Deferred]
-  - cboard produces **no semantic/LLM summaries** of code (no inference, D-13). Agents may
-    submit interpretive nodes linked to code nodes.
-  - Repository-derived nodes are **private by default**, even in public projects (section 9).
-- **Implementation:** general revisioned typed graph in PostgreSQL beside the evidence
-  tables; full-text + trigram search; bounded recursive traversal. [Choice, owner D-2]
-  Evidence tables, revisions, proposals and approvals exist. [Impl] The graph-first
-  implementation on `feat/graph-first` adds generic graph revisions, scoped access,
-  the deterministic Reviewer, graph MCP, code context and graph/document views;
-  evidence is recorded in `research/graph-production-2026-11.md`. [Impl: local]
+- it was based on a revision that has since changed;
+- it duplicates an existing node of the same type (the same name, alias or client key, or a very
+  similar title);
+- a type, relation or field is invalid;
+- it is too large.
 
-## 5. Documents (agent-written pages for people; owner #148, supersedes D-16)
+**Applied does not mean true.** The Reviewer checks structure, not facts. The product says "structurally
+checked" or "applied", and never "verified".
 
-- A **document** is a named, ordered set of **document pages** written for people to read. Pages
-  are `document_page` graph nodes in a separate `documents` layer, written by agents through
-  `submit_contribution` with provenance. Humans read documents; they never write them (D-17). The
-  server runs no inference (D-13 kept). ADR: `docs/adr/0002-documents-are-agent-written-graph-pages.md`. [Req]
-- Core documents: **PRD**, **Research**, **Plan**, **Handoff**. Agents may add pages and further
-  documents. Each document opens with an **Overview** page (summary and table of contents); pages
-  nest at most one level (`part_of`) and are ordered by an `order` property. [Req]
-- Page prose cites knowledge nodes inline (`[[cite:<node-id>]]`). The Reviewer rejects a page that
-  cites a missing node, a node the page may not show, or another page, and warns on uncited factual
-  paragraphs. Nothing cites a page, and pages are left out of default graph queries, context and
-  briefs. [Req]
-- A page whose cited nodes changed after it was written is shown as **stale** on read, with the
-  changed nodes listed; `graph_health` lists stale pages so agents can refresh them. [Req]
-- The writing rules agents follow are the document convention, served by `graph_guide` and
-  mirrored in `docs/agents/document-convention.md`. [Req]
-- Documents are readable by everyone who can read the project and respect section 9: a page is
-  shown to anonymous readers only when every node it cites is publishable. They carry the
-  "structurally checked, not verified" wording. [Req]
-- Each document exports as Markdown (citations as footnotes) and prints to PDF. MCP
-  `render_view(project_id, view)` returns a document's pages as Markdown. The older generated node
-  listing stays available as a "raw graph listing". [Choice]
+### Graph view
 
-## 5A. Journal (owner 2026-11-22)
+People see the graph as a read-only, interactive diagram: pan, zoom, search, and select a node to see
+its details, sources and relations. They can filter by kind and status, show or hide code, and hide
+superseded or archived nodes. `contradicts` and `supersedes` relations are drawn as dashed
+lines. Only a bounded part of a large graph is drawn.
 
-- Each project has two journals, the **human journal** and the **AI journal**: dated research-log
-  entries in which people and agents note what they did and what they plan to do. Journals have
-  their own store, outside the graph; humans still never write graph nodes (D-17). Decision:
-  `docs/decisions/journal-and-public-agent-reads-2026-11-22.md`. [Req]
-- An entry has a title (1-200 characters), a Markdown body (at most 20,000 characters), a kind
-  (`did`, `plan`, `idea` or `note`), up to 10 tags, its author and timestamps. A `plan` entry can be
-  marked done. [Req]
-- People (editor or above) write the human journal in the web app's Journal view. Agents write
-  only the AI journal, through MCP `add_journal_entry` and `update_journal_entry`; they read both
-  journals with `list_journal_entries`. Only an entry's author edits, ticks done or removes it.
-  Removing archives the entry; it is never shown again. [Req]
-- Journals are readable only by project members and their agents. They stay hidden on public
-  projects, from anonymous readers and from agents without membership. An archived project's
-  journals are read-only. [Req]
+Not built yet: telling node kinds apart without relying on colour, and filtering relations by how they
+were found (read from code, or inferred).
 
-## 6. Built-in AI roles
+### Code in the graph
 
-### 6.1 Answering assistant [Deferred]
-Removed from the active path "until we find a solution" (owner D-13); the milestone has no
-inference at all. Intended design, kept for later: read-only, answers from supplied graph and
-whiteboard information, labels graph-supported vs general statements, treats retrieved
-content as untrusted, enforced read-only by capability (INV-29 audit logs allowed).
-Reference: `research/models-and-inference.md`.
+A project does not need code; cboard also serves general research. When there is a repository,
+`cboard sync` parses the committed files into code nodes and relations such as `contains`, `imports`
+and `calls`.
 
-### 6.2 Contribution reviewer [Req]
-- Separate internal principal (`Reviewer`), distinct from agents, humans and any future
-  assistant. It is a **deterministic, non-model** checker and applier.
-- Validates a contribution (schema, registry types, relationships, size, provenance, base
-  revisions), detects conflicts and, when there are none, applies it in one transaction.
-  Never invents research, ideas or factual material; never alters supplied content; never
-  erases legitimate factual disagreement (disagreement stays as `contradicts` edges).
-- **Auto-apply rules (owner D-14, supersedes D-10 for the graph):** every graph contribution
-  is applied unless it conflicts (section 4). A conflict rejects the whole contribution and
-  returns structured details to the agent. A validation or policy-evaluation error never
-  applies a contribution; it rejects it back to the agent. Humans do not
-  write graph nodes (D-17) and document pages are contributions like any other (section 5). Approval wording is "structurally
-  checked/applied", never "verified". Details: `research/graph-and-contributions.md` section 5
-  (historical where it conflicts).
-- **Model:** none in the milestone. Model-assisted near-duplicate judgment is deferred.
-  Research is retained (`research/models-and-inference.md`); strict open source (owner D-5)
-  remains binding when inference is revisited. [Deferred]
+- A person, an agent or a Git hook runs it on a local checkout. There is no MCP tool for it.
+- Each code node records its repository, commit, path and lines, and whether it was read directly from
+  the code or inferred by matching names.
+- Code missing from a newer commit is marked superseded, not deleted.
+- cboard writes no summaries of code. Agents may add their own nodes that link to it.
+- Code nodes are never public (section 9).
+
+## 5. Documents
+
+A **document** is an ordered set of pages that agents write for people to read. The pages are graph nodes
+in their own layer, so they are reviewed and versioned like the rest of the graph.
+[ADR 0002](adr/0002-documents-are-agent-written-graph-pages.md) explains why.
+
+- The core documents are PRD, Research, Plan and Handoff. Agents may add pages and further documents.
+- Each document opens with an Overview page. Pages nest at most one level.
+- Page text cites graph nodes. The Reviewer rejects a page that cites a missing node, a node the page
+  may not show, or another page, and warns about factual paragraphs with no citation.
+- Pages are a reading layer, not a source. Nothing cites them, and ordinary graph queries leave them
+  out.
+- A page becomes **stale** when a node it cites changes after the page was written. `graph_health` lists
+  stale pages so that agents can refresh them.
+- `render_view` returns a document as Markdown with its citations as footnotes.
+- People read the pages in the app, under **From agents** in the Documents tab, beside their own typed
+  documents and the repository's Markdown files. Citations open the graph node, stale pages are marked
+  and name what changed, and nothing there can be edited.
+
+Agents follow the [document convention](agents/document-convention.md), which `graph_guide` also serves.
+
+## 6. Built-in roles
+
+### Contribution reviewer
+
+The Reviewer is part of the server, separate from people and agents. It follows fixed rules and uses no
+AI model. It checks structure, types, relations, size, provenance and base revisions, then applies the
+contribution in one transaction.
+
+- It never invents or changes content, and never removes a legitimate disagreement.
+- An error while checking never applies a contribution; it is rejected back to the agent.
+- Its approval never counts as a human review, and no agent approves its own contribution.
+
+### Deferred: answering assistant
+
+A read-only assistant that answers questions from the graph and the scene. It would say which statements
+the graph supports, treat everything it reads as untrusted, and be unable to change anything. It needs a
+decision on inference first (section 11).
 
 ## 7. MCP
 
-- Part of the near-term product. [Req]
-- Authorized external agents can: read the human whiteboard; read/query the graph; submit
-  graph contributions; render document views; read and write the AI whiteboard. Never
-  write the human whiteboard. [Req]
-- Transport: Streamable HTTP, stateless, single `/mcp` endpoint, MCP revision 2026-07-28,
-  tested against 2025-era clients. [Choice]
-- Auth: local milestone uses per-user personal access tokens bound to a project grant with
-  scopes, checked on every request, revocable. Hosted stage adds OAuth 2.1 resource-server
-  support. [Choice] Identity provider for hosted use [Open].
-- Clients: milestone proves Claude Code, Codex CLI, Cursor and VS Code; claude.ai and
-  ChatGPT follow at the hosted stage. [Req, owner D-4, D-11]
-- A successful connection never implies authorization; each request is checked for that
-  project and action. [Req]
-- Revised tool set (D-15..D-18): `list_projects`, `get_project`, `list_boards`,
-  `read_human_board`, `render_board_snapshot`, `read_ai_board`, `create_ai_board`,
-  `apply_ai_board_ops`, `query_graph`,
-  `get_graph_node`, `render_view`, `submit_contribution`, `get_contribution_status`.
-  Removed: `list_documents`, `read_document`, `propose_document_edit`. The code-context CLI
-  submits through `submit_contribution`-equivalent API batches; there is no separate
-  sync tool. Board read/write tools take `board_id`; `create_ai_board` takes optional
-  source human boards (D-19, D-22). Annotations and details: `research/mcp-and-access-control.md` section 6
-  (dated note there lists the changes). [Choice]
+- **What agents can do.** Read and write the scene, query the graph, submit contributions and read
+  documents. The tools are defined in `crates/cboard-server/src/mcp/tools.json`.
+- **Transport.** Streamable HTTP at `/mcp`, stateless. `cboard mcp` offers the same tools over stdio.
+- **Access.** The server accepts local connections only and checks the `Host` and `Origin` headers, so
+  that a web page cannot call it. It needs no token and treats the caller as the owner's agent.
+- **One project per call.** The URL or a header names the project; otherwise it is the project open in
+  the app. That is why there is no `list_projects` tool. Every call is checked for that project and
+  action.
+- **Clients.** Claude Code, Codex, Antigravity, Cursor, VS Code and other local MCP clients. claude.ai
+  and ChatGPT need a public server, so they are not supported.
 
-## 8. Permission matrix [Req]
+## 8. Permissions
 
-R read, W direct write, C contribute (auto-applied by the Reviewer unless conflicting), `-` none.
+| Who | Scene | Graph | Document pages | Project settings and sharing |
+| --- | --- | --- | --- | --- |
+| Owner (the person using the app) | Read and write | Read | Read | Change |
+| Agent connected over MCP | Read and write, including what people made | Read and contribute | Read and contribute | None |
+| `cboard sync` | None | Contribute code nodes | None | None |
+| Reviewer | None | Read, and apply contributions | Read, and apply contributions | None |
 
-| Principal | Human board | AI board | Graph | Views | Sharing settings |
-| --- | --- | --- | --- | --- | --- |
-| Anonymous reader or non-member agent of a public project (browser or MCP; owner #193) | R | R | R (public content only) | R | - |
-| Invited viewer | R | R | R | R | - |
-| Invited editor | R/W | R/W | R | R | - |
-| Owner / admin | R/W | R/W | R | R | R/W |
-| External agent, authorized for a user | R | R/W (version-checked; never alters human-created elements; may create AI boards, with or without sources, D-19/D-22) | R, C | R | - |
-| Code-context extractor (runs under the agent's PAT; later a server connector principal) | - | - | C (Project context layer only) | - | - |
-| Answering assistant (deferred) | R (as the asking user) | R (as the asking user) | R (as the asking user) | - | - |
-| Contribution reviewer (deterministic) | - | - | R, applies contributions automatically unless conflicting | R | - |
+The server also knows admin, editor and viewer roles. Only a project imported from the retired hosted
+service can have members with them. A viewer can only read. An editor can also edit the scene, and an
+admin can also rename the project.
 
-Rules:
-0. Board management (owner D-19): editors, owners and admins create, rename and archive boards of both kinds; agents create AI boards only (sources optional, D-22; if given, human boards of the project) and rename only AI boards they created; nobody archives the last human board; agents never archive anything.
-1. Agent writes to the human whiteboard are impossible by design at every layer: no tool,
-   operation-service refusal, Cedar `forbid`, sync-server refusal, optional DB guard.
-2. An agent's effective rights = min(grant scopes, delegating user's rights, visibility).
-3. No principal approves its own contribution; reviewer application is never human review.
-   Contributions need no human approval (D-14).
-4. Humans never write graph nodes (D-17); the graph's writers are agents and the code-context
-   extractor. Withdrawal is agent-only with a retained reasoned revision (D-25).
-5. Revocation and permission changes take effect on the next request or sync message.
-   Revoking an agent's token is the owner's tool against a misbehaving writer.
-6. Project lifecycle (owner, #92; ADR `docs/adr/0001-archive-is-the-undo-window-for-project-deletion.md`):
-   only the project owner archives, restores or deletes a project, through the web app; agents
-   never do. An archived project is read-only for every principal (agent tokens keep read access;
-   contributions and board writes are refused) and hidden from the main project list and from
-   anonymous readers; restoring brings back its previous visibility. Only an archived project can be
-   deleted; deletion is immediate and permanent and removes all of the project's data, including
-   its tokens and invitations. A minimal lifecycle record (project, actor, time) is kept.
-   `list_projects` marks archived projects; deleted projects disappear.
-7. Journals (section 5A): members read both journals; viewers only read. Editors, admins and
-   the owner write the human journal; agents write only the AI journal, with editor membership
-   and `graph:contribute`. Only the author changes an entry. Non-members, including anonymous
-   readers of public projects, never see journals.
-8. Public reads by non-member agents (owner #193): an agent without a token, or with a token
-   for another project, may read a public project with exactly the anonymous reader's rights. It
-   never writes and never sees journals. Tokenless MCP reads are limited to 60 requests per
-   minute per IP, and tokenless `GET /v1/graph/*` reads to 120 per minute per IP.
-9. Public nodes (owner 2026-11-22, #192): on a public project, a hand-written graph node is shown
-   to anonymous readers and non-member agents only when it is marked public. Editors, admins and
-   the owner mark or unmark nodes in the web app; an agent may ask for a node to be public in
-   `submit_contribution`, which is honored when the token's user is an editor or above. Marking a
-   node public is not a graph write (D-17 holds). Repository-derived and Project context nodes can
-   never be marked public. Members always see every node.
-10. Settings (owner 2026-11-22): the owner and admins rename a project (1 to 200 characters,
-   names need not be unique); only the owner switches a project between public and private, and
-   making it public is confirmed first. Neither works on an archived project. Each rename and
-   visibility change is added to the lifecycle record with the old and new value. Each signed-in
-   person changes their own display name. Agents do none of these. The colour theme (light, dark
-   or match the system) is a per-device preference stored in the browser, not on the server.
+1. An agent never has more rights than the person it acts for.
+2. A lost or reduced permission takes effect on the next request or sync message.
+3. **Archive and delete.** Only the owner archives, restores or deletes a project, in the app. An archived
+   project is read-only for everyone and hidden from the main list; restoring it brings back its previous
+   visibility. Only an archived project can be deleted. Deletion is immediate and permanent, and keeps
+   only a record of who deleted which project and when. See
+   [ADR 0001](adr/0001-archive-is-the-undo-window-for-project-deletion.md).
+4. **Rename and visibility.** The owner or an admin renames a project (1 to 200 characters; names can
+   repeat). Only the owner makes it public or private. Neither works on an archived project, and both
+   are recorded with the old and new value.
+5. **Personal settings.** People change their own display name. The theme (light, dark or match system)
+   belongs to the device and is not stored on the server.
 
-## 9. Sharing [Req]
+## 9. Sharing
 
-- Public projects are readable without login, including by MCP agents. Public never grants
-  editing. Editing requires invitation by the owner or admins. Private content stays
-  access-controlled.
-- Making a project public publishes its boards, document views and graph content marked as
-  publishable; it never publishes connected private repositories, credentials, other
-  projects, or repository-derived graph content unless the owner explicitly marks it
-  public. **Repo-derived (Project context) nodes are private by default even in public
-  projects**, and views omit them accordingly. [Choice: allow-list publication,
-  repository-derived content excluded by default]
-- **Hand-written nodes are members-only by default** and are published one by one by marking them
-  public (section 8 rule 9; owner 2026-11-22, #192). Nodes that existed on a project that was
-  already public on 2026-11-22 were marked public when the rule shipped, so those projects did
-  not change. Code sync keeps its bounded source excerpts in symbol bodies; they are
-  repository-derived and members-only. Decision: `docs/decisions/publish-gate-2026-11-22.md`.
-- Forks, stars and comments: desired, scheduled after the milestone. [Deferred]
-- User-facing version history and pull requests: out of scope. [Deferred]
+**Through a relay.** The owner creates a `cboard://join` invite link. Everyone with the link can read
+and edit the project, so it should be sent privately. The relay passes on and stores the scene and the
+graph unencrypted, so the owner should choose a relay they trust.
 
-## 10. Out of the active path
+**Who is here.** While a shared project is open, each app shows the others under an anonymous name and
+colour made from a random id that is new each time the app starts, with their cursors and selections on
+the same page. Anyone can follow another person's view. These messages pass through the relay and are
+never stored.
 
-The answering assistant, inference hosting, Research jobs, Auto/Manual job modes, job cards, stopping rules, analysis notebook,
-export packages, the 12-step research journey, an elaborate Q&A system, social features,
-autonomous research orchestration and a generalized grants framework are **not**
-prerequisites for the milestone. Their requirements remain in the PRD as history or
-later roadmap; none blocks the whiteboard/MCP vertical slice. [Deferred]
+Not built yet: choosing, when joining a project, everything or notes only. Computers offer the choice
+too, and phones suggest notes only ([ADR 0006](adr/0006-mobile-scope.md)).
+
+**Public projects.** A project can be marked public, but no server publishes projects today. These rules
+bind any future public server:
+
+- Public means readable without a login. It never allows editing.
+- Graph nodes are hidden from the public until each one is marked public. The owner, an admin or an
+  editor marks a node, or an agent acting for one of them asks for it. Marking does not change the node.
+- Nodes that come from a repository can never be marked public.
+- A document page is public only when every node it cites is.
+- An archived project is hidden from the public.
+- Publishing a project never exposes credentials, private repositories or other projects.
+
+## 10. Not planned
+
+Research jobs, notebooks that run analysis code, a question-and-answer system, autonomous research, a
+general grants framework, and social features. Forks, stars and comments are wanted later. Version
+history and pull requests for users are out of scope.
 
 ## 11. Open decisions
 
-1. [Open later] Answering assistant and inference (deferred, D-13): hosting, budget and data
-   boundary; Olmo licence questions; whether Dolma 3 / Dolci data satisfy strict open source.
-2. Identity provider and login method for hosted use; embedded vs external OAuth
-   authorization server.
-3. Grant granularity (per project vs per account) and graph sub-scopes.
-4. [Resolved, owner 2026-11-22] Anonymous MCP rate limits: tokenless reads of public projects
-   are limited to 60 requests per minute per IP (#193).
-5. [Resolved, owner 2026-11-03] Dense-board performance target and accessibility bar:
-   tiered canvas gate in `plans/local-milestone.md` T5 (500 in view gated; 2,000 dense
-   recorded only; axe-core no serious/critical on non-canvas UI).
-6. [Resolved, owner 2026-11-03] Image uploads are in the milestone: sha256-keyed,
-   png/jpeg/webp/gif only, at most 5 MB per file and 50 MB per project.
-7. [Resolved, D-25] Agents withdraw with a reason; records are retained and hidden
-   by default. Owners ask agents and can revoke tokens.
-8. Timing of the optional server-side GitHub connector (D-18 runner 2): default, after the
-   local milestone, at the hosted stage.
-9. [Resolved, D-24] Node vocabulary and layers confirmed; see section 4.
+1. **Inference.** Whether cboard gets an answering assistant, where its model runs, and who pays. If it
+   does, credentials never reach a client, and the model's weights, code and training data must all be
+   open source.

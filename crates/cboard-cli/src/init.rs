@@ -7,7 +7,7 @@ use cboard_context::kit::{
     config::{is_uuid, DEFAULT_SERVER},
     init::{
         bind_repository, create_project_http, existing_binding, infer_title, install_sync_hook,
-        is_local_server, repo_root,
+        is_local_server, list_projects_http, repo_root,
     },
     mcp::local_healthy,
 };
@@ -72,51 +72,84 @@ async fn init(cwd: &Path, cfg: &InitConfig) -> Result<(), String> {
             "{server} is not a local server: use `cboard connect --project <uuid>` for a hosted project"
         ));
     }
-    let server_up = local_healthy(&server, Duration::from_millis(500)).await;
-
-    std::fs::create_dir_all(&cfg.data_dir)
-        .map_err(|e| format!("cannot create {}: {e}", cfg.data_dir.display()))?;
-    let db = Db::open(cfg.data_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
-    // A running server has migrated the database already; do not write to it behind its back.
-    if !server_up {
-        cboard_server::migrate_all(&db).map_err(|e| e.to_string())?;
-    }
-    let now = SystemClock.now();
-    let user =
-        cboard_server::ensure_local_user(&db, &SystemIdGen, now).map_err(|e| e.to_string())?;
-
     let title = cfg.name.clone().unwrap_or_else(|| infer_title(&root));
-    let project = match cfg.project.as_deref() {
-        Some(id) => {
-            if !serve::project_exists(&db, &user, id)? {
-                return Err(format!("project {id} is not in this database"));
-            }
-            id.to_ascii_lowercase()
-        }
-        None => match serve::find_by_title(&db, &user, &title)? {
+    // Never mix HTTP and SQLite: explicit --data-dir always operates strictly on that database;
+    // otherwise use the running server for both lookup and create, or the local database when offline.
+    let use_server =
+        !cfg.explicit_data_dir && local_healthy(&server, Duration::from_millis(500)).await;
+    let project = if use_server {
+        let projects = list_projects_http(&server).await?;
+        match cfg.project.as_deref() {
             Some(id) => {
-                log(&format!("using the existing project \"{title}\" ({id})"));
-                id
-            }
-            None if server_up => {
-                let id = create_project_http(&server, &title).await?;
-                log(&format!("created project \"{title}\" ({id}) on {server}"));
-                id
+                let id_lower = id.to_ascii_lowercase();
+                if !projects.iter().any(|p| p.id == id_lower) {
+                    return Err(format!("project {id} is not on {server}"));
+                }
+                id_lower
             }
             None => {
-                let created = projects::create(&db, &SystemIdGen, now, &user, &title, "private")
-                    .map_err(|e| e.to_string())?;
-                let id = created["id"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_ascii_lowercase();
-                log(&format!(
-                    "created project \"{title}\" ({id}) in {}",
-                    cfg.data_dir.display()
-                ));
-                id
+                let trimmed = title.trim();
+                let matches: Vec<&str> = projects
+                    .iter()
+                    .filter(|p| p.title.eq_ignore_ascii_case(trimmed))
+                    .map(|p| p.id.as_str())
+                    .collect();
+                match matches.len() {
+                    0 => {
+                        let id = create_project_http(&server, &title).await?;
+                        log(&format!("created project \"{title}\" ({id}) on {server}"));
+                        id
+                    }
+                    1 => {
+                        let id = matches[0].to_owned();
+                        log(&format!("using the existing project \"{title}\" ({id})"));
+                        id
+                    }
+                    _ => {
+                        return Err(format!(
+                            "ambiguous project title \"{trimmed}\"; matching IDs: {}. Pass one by UUID.",
+                            matches.join(", ")
+                        ));
+                    }
+                }
             }
-        },
+        }
+    } else {
+        std::fs::create_dir_all(&cfg.data_dir)
+            .map_err(|e| format!("cannot create {}: {e}", cfg.data_dir.display()))?;
+        let db = Db::open(cfg.data_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
+        cboard_server::migrate_all(&db).map_err(|e| e.to_string())?;
+        let now = SystemClock.now();
+        let user =
+            cboard_server::ensure_local_user(&db, &SystemIdGen, now).map_err(|e| e.to_string())?;
+        match cfg.project.as_deref() {
+            Some(id) => {
+                if !serve::project_exists(&db, &user, id)? {
+                    return Err(format!("project {id} is not in this database"));
+                }
+                id.to_ascii_lowercase()
+            }
+            None => match serve::find_by_title(&db, &user, &title)? {
+                Some(id) => {
+                    log(&format!("using the existing project \"{title}\" ({id})"));
+                    id
+                }
+                None => {
+                    let created =
+                        projects::create(&db, &SystemIdGen, now, &user, &title, "private")
+                            .map_err(|e| e.to_string())?;
+                    let id = created["id"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    log(&format!(
+                        "created project \"{title}\" ({id}) in {}",
+                        cfg.data_dir.display()
+                    ));
+                    id
+                }
+            },
+        }
     };
     let bound = bind_repository(&root, &server, &project)?;
     log(&format!(

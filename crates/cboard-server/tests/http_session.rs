@@ -162,6 +162,7 @@ async fn http_cross_site_requests_are_refused() {
     // Cross-site is refused for reads too.
     let req = Request::builder()
         .uri("/v1/session")
+        .header(axum::http::header::HOST, HOST)
         .header("sec-fetch-site", "cross-site")
         .body(Body::empty())
         .unwrap();
@@ -377,4 +378,82 @@ async fn http_session_active_project_roundtrip_and_cleanup() {
         (cleared.status, cleared.json()),
         (200, json!({"project_id": null}))
     );
+}
+
+#[tokio::test]
+async fn http_dns_rebinding_guard_blocks_foreign_host_and_origin_on_all_routes() {
+    let mut app = TestApp::new();
+    app.login().await;
+    let p = app.project("Guard Test").await;
+
+    let paths = [
+        "/healthz".to_owned(),
+        "/".to_owned(),
+        "/v1/session".to_owned(),
+        "/v1/session/active-project".to_owned(),
+        format!("/v1/projects/{p}/sync"),
+        format!("/v1/projects/{p}/scene"),
+    ];
+
+    for path in &paths {
+        // Foreign Host must be refused with 403 and never mint a session cookie.
+        let req = Request::builder()
+            .method("GET")
+            .uri(path.as_str())
+            .header(axum::http::header::HOST, "attacker.example:5393")
+            .body(Body::empty())
+            .unwrap();
+        let r = app.send(req).await;
+        assert_eq!(r.status, 403, "foreign host on {path}");
+        assert!(
+            r.set_cookies().is_empty(),
+            "refused foreign host on {path} must not mint a cookie"
+        );
+
+        // Missing Host must be refused with 403.
+        let req = Request::builder()
+            .method("GET")
+            .uri(path.as_str())
+            .body(Body::empty())
+            .unwrap();
+        let r = app.send(req).await;
+        assert_eq!(r.status, 403, "missing host on {path}");
+        assert!(r.set_cookies().is_empty());
+
+        // Duplicate Host headers must be refused with 403.
+        let req = Request::builder()
+            .method("GET")
+            .uri(path.as_str())
+            .header(axum::http::header::HOST, HOST)
+            .header(axum::http::header::HOST, "attacker.example:5393")
+            .body(Body::empty())
+            .unwrap();
+        let r = app.send(req).await;
+        assert_eq!(r.status, 403, "duplicate host on {path}");
+        assert!(r.set_cookies().is_empty());
+
+        // Foreign Origin with loopback Host must be refused with 403.
+        let req = Request::builder()
+            .method("GET")
+            .uri(path.as_str())
+            .header(axum::http::header::HOST, HOST)
+            .header(axum::http::header::ORIGIN, "http://attacker.example")
+            .body(Body::empty())
+            .unwrap();
+        let r = app.send(req).await;
+        assert_eq!(r.status, 403, "foreign origin on {path}");
+        assert!(r.set_cookies().is_empty());
+    }
+
+    // Valid loopback Host values still work on session and sync routes.
+    for valid_host in ["127.0.0.1:5393", "localhost:5393", "[::1]:5393"] {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/v1/session")
+            .header(axum::http::header::HOST, valid_host)
+            .body(Body::empty())
+            .unwrap();
+        let r = app.send(req).await;
+        assert_eq!(r.status, 200, "valid host {valid_host} on /v1/session");
+    }
 }

@@ -34,7 +34,7 @@ async fn state(db: &Db, store: &SceneStore) -> State {
 
 #[tokio::test]
 async fn rejected_remote_updates_change_nothing() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let db = Arc::new(Db::open(tmp.path().join("cboard.db")).unwrap());
     migrate_all(&db).unwrap();
     db.writer()
@@ -109,7 +109,7 @@ async fn rejected_remote_updates_change_nothing() {
 
 #[tokio::test]
 async fn a_failed_first_import_leaves_no_scene_state() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let db = Arc::new(Db::open(tmp.path().join("cboard.db")).unwrap());
     migrate_all(&db).unwrap();
     db.writer()

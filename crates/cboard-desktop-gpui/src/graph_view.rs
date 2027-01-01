@@ -1,9 +1,12 @@
+mod changes;
 mod plot;
+pub(crate) use self::changes::GraphSeen;
 use self::plot::{Pick, Plot};
 use crate::{
     api::{AbortOnDrop, ApiClient},
     graph_api::Snapshot,
     markdown::markdown,
+    prefs::GraphDisplay,
     theme::{hex, palette, AppThemeMode, Palette},
 };
 use cboard_graph_layout::*;
@@ -27,8 +30,32 @@ use std::{collections::HashSet, sync::Arc, time::Duration};
 pub struct OpenWorkspaceDoc(pub String);
 impl EventEmitter<OpenWorkspaceDoc> for GraphView {}
 
+pub struct OpenBoardElement {
+    pub board_id: String,
+    pub element_id: String,
+}
+impl EventEmitter<OpenBoardElement> for GraphView {}
+
 pub struct StartGraphSidebarResize(pub f32);
 impl EventEmitter<StartGraphSidebarResize> for GraphView {}
+
+/// A display setting was changed by hand: the settings to save.
+pub struct GraphDisplayChanged(pub GraphDisplay);
+impl EventEmitter<GraphDisplayChanged> for GraphView {}
+
+#[derive(Clone)]
+pub(crate) struct SavedGraphState {
+    pub snapshot: Snapshot,
+    pub loaded: bool,
+    pub filters: GraphFilters,
+    pub selected: Option<String>,
+    pub drawer_open: bool,
+    pub drawer_collapsed: bool,
+    pub sec_filters_open: bool,
+    pub sec_groups_open: bool,
+    pub sec_display_open: bool,
+    pub camera: cboard_canvas::Camera,
+}
 
 const STATUS_OPTIONS: [&str; 4] = [
     "All statuses",
@@ -60,6 +87,7 @@ pub(crate) struct GraphView {
     kind_counts: [usize; 6],
     drawer_open: bool,
     drawer_collapsed: bool,
+    narrow_drawer: crate::narrow::Parked,
     sec_filters_open: bool,
     sec_groups_open: bool,
     sec_display_open: bool,
@@ -79,6 +107,7 @@ pub(crate) struct GraphView {
     pages: [usize; 2],
     inspector_open: bool,
     inspector_width: f32,
+    changes: changes::Changes,
 }
 
 impl GraphView {
@@ -113,12 +142,42 @@ impl GraphView {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search nodes…"));
         cx.subscribe(&input, |this, input, event: &InputEvent, cx| match event {
             InputEvent::Change => {
-                this.filters.search = input.read(cx).value().to_string();
+                let next = input.read(cx).value().to_string();
+                this.filters.search = next;
                 this.refilter(false, cx);
             }
             InputEvent::PressEnter { .. } => {
-                let first = this.plot.read(cx).layout.ids.first().cloned();
-                if let Some(id) = first {
+                let query = this.filters.search.trim().to_ascii_lowercase();
+                if query.is_empty() {
+                    return;
+                }
+                let best = {
+                    let plot = this.plot.read(cx);
+                    let visible = &plot.layout.ids;
+                    let nodes = &plot.nodes;
+                    visible
+                        .iter()
+                        .enumerate()
+                        .min_by_key(|(idx, id)| {
+                            let title = nodes
+                                .get(*idx)
+                                .map(GraphSkeletonNode::display_title)
+                                .unwrap_or(id.as_str())
+                                .to_ascii_lowercase();
+                            let rank = if title == query {
+                                0u8
+                            } else if title.starts_with(&query) {
+                                1
+                            } else if title.contains(&query) {
+                                2
+                            } else {
+                                3
+                            };
+                            (rank, *idx)
+                        })
+                        .map(|(_, id)| id.clone())
+                };
+                if let Some(id) = best {
                     this.jump(id, cx);
                 }
             }
@@ -157,10 +216,15 @@ impl GraphView {
                 .default_value(60.0)
         });
         cx.subscribe(&label_slider, |this, _, event: &SliderEvent, cx| {
-            let SliderEvent::Change(val) = event else {
-                return;
+            // Saved on release only: a drag ticks on every step.
+            let (val, released) = match event {
+                SliderEvent::Change(val) => (val, false),
+                SliderEvent::Release(val) => (val, true),
             };
             this.set_label_threshold((f64::from(val.start()) / 100.0).clamp(0.0, 1.0), cx);
+            if released {
+                this.emit_display(cx);
+            }
         })
         .detach();
 
@@ -172,10 +236,15 @@ impl GraphView {
                 .default_value(100.0)
         });
         cx.subscribe(&size_slider, |this, _, event: &SliderEvent, cx| {
-            let SliderEvent::Change(val) = event else {
-                return;
+            // Saved on release only: a drag ticks on every step.
+            let (val, released) = match event {
+                SliderEvent::Change(val) => (val, false),
+                SliderEvent::Release(val) => (val, true),
             };
             this.set_node_size_scale((f64::from(val.start()) / 100.0).clamp(0.5, 2.0), cx);
+            if released {
+                this.emit_display(cx);
+            }
         })
         .detach();
 
@@ -200,6 +269,7 @@ impl GraphView {
             // Open at once when the window is wide enough to leave the graph room.
             drawer_open: window.viewport_size().width >= px(1280.0),
             drawer_collapsed: false,
+            narrow_drawer: Default::default(),
             sec_filters_open: true,
             sec_groups_open: true,
             sec_display_open: true,
@@ -219,6 +289,7 @@ impl GraphView {
             pages: [0; 2],
             inspector_open: true,
             inspector_width: 320.0,
+            changes: Default::default(),
         }
     }
 
@@ -229,6 +300,63 @@ impl GraphView {
             self.inspector_width = width;
             cx.notify();
         }
+    }
+
+    /// Applies saved display settings to the drawer controls and the plot.
+    pub fn set_display(
+        &mut self,
+        display: GraphDisplay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_arrows(display.show_arrows, cx);
+        self.set_label_threshold(display.label_threshold, cx);
+        self.set_node_size_scale(display.node_size_scale, cx);
+        self.sync_sliders(window, cx);
+    }
+
+    fn sync_sliders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.label_slider.update(cx, |s, cx| {
+            s.set_value((self.filters.label_threshold * 100.0) as f32, window, cx);
+        });
+        self.size_slider.update(cx, |s, cx| {
+            s.set_value((self.filters.node_size_scale * 100.0) as f32, window, cx);
+        });
+    }
+
+    fn emit_display(&mut self, cx: &mut Context<Self>) {
+        cx.emit(GraphDisplayChanged(GraphDisplay {
+            show_arrows: self.filters.show_arrows,
+            label_threshold: self.filters.label_threshold,
+            node_size_scale: self.filters.node_size_scale,
+        }));
+    }
+
+    /// The settings the drawer holds and the ones the plot draws with.
+    #[cfg(test)]
+    pub(crate) fn display_for_test(&self, cx: &gpui_kit::App) -> (GraphDisplay, GraphDisplay) {
+        let plot = self.plot.read(cx);
+        (
+            GraphDisplay {
+                show_arrows: self.filters.show_arrows,
+                label_threshold: self.filters.label_threshold,
+                node_size_scale: self.filters.node_size_scale,
+            },
+            GraphDisplay {
+                show_arrows: plot.arrows,
+                label_threshold: plot.label_threshold,
+                node_size_scale: plot.node_size_scale,
+            },
+        )
+    }
+
+    fn set_arrows(&mut self, arrows: bool, cx: &mut Context<Self>) {
+        self.filters.show_arrows = arrows;
+        self.plot.update(cx, |p, cx| {
+            p.arrows = arrows;
+            cx.notify();
+        });
+        cx.notify();
     }
 
     fn set_label_threshold(&mut self, threshold: f64, cx: &mut Context<Self>) {
@@ -277,12 +405,87 @@ impl GraphView {
         });
     }
 
-    /// Puts the cursor in the search box (the `/` shortcut).
-    pub fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Puts the cursor in the search box (the `/` shortcut), opening the drawer & Filters if needed.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drawer_open = true;
+        self.drawer_collapsed = false;
+        self.sec_filters_open = true;
         self.input.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// True when the settings drawer was lying over a narrow window.
+    pub fn close_narrow_overlay(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.narrow_drawer.active() && self.drawer_open;
+        if open {
+            self.drawer_open = false;
+            cx.notify();
+        }
+        open
+    }
+
+    pub fn save_state(&self, cx: &gpui_kit::App) -> SavedGraphState {
+        SavedGraphState {
+            snapshot: self.snapshot.clone(),
+            loaded: self.loaded,
+            filters: self.filters.clone(),
+            selected: self.selected.clone(),
+            drawer_open: self.narrow_drawer.wide(self.drawer_open),
+            drawer_collapsed: self.drawer_collapsed,
+            sec_filters_open: self.sec_filters_open,
+            sec_groups_open: self.sec_groups_open,
+            sec_display_open: self.sec_display_open,
+            camera: self.plot.read(cx).camera,
+        }
+    }
+
+    pub fn restore_state(
+        &mut self,
+        state: SavedGraphState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filters = state.filters;
+        self.drawer_open = state.drawer_open;
+        self.drawer_collapsed = state.drawer_collapsed;
+        self.sec_filters_open = state.sec_filters_open;
+        self.sec_groups_open = state.sec_groups_open;
+        self.sec_display_open = state.sec_display_open;
+        let q = self.filters.search.clone();
+        self.input
+            .update(cx, |inp, cx| inp.set_value(q, window, cx));
+        let status_idx = match self.filters.status_bucket {
+            StatusBucket::All => 0,
+            StatusBucket::OpenActive => 1,
+            StatusBucket::DecidedDone => 2,
+            StatusBucket::BlockedRisk => 3,
+        };
+        self.status_select.update(cx, |sel, cx| {
+            sel.set_selected_index(Some(IndexPath::new(status_idx)), window, cx);
+        });
+        self.sync_sliders(window, cx);
+        if state.loaded {
+            self.snapshot = state.snapshot;
+            self.loaded = true;
+            self.selected = state.selected.clone();
+            self.sync(cx);
+            let saved_cam = state.camera;
+            self.plot.update(cx, |p, cx| {
+                p.set_camera(saved_cam);
+                p.auto_fit = false;
+                cx.notify();
+            });
+            if let Some(id) = state.selected {
+                self.request_detail(id, cx);
+            }
+        }
+        cx.notify();
     }
 
     pub fn clear_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.close_changes(cx) {
+            return true;
+        }
         if self.selected.is_none() {
             return false;
         }
@@ -366,6 +569,7 @@ impl GraphView {
                         Err(e) => v.error = Some(e),
                     }
                 }
+                v.sync_changes(cx);
                 if std::mem::take(&mut v.pending) {
                     v.refresh(cx);
                 }
@@ -427,7 +631,7 @@ impl GraphView {
                     namespace: String::new(),
                 });
             }
-            p.sync_with_layout(nodes, &edges, self.selected.as_deref(), full_layout);
+            p.sync_with_layout(nodes, &edges, self.selected.as_deref(), full_layout, cx);
             cx.notify()
         });
     }
@@ -591,11 +795,13 @@ impl GraphView {
             )
         };
 
+        let stage_w = self.plot.read(cx).viewport_width();
+        let stack_chip = stage_w > 0. && stage_w < 460.;
         div()
             .id("graph-rev-chip")
             .test_support()
             .absolute()
-            .bottom(px(16.))
+            .bottom(px(if stack_chip { 60. } else { 16. }))
             .left(px(16.))
             .h(px(32.))
             .px(px(12.))
@@ -743,7 +949,7 @@ impl GraphView {
         let dark = mode.is_dark();
         let stage_h = self.plot.read(cx).viewport_height();
         let max_body_h = if stage_h > 0. {
-            (stage_h - 120.).clamp(180., 700.)
+            (stage_h - 124.).clamp(48., 700.)
         } else {
             480.
         };
@@ -922,7 +1128,7 @@ impl GraphView {
                         cx,
                     ))
                     .when(self.sec_filters_open, |this| {
-                        this.child(Input::new(&self.input).small())
+                        this.child(Input::new(&self.input).id("graph-search").small())
                             .child(Self::render_switch_row(
                                 "graph-flag-hide-superseded",
                                 "Hide superseded",
@@ -1047,12 +1253,8 @@ impl GraphView {
                             self.filters.show_arrows,
                             p,
                             |this, checked, cx| {
-                                this.filters.show_arrows = checked;
-                                this.plot.update(cx, |plot, cx| {
-                                    plot.arrows = checked;
-                                    cx.notify();
-                                });
-                                cx.notify();
+                                this.set_arrows(checked, cx);
+                                this.emit_display(cx);
                             },
                             cx,
                         ))
@@ -1264,6 +1466,7 @@ impl GraphView {
             .id("graph-inspector")
             .test_support()
             .w(px(self.inspector_width))
+            .max_w_full()
             .h_full()
             .flex_shrink_0()
             .bg(p.surface);
@@ -1323,6 +1526,43 @@ impl GraphView {
         let rail = rail.overflow_y_scroll().p_4().text_sm().text_color(p.text);
         let skel = self.snapshot.nodes.iter().find(|n| n.id == selected_id);
         let detail = self.detail.as_ref().filter(|d| d.id == selected_id);
+        if skel.is_none() && detail.is_none() {
+            if let Some(err) = self.detail_error.clone() {
+                return rail
+                    .child(
+                        div()
+                            .id("graph-node-not-found")
+                            .test_support()
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(p.text)
+                                    .child("Node not found"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(p.text_3)
+                                    .child(selected_id),
+                            )
+                            .child(div().text_size(px(12.5)).text_color(p.danger).child(err))
+                            .child(
+                                Button::new("graph-clear-missing")
+                                    .small()
+                                    .outline()
+                                    .label("Clear selection")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.clear_selection(cx);
+                                    })),
+                            ),
+                    )
+                    .into_any_element();
+            }
+        }
         let group = detail
             .map(GraphNodeDetail::kind_group)
             .or_else(|| skel.map(GraphSkeletonNode::kind_group))
@@ -1653,14 +1893,51 @@ impl GraphView {
                 } => {
                     let b: String = board_id.chars().take(8).collect();
                     let e: String = element_id.chars().take(8).collect();
+                    let bid = board_id.clone();
+                    let eid = element_id.clone();
                     prov_rows.push(
                         div()
+                            .id(("graph-prov-board", i))
+                            .test_support()
+                            .cursor_pointer()
                             .rounded_md()
                             .p_2()
                             .bg(p.surface_2)
-                            .text_size(px(12.))
-                            .text_color(p.text_2)
-                            .child(format!("board {b} · {e}"))
+                            .hover(|st| st.bg(p.accent_soft))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .min_w_0()
+                                    .child(
+                                        Icon::new(AssetIcon::Frame)
+                                            .xsmall()
+                                            .text_color(p.accent_text),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(px(12.))
+                                            .text_color(p.text)
+                                            .child(format!("board {b} · {e}")),
+                                    ),
+                            )
+                            .child(
+                                Icon::new(AssetIcon::ExternalLink)
+                                    .xsmall()
+                                    .text_color(p.text_3),
+                            )
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(OpenBoardElement {
+                                    board_id: bid.clone(),
+                                    element_id: eid.clone(),
+                                });
+                            }))
                             .into_any_element(),
                     );
                 }
@@ -1770,23 +2047,27 @@ impl GraphView {
 
         const PAGE: usize = 40;
         let mut any_neighbor = false;
+        let mut row_idx = 0usize;
         for outgoing in [true, false] {
             let direction = usize::from(outgoing);
-            let total = d
+            let mut seen_dir = HashSet::new();
+            let deduped: Vec<_> = d
                 .edges
                 .iter()
                 .filter(|e| (e.from == d.id) == outgoing && e.from != e.to)
-                .count();
+                .filter(|e| {
+                    let other = if outgoing {
+                        e.to.as_str()
+                    } else {
+                        e.from.as_str()
+                    };
+                    seen_dir.insert((other, e.edge_type.as_str()))
+                })
+                .collect();
+            let total = deduped.len();
             let page = self.pages[direction].min(total.saturating_sub(1) / PAGE);
             let mut links = vec![];
-            for (i, e) in d
-                .edges
-                .iter()
-                .enumerate()
-                .filter(|(_, e)| (e.from == d.id) == outgoing && e.from != e.to)
-                .skip(page * PAGE)
-                .take(PAGE)
-            {
+            for e in deduped.into_iter().skip(page * PAGE).take(PAGE) {
                 any_neighbor = true;
                 let id = if outgoing { &e.to } else { &e.from }.clone();
                 let nb = node_map.get(id.as_str()).copied();
@@ -1794,9 +2075,11 @@ impl GraphView {
                 let nb_group = nb
                     .map(GraphSkeletonNode::kind_group)
                     .unwrap_or(KindGroup::Spec);
+                let edge_row_id = format!("graph-edge-{row_idx}");
+                row_idx += 1;
                 links.push(
                     div()
-                        .id(format!("graph-edge-{i}"))
+                        .id(edge_row_id)
                         .test_support()
                         .cursor_pointer()
                         .rounded_md()
@@ -1898,6 +2181,7 @@ impl GraphView {
                     .small()
                     .outline()
                     .flex_1()
+                    .min_w(px(96.))
                     .icon(Icon::new(AssetIcon::Copy))
                     .label("Copy id")
                     .on_click(move |_, _, cx| {
@@ -1909,6 +2193,7 @@ impl GraphView {
                     .small()
                     .outline()
                     .flex_1()
+                    .min_w(px(104.))
                     .icon(Icon::new(AssetIcon::Crosshair))
                     .label("Focus node")
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1932,10 +2217,20 @@ impl GraphView {
 }
 
 impl Render for GraphView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mode = self.plot.read(cx).mode;
         let p = palette(mode);
+        let width = f32::from(window.viewport_size().width);
+        let narrow = crate::narrow::SizeClass::of_window(window).is_narrow();
+        self.narrow_drawer.apply(narrow, &mut self.drawer_open);
+        let drawer_shade = (narrow && self.drawer_open).then(|| {
+            let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_narrow_overlay(cx);
+            });
+            crate::narrow::backdrop("graph-drawer-backdrop", 0.0, 0.0, close)
+        });
         let stage_overlay = self.render_stage_overlay(p, cx);
+        let changes = self.render_changes(narrow, p, cx);
         div()
             .size_full()
             .min_h_0()
@@ -1944,6 +2239,8 @@ impl Render for GraphView {
             .bg(p.bg_app)
             .child(
                 div()
+                    .id("graph-stage")
+                    .test_support()
                     .relative()
                     .flex_1()
                     .min_w_0()
@@ -1952,9 +2249,11 @@ impl Render for GraphView {
                     .child(self.plot.clone())
                     .when_some(stage_overlay, |this, overlay| this.child(overlay))
                     .child(self.render_rev_pill(p, cx))
-                    .child(self.render_settings_drawer(mode, p, cx)),
+                    .children(drawer_shade)
+                    .child(self.render_settings_drawer(mode, p, cx))
+                    .children(changes),
             )
-            .when(self.inspector_open, |this| {
+            .when(self.inspector_open && !narrow, |this| {
                 this.child(
                     div()
                         .id("resize-right-rail")
@@ -1974,14 +2273,96 @@ impl Render for GraphView {
                 )
                 .child(self.inspector(mode, cx))
             })
+            .when(self.inspector_open && narrow, |this| {
+                let w = crate::narrow::panel_width(self.inspector_width, width);
+                let side = crate::shell_view::ResizeSide::Right;
+                this.relative()
+                    .child(crate::narrow::panel(side, w, p, self.inspector(mode, cx)))
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
+    use gpui_kit::{base::Root, size, test::TestWindowExt, Focusable as _, TestAppContext};
     use serde_json::json;
+
+    /// A graph view over `n` linked nodes that has not laid them out yet.
+    fn unlaid(
+        cx: &mut TestAppContext,
+        n: usize,
+    ) -> (gpui_kit::WindowHandle<Root>, gpui_kit::Entity<GraphView>) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        graph.update(cx, |v, _| {
+            let node = |i: usize| json!({"id": format!("n{i}"), "title": "N", "type": "decision"});
+            let edge = |i: usize| {
+                json!({"id": format!("e{i}"), "type": "supports",
+                    "from": format!("n{}", i % n), "to": format!("n{}", (i * 7 + 1) % n)})
+            };
+            v.snapshot.nodes = serde_json::from_value((0..n).map(node).collect()).unwrap();
+            v.snapshot.edges = serde_json::from_value((0..n * 2).map(edge).collect()).unwrap();
+            v.loaded = true;
+        });
+        (window, graph)
+    }
+
+    #[gpui_kit::test]
+    fn a_layout_is_computed_off_the_ui_thread_and_shown_when_ready(cx: &mut TestAppContext) {
+        let (_window, graph) = unlaid(cx, 40);
+        let seeded = graph.update(cx, |v, cx| {
+            v.sync_with_layout(true, cx);
+            let plot = v.plot.read(cx);
+            assert_eq!(plot.layout.len(), 40, "the nodes are there at once");
+            assert!(plot.is_settling(), "the positions are still being computed");
+            plot.layout.pos.clone()
+        });
+        cx.run_until_parked();
+        graph.update(cx, |v, cx| {
+            let plot = v.plot.read(cx);
+            assert!(!plot.is_settling());
+            assert_ne!(plot.layout.pos, seeded, "the finished layout is shown");
+        });
+    }
+
+    /// `cargo test --release -p cboard-desktop-gpui --lib layout_block_timing -- --ignored --nocapture`.
+    #[gpui_kit::test]
+    #[ignore = "timing report, run with --release --ignored --nocapture"]
+    fn layout_block_timing(cx: &mut TestAppContext) {
+        let (_window, graph) = unlaid(cx, 1500);
+        let mut timed = |full: bool| {
+            let t = std::time::Instant::now();
+            graph.update(cx, |v, cx| v.sync_with_layout(full, cx));
+            let blocked = t.elapsed().as_secs_f64() * 1e3;
+            cx.run_until_parked();
+            let ready = t.elapsed().as_secs_f64() * 1e3;
+            graph.update(cx, |v, _| {
+                let mut one = v.snapshot.nodes[0].clone();
+                one.id = "added".into();
+                v.snapshot.nodes.push(one);
+                let mut link = v.snapshot.edges[0].clone();
+                (link.id, link.from, link.to) = ("added-e".into(), "added".into(), "n3".into());
+                v.snapshot.edges.push(link);
+            });
+            (blocked, ready)
+        };
+        let open = timed(true);
+        let add = timed(false);
+        println!(
+            "RESULT layout open_blocked_ms={:.1} open_ready_ms={:.1} add_blocked_ms={:.1} add_ready_ms={:.1}",
+            open.0, open.1, add.0, add.1
+        );
+    }
 
     #[gpui_kit::test]
     fn inspector_edge_and_search(cx: &mut TestAppContext) {
@@ -1989,7 +2370,7 @@ mod tests {
         let mut graph = None;
         let window = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             view.update(cx, |v, cx| {
@@ -2043,7 +2424,7 @@ mod tests {
         let mut graph = None;
         let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
             let view = cx.new(|cx| {
-                let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+                let api = Arc::new(ApiClient::unanswered());
                 GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
             });
             view.update(cx, |v, cx| {
@@ -2190,5 +2571,300 @@ mod tests {
             assert!(window.try_find("resize-right-rail").is_some());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn slash_shortcut_opens_drawer_and_focuses_search_when_closed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!graph.read(cx).drawer_open);
+            graph.update(cx, |v, cx| {
+                v.drawer_collapsed = true;
+                v.sec_filters_open = false;
+                v.focus_search(window, cx);
+            });
+            window.render_frame(cx);
+            let g = graph.read(cx);
+            assert!(g.drawer_open, "slash must open closed drawer");
+            assert!(!g.drawer_collapsed, "slash must uncollapse drawer");
+            assert!(g.sec_filters_open, "slash must expand filters section");
+            assert!(
+                g.input.focus_handle(cx).is_focused(window),
+                "slash must focus search input"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn press_enter_on_empty_search_does_not_jump_and_nonempty_picks_title_match(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            view.update(cx, |v, cx| {
+                v.snapshot.nodes = serde_json::from_value(json!([
+                    {"id":"z","title":"Zebra","type":"decision"},
+                    {"id":"a","title":"Alpha","type":"task","body":"mentions zebra"}
+                ]))
+                .unwrap();
+                v.loaded = true;
+                v.drawer_open = true;
+                v.drawer_collapsed = false;
+                v.sec_filters_open = true;
+                v.sync(cx);
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("graph-search", cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(
+                graph.read(cx).selected.is_none(),
+                "PressEnter with empty search must not jump to an arbitrary first node"
+            );
+            window.input("Alpha", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.update_window(window.into(), |_, _, cx| {
+            assert_eq!(graph.read(cx).selected.as_deref(), Some("a"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn inspector_neighbor_header_matches_rendered_rows_with_duplicate_edges(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            view.update(cx, |v, cx| {
+                let val = json!({
+                    "node":{"id":"a","title":"Plan","type":"decision"},
+                    "edges":[
+                        {"id":"e1","type":"implements","from":"b","to":"a"},
+                        {"id":"e2","type":"implements","from":"b","to":"a"}
+                    ]
+                });
+                let task = json!({"id":"b","title":"Build","type":"task"});
+                v.snapshot.nodes = serde_json::from_value(json!([val["node"], task])).unwrap();
+                v.snapshot.edges = serde_json::from_value(val["edges"].clone()).unwrap();
+                v.loaded = true;
+                v.detail = GraphNodeDetail::parse(&val);
+                v.selected = Some("a".into());
+                v.sync(cx);
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let _ = graph.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("graph-edge-0").is_some());
+            assert!(
+                window.try_find("graph-edge-1").is_none(),
+                "duplicate (neighbor, edge_type, dir) edges must not render duplicate rows past NEIGHBORS (1)"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn short_and_narrow_stage_overlays_do_not_overlap(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let window = cx.open_window(size(px(640.), px(260.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                let mut g = GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx);
+                g.drawer_open = true;
+                g.inspector_open = true;
+                g.inspector_width = 240.0;
+                g
+            });
+            Root::new(view, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let zoom_left = window.find("graph-zoom-out").bounds().left() - px(4.0);
+            let zoom_top = window.find("graph-zoom-out").bounds().top() - px(4.0);
+            let rev_right = window.find("graph-rev-chip").bounds().right();
+            assert!(
+                rev_right <= zoom_left
+                    || window.find("graph-rev-chip").bounds().bottom() <= zoom_top,
+                "rev chip ({rev_right:?}) overlaps zoom controls ({zoom_left:?}) on narrow stage"
+            );
+            if let Some(drawer) = window.try_find("graph-drawer") {
+                assert!(
+                    drawer.bounds().bottom() <= zoom_top,
+                    "graph-drawer bottom ({:?}) overlaps zoom controls top ({:?}) on short stage",
+                    drawer.bounds().bottom(),
+                    zoom_top
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn board_element_provenance_navigates_and_missing_node_shows_not_found(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let navigated = std::rc::Rc::new(std::cell::RefCell::new(None));
+        let nav_copy = std::rc::Rc::clone(&navigated);
+        let window = cx.open_window(size(px(1080.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            cx.subscribe(&view, move |_, _, ev: &OpenBoardElement, _| {
+                *nav_copy.borrow_mut() = Some((ev.board_id.clone(), ev.element_id.clone()));
+            })
+            .detach();
+            view.update(cx, |v, cx| {
+                let val = json!({
+                    "node":{
+                        "id":"a",
+                        "title":"Linked",
+                        "type":"decision",
+                        "provenance":[{"kind":"board_element","boardId":"board-1","elementId":"elem-9"}]
+                    },
+                    "edges":[]
+                });
+                v.snapshot.nodes = serde_json::from_value(json!([val["node"]])).unwrap();
+                v.loaded = true;
+                v.detail = GraphNodeDetail::parse(&val);
+                v.selected = Some("a".into());
+                v.sync(cx);
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("graph-prov-board", 0usize), cx);
+        })
+        .unwrap();
+        assert_eq!(
+            *navigated.borrow(),
+            Some(("board-1".into(), "elem-9".into()))
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            graph.update(cx, |v, cx| {
+                v.selected = Some("missing-id".into());
+                v.detail = None;
+                v.detail_error = Some("404 Not Found".into());
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(
+                window.try_find("graph-node-not-found").is_some(),
+                "missing target node must show explicit Node not found state"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn display_settings_apply_to_the_view_and_report_only_finished_changes(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let mut graph = None;
+        let window = cx.open_window(size(px(1280.), px(820.)), |window, cx| {
+            let view = cx.new(|cx| {
+                let api = Arc::new(ApiClient::unanswered());
+                GraphView::empty(api, "demo".into(), AppThemeMode::Light, window, cx)
+            });
+            graph = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let graph = graph.unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let seen = seen.clone();
+            cx.subscribe(&graph, move |_, ev: &GraphDisplayChanged, _| {
+                seen.borrow_mut().push(ev.0)
+            })
+            .detach();
+        });
+        let saved = GraphDisplay {
+            show_arrows: true,
+            label_threshold: 0.25,
+            node_size_scale: 1.5,
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            graph.update(cx, |v, cx| {
+                v.set_display(saved, window, cx);
+                assert_eq!(v.display_for_test(cx), (saved, saved));
+                assert_eq!(v.label_slider.read(cx).value().start(), 25.0);
+                assert_eq!(v.size_slider.read(cx).value().start(), 150.0);
+            });
+        })
+        .unwrap();
+        assert!(
+            seen.borrow().is_empty(),
+            "applying saved settings is not a change"
+        );
+
+        let (label, size_slider) =
+            graph.read_with(cx, |v, _| (v.label_slider.clone(), v.size_slider.clone()));
+        label.update(cx, |_, cx| cx.emit(SliderEvent::Change(40.0.into())));
+        cx.run_until_parked();
+        assert!(seen.borrow().is_empty(), "a drag tick is not saved");
+        label.update(cx, |_, cx| cx.emit(SliderEvent::Release(40.0.into())));
+        size_slider.update(cx, |_, cx| cx.emit(SliderEvent::Change(80.0.into())));
+        size_slider.update(cx, |_, cx| cx.emit(SliderEvent::Release(80.0.into())));
+        cx.run_until_parked();
+        assert_eq!(
+            *seen.borrow(),
+            [
+                GraphDisplay {
+                    label_threshold: 0.4,
+                    ..saved
+                },
+                GraphDisplay {
+                    label_threshold: 0.4,
+                    node_size_scale: 0.8,
+                    ..saved
+                },
+            ]
+        );
     }
 }

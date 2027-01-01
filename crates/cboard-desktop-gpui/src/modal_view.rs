@@ -17,6 +17,7 @@ pub enum AppModal {
     NewProject {
         public: bool,
     },
+    JoinProject,
     RenameProject {
         id: String,
         current_title: String,
@@ -54,6 +55,7 @@ impl AppModal {
         matches!(
             self,
             Self::NewProject { .. }
+                | Self::JoinProject
                 | Self::RenameProject { .. }
                 | Self::DeleteProjectConfirm { .. }
                 | Self::RenamePage { .. }
@@ -75,6 +77,7 @@ impl AppModal {
         }
         match self {
             Self::NewProject { .. }
+            | Self::JoinProject
             | Self::RenameProject { .. }
             | Self::RenamePage { .. }
             | Self::RenameLayer { .. }
@@ -103,6 +106,11 @@ pub fn render_modal(
             "New Project",
             "Create a new project in your local cboard workspace.".to_owned(),
             "Create Project",
+        ),
+        AppModal::JoinProject => (
+            "Join Project via Invite",
+            "Paste a cboard://join?... invite link shared from another device or relay.".to_owned(),
+            "Join Project",
         ),
         AppModal::RenameProject { current_title, .. } => (
             "Rename Project",
@@ -193,6 +201,9 @@ pub fn render_modal(
                 .test_support()
                 .w(px(460.0))
                 .max_w_full()
+                // A tall dialog scrolls in a small window.
+                .max_h_full()
+                .overflow_y_scroll()
                 .p(px(22.0))
                 .rounded(px(12.0))
                 .bg(p.surface)
@@ -222,6 +233,12 @@ pub fn render_modal(
                     this.child(Input::new(input).id("modal-input").aria_label(title))
                 })
                 .when_some(settings_target, |this, (proj_id, proj_title, proj_archived)| {
+                    let export = crate::shell_view::export_row(
+                        p,
+                        proj_id.clone(),
+                        proj_title.clone(),
+                        cx,
+                    );
                     let archive_id = proj_id.clone();
                     let archive_title = proj_title.clone();
                     let delete_id = proj_id;
@@ -274,6 +291,7 @@ pub fn render_modal(
                                             ),
                                     ),
                             )
+                            .child(export)
                             .child(
                                 div()
                                     .p(px(12.0))

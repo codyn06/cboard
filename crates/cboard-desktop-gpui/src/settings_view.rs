@@ -1,19 +1,24 @@
 use crate::{
+    cli_tool::keeper as cli_tool,
+    device::{device, Device},
     model::SettingsSection,
     prefs::ThemePreference,
     shell_view::CboardApp,
-    theme::{AppThemeMode, Palette},
+    theme::{live_on, AppThemeMode, Palette},
+    update::RELEASE_NOTES_URL,
 };
+use cboard_core::time::Timestamp;
 use gpui_kit::{
     assets::IconName as AssetIcon,
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputState},
+        switch::Switch,
         Disableable as _, Icon, IconName, Sizable as _,
     },
     div,
     prelude::FluentBuilder as _,
-    px, AnyElement, AppContext as _, ClipboardItem, Context, Entity, InteractiveElement as _,
+    px, AnyElement, AppContext as _, ClipboardItem, Context, Div, Entity, InteractiveElement as _,
     IntoElement, ParentElement as _, ScrollHandle, StatefulInteractiveElement as _, Styled as _,
     TestSupportExt as _, Window,
 };
@@ -26,18 +31,32 @@ pub struct SettingsViewProps<'a> {
     pub server_url: &'a str,
     pub embedded_server: bool,
     pub data_dir: Option<&'a str>,
+    /// The last database copy and why the last one failed; None without an embedded server.
+    pub copies: Option<(Option<Timestamp>, Option<String>)>,
     pub server_healthy: Option<bool>,
     pub session_name: &'a str,
     pub project_role: Option<&'a str>,
     pub active_project_id: Option<&'a str>,
     pub active_project_title: Option<&'a str>,
+    /// Whether the open project is shared through a relay; `None` while unknown.
+    pub project_synced: Option<bool>,
     pub workspace_root: Option<&'a Option<String>>,
     pub workspace_loading: bool,
     pub workspace_editing: bool,
     pub workspace_error: Option<&'a str>,
     pub workspace_input: &'a Entity<InputState>,
     pub is_loopback: bool,
+    pub close_to_tray: bool,
+    /// The desktop shows cboard's tray icon.
+    pub tray_shown: bool,
     pub mcp_copied: bool,
+    /// The installed version and what the last check said.
+    pub update_line: String,
+    pub update_checking: bool,
+    pub check_for_updates: bool,
+    /// The `cboard` command; None when the app came without it.
+    pub cli_tool: Option<cli_tool::View>,
+    pub draw_with_finger: bool,
     pub scroll_handle: &'a ScrollHandle,
 }
 
@@ -45,8 +64,37 @@ pub fn new_workspace_input(window: &mut Window, cx: &mut Context<CboardApp>) -> 
     cx.new(|cx| InputState::new(window, cx).placeholder("Absolute path to a git checkout…"))
 }
 
+/// The parts of Settings that not every device has.
+struct Parts {
+    tray: bool,
+    updates: bool,
+    cli_tool: bool,
+    /// The buttons that open the folder of the log or of the database copies.
+    reveal_in_folder: bool,
+    /// The repository binding, which has a section of its own.
+    folders: bool,
+}
+
+impl Parts {
+    fn has_section(&self, section: SettingsSection) -> bool {
+        section != SettingsSection::Workspace || self.folders
+    }
+}
+
+fn parts_for(device: Device, embedded_server: bool) -> Parts {
+    Parts {
+        // It keeps the embedded server running.
+        tray: device.tray && embedded_server,
+        updates: device.updates,
+        cli_tool: device.cli_tool,
+        reveal_in_folder: device.reveal_in_folder,
+        folders: device.folders,
+    }
+}
+
 pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>) -> AnyElement {
     let p = props.palette;
+    let parts = parts_for(device(), props.embedded_server);
 
     div()
         .id("settings-surface")
@@ -55,12 +103,13 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
         .bg(p.bg_app)
         .flex()
         .overflow_hidden()
-        .child(render_settings_nav(p, props.active_section, cx))
+        .child(render_settings_nav(p, props.active_section, &parts, cx))
         .child(
             div()
                 .id("settings-body")
                 .test_support()
                 .flex_1()
+                .min_w_0()
                 .min_h_0()
                 .h_full()
                 .overflow_y_scroll()
@@ -68,19 +117,25 @@ pub fn render_settings(props: SettingsViewProps<'_>, cx: &mut Context<CboardApp>
                 .flex()
                 .flex_col()
                 .child(settings_row(render_settings_header(p, &props), 28.0, 0.0))
-                .child(settings_row(render_general_card(p, &props), 18.0, 0.0))
                 .child(settings_row(
-                    render_workspace_card(p, &props, cx),
+                    render_general_card(p, &props, &parts, cx),
                     18.0,
                     0.0,
                 ))
+                .when(parts.folders, |this| {
+                    this.child(settings_row(
+                        render_workspace_card(p, &props, cx),
+                        18.0,
+                        0.0,
+                    ))
+                })
                 .child(settings_row(
                     render_appearance_card(p, &props, cx),
                     18.0,
                     0.0,
                 ))
                 .child(settings_row(render_lan_card(p, &props), 18.0, 0.0))
-                .child(settings_row(render_relay_card(p, &props), 18.0, 0.0))
+                .child(settings_row(render_relay_card(p, &props, cx), 18.0, 0.0))
                 .child(settings_row(render_shortcuts_card(p, &props), 18.0, 0.0))
                 .child(settings_row(
                     render_server_mcp_card(p, &props, cx),
@@ -105,6 +160,7 @@ fn settings_row(child: AnyElement, top_pad: f32, bottom_pad: f32) -> AnyElement 
 fn render_settings_nav(
     p: Palette,
     active: SettingsSection,
+    parts: &Parts,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     div()
@@ -127,33 +183,38 @@ fn render_settings_nav(
                 .text_color(p.text_3)
                 .child("SETTINGS"),
         )
-        .children(SettingsSection::ALL.into_iter().map(|(sec, label)| {
-            let is_active = sec == active;
-            div()
-                .id(format!("settings-nav-{label}"))
-                .test_support()
-                .px(px(10.0))
-                .py(px(7.0))
-                .rounded(px(6.0))
-                .cursor_pointer()
-                .bg(if is_active {
-                    p.accent_soft
-                } else {
-                    p.surface_sidebar
-                })
-                .hover(|st| if is_active { st } else { st.bg(p.surface_2) })
-                .text_size(px(13.0))
-                .font_weight(if is_active {
-                    gpui_kit::FontWeight::MEDIUM
-                } else {
-                    gpui_kit::FontWeight::NORMAL
-                })
-                .text_color(if is_active { p.accent_text } else { p.text_2 })
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.set_settings_section(sec, cx);
-                }))
-                .child(label)
-        }))
+        .children(
+            SettingsSection::ALL
+                .into_iter()
+                .filter(|(sec, _)| parts.has_section(*sec))
+                .map(|(sec, label)| {
+                    let is_active = sec == active;
+                    div()
+                        .id(format!("settings-nav-{label}"))
+                        .test_support()
+                        .px(px(10.0))
+                        .py(px(7.0))
+                        .rounded(px(6.0))
+                        .cursor_pointer()
+                        .bg(if is_active {
+                            p.accent_soft
+                        } else {
+                            p.surface_sidebar
+                        })
+                        .hover(|st| if is_active { st } else { st.bg(p.surface_2) })
+                        .text_size(px(13.0))
+                        .font_weight(if is_active {
+                            gpui_kit::FontWeight::MEDIUM
+                        } else {
+                            gpui_kit::FontWeight::NORMAL
+                        })
+                        .text_color(if is_active { p.accent_text } else { p.text_2 })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_settings_section(sec, cx);
+                        }))
+                        .child(label)
+                }),
+        )
         .into_any_element()
 }
 
@@ -232,7 +293,12 @@ fn badge(p: Palette, label: impl Into<String>, tone: gpui_kit::Hsla) -> AnyEleme
         .into_any_element()
 }
 
-fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
+fn render_general_card(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    parts: &Parts,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
     let mode_label = if props.embedded_server {
         "Standalone Single-Process (Embedded Server)"
     } else if props.is_loopback {
@@ -320,7 +386,7 @@ fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement 
                             } else {
                                 "Network"
                             },
-                            p.live,
+                            live_on(p.live, p.surface_2),
                         )),
                 ),
         )
@@ -350,7 +416,30 @@ fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement 
                             .child(dir.to_owned()),
                     ),
             )
-        });
+        })
+        .when(props.data_dir.is_some() && parts.reveal_in_folder, |this| {
+            this.child(render_log_row(p, cx))
+        })
+        .when_some(
+            props.copies.as_ref().filter(|_| props.data_dir.is_some()),
+            |this, (last, error)| {
+                this.child(render_copies_row(p, *last, error.as_deref(), parts, cx))
+            },
+        )
+        .when(parts.tray, |this| this.child(render_tray_row(p, props, cx)))
+        .when(parts.updates, |this| {
+            this.child(render_update_row(p, props, cx))
+        })
+        .when(crate::touch_input::REPORTED, |this| {
+            this.child(render_finger_row(p, props, cx))
+        })
+        .when(parts.updates, |this| {
+            this.child(render_auto_update_row(p, props, cx))
+        })
+        .when_some(
+            props.cli_tool.as_ref().filter(|_| parts.cli_tool),
+            |this, tool| this.child(render_cli_tool_row(p, tool, cx)),
+        );
 
     section_card(
         p,
@@ -359,6 +448,125 @@ fn render_general_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement 
         card_title(p, AssetIcon::Monitor, "General"),
         body,
     )
+}
+
+/// When the last database copy was made, or why the last one failed.
+pub fn copies_line(last: Option<Timestamp>, error: Option<&str>) -> String {
+    match (error, last) {
+        (Some(why), _) => format!("The last copy failed: {why}"),
+        // `2026-01-10T12:00:00.000Z`, to the minute.
+        (None, Some(at)) => {
+            let at = at.to_string();
+            format!("Last copy: {} {} UTC.", &at[..10], &at[11..16])
+        }
+        (None, None) => "No copy yet. The first is made a minute after start.".to_owned(),
+    }
+}
+
+fn render_copies_row(
+    p: Palette,
+    last: Option<Timestamp>,
+    error: Option<&str>,
+    parts: &Parts,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let id = if error.is_some() {
+        "settings-copies-error"
+    } else {
+        "settings-copies-last"
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(p.text)
+                        .child("Database copies"),
+                )
+                .child(
+                    div()
+                        .id(id)
+                        .test_support()
+                        .text_size(px(12.0))
+                        .text_color(if error.is_some() { p.danger } else { p.text_3 })
+                        .child(copies_line(last, error)),
+                ),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .items_end()
+                .gap(px(6.0))
+                .child(
+                    Button::new("settings-restore-copy")
+                        .secondary()
+                        .small()
+                        .label("Restore a copy…")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.open_restore_dialog(window, cx)),
+                        ),
+                )
+                .when(parts.reveal_in_folder, |this| {
+                    this.child(
+                        Button::new("settings-open-copies")
+                            .secondary()
+                            .small()
+                            .label("Open copies folder")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_copies_folder(cx))),
+                    )
+                }),
+        )
+        .into_any_element()
+}
+
+fn render_log_row(p: Palette, cx: &mut Context<CboardApp>) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(p.text)
+                        .child("Log file"),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(p.text_3)
+                        .child("Errors and crashes. It stays on this computer."),
+                ),
+        )
+        .child(
+            div().flex_none().child(
+                Button::new("settings-open-logs")
+                    .secondary()
+                    .small()
+                    .label("Open log folder")
+                    .on_click(cx.listener(|this, _, _, cx| this.open_log_folder(cx))),
+            ),
+        )
+        .into_any_element()
 }
 
 fn render_workspace_card(
@@ -424,7 +632,9 @@ fn render_workspace_card(
                             .text_color(p.text_2)
                             .child(format!("Project: {project_name}")),
                     )
-                    .when(is_bound, |this| this.child(badge(p, "Bound", p.live))),
+                    .when(is_bound, |this| {
+                        this.child(badge(p, "Bound", live_on(p.live, p.surface_2)))
+                    }),
             )
             .child(
                 div()
@@ -534,6 +744,200 @@ fn render_workspace_card(
         card_title(p, AssetIcon::FolderOpen, "Workspace repo path"),
         body,
     )
+}
+
+fn render_tray_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let hint = if !props.tray_shown {
+        "This desktop shows no tray icons, so closing the window quits cboard."
+    } else if props.close_to_tray {
+        "Closing the window leaves the server and MCP endpoint on. Quit from the tray menu."
+    } else {
+        "Closing the window quits cboard and stops the MCP endpoint."
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(px(2.0))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child("Keep running in the tray"),
+                )
+                .child(div().text_size(px(12.0)).text_color(p.text_3).child(hint)),
+        )
+        .child(
+            div().id("settings-tray").test_support().flex_none().child(
+                Switch::new("settings-tray-switch")
+                    .accessibility_label("Keep running in the tray")
+                    .checked(props.close_to_tray && props.tray_shown)
+                    .disabled(!props.tray_shown)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_close_to_tray(*on, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
+}
+
+fn setting_text(p: Palette, title: &'static str, hint: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(px(2.0))
+        .child(
+            div()
+                .text_size(px(13.5))
+                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                .text_color(p.text)
+                .child(title),
+        )
+        .child(div().text_size(px(12.0)).text_color(p.text_3).child(hint))
+}
+
+fn render_update_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let status = div()
+        .id("settings-update-status")
+        .test_support()
+        .aria_label(props.update_line.clone())
+        .child(props.update_line.clone());
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(p, "Updates", status))
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(8.0))
+                .child(
+                    Button::new("settings-release-notes")
+                        .ghost()
+                        .small()
+                        .label("Release notes")
+                        .on_click(|_, _, cx| cx.open_url(RELEASE_NOTES_URL)),
+                )
+                .child(
+                    Button::new("settings-check-now")
+                        .secondary()
+                        .small()
+                        .label("Check now")
+                        .disabled(props.update_checking)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.updater().clone().update(cx, |u, cx| u.check_now(cx));
+                        })),
+                ),
+        )
+        .into_any_element()
+}
+
+fn render_auto_update_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let hint = if props.check_for_updates {
+        "Asks GitHub at start and once a day. Nothing is installed without a click."
+    } else {
+        "cboard asks only when you press Check now."
+    };
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(p, "Check for updates automatically", hint))
+        .child(
+            div().flex_none().child(
+                Switch::new("settings-updates-switch")
+                    .accessibility_label("Check for updates automatically")
+                    .checked(props.check_for_updates)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_check_for_updates(*on, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_cli_tool_row(
+    p: Palette,
+    tool: &cli_tool::View,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let title = "Keep the cboard command up to date";
+    let status = div()
+        .id("settings-cli-status")
+        .test_support()
+        .aria_label(tool.lines.join(" "))
+        .flex()
+        .flex_col()
+        .gap(px(2.0))
+        .children(tool.lines.iter().cloned());
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(p, title, status))
+        .child(
+            div().flex_none().child(
+                Switch::new("settings-cli-switch")
+                    .accessibility_label(title)
+                    .checked(tool.on)
+                    .disabled(tool.disabled)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| this.set_cli_tool(*on, cx))),
+            ),
+        )
+        .into_any_element()
+}
+
+fn render_finger_row(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        .child(setting_text(
+            p,
+            "Draw with a finger",
+            "For people without a pen. Off, a finger moves the page.",
+        ))
+        .child(
+            div().flex_none().child(
+                Switch::new("settings-finger-draws-switch")
+                    .accessibility_label("Draw with a finger")
+                    .checked(props.draw_with_finger)
+                    .on_change(cx.listener(|this, on: &bool, _, cx| {
+                        this.set_draw_with_finger(*on, cx);
+                    })),
+            ),
+        )
+        .into_any_element()
 }
 
 fn render_appearance_card(
@@ -676,22 +1080,13 @@ fn render_lan_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
     )
 }
 
-fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
-    let title = div()
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.0))
-        .child(card_title(p, AssetIcon::Cloud, "Remote / Relay server"))
-        .child(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(6.0))
-                .child(badge(p, "Optional · not connected", p.text_3))
-                .child(badge(p, "Planned", p.warn)),
-        );
+fn render_relay_card(
+    p: Palette,
+    props: &SettingsViewProps<'_>,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
+    let open = props.active_project_id.is_some();
+    let title = card_title(p, AssetIcon::Cloud, "Remote / Relay server");
 
     let body = div()
         .w_full()
@@ -703,17 +1098,27 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
             div()
                 .flex_1()
                 .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
                 .text_size(px(12.5))
-                .text_color(p.text_2)
-                .child("Connect this machine to a relay or hosted server to sync with other people. cboard keeps working locally without it."),
+                .child(
+                    div()
+                        .text_color(p.text)
+                        .child(relay_status(open, props.project_synced)),
+                )
+                .child(div().text_color(p.text_2).child(
+                    "Share a project through a relay to sync with other people. cboard keeps working locally without it.",
+                )),
         )
         .child(
             div().flex_none().child(
-                Button::new("relay-connect-disabled")
+                Button::new("settings-relay-share")
                     .secondary()
                     .small()
-                    .label("Connect…")
-                    .disabled(true),
+                    .label("Share…")
+                    .disabled(!open)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_share(cx))),
             ),
         );
 
@@ -726,30 +1131,70 @@ fn render_relay_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
     )
 }
 
-fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
-    let shortcuts = [
-        ("Ctrl+K", "Open command palette"),
-        ("Ctrl+\\", "Toggle left & right sidebars"),
-        (
-            "V / H / F / R / O / T",
-            "Select, Hand, Frame, Rect, Ellipse, Text",
-        ),
-        ("Space + Drag", "Pan Canvas temporarily"),
-        ("Ctrl+Z / Ctrl+Shift+Z", "Undo / Redo local edits"),
-        ("Arrow / Shift+Arrow", "Nudge selection 1px / 10px"),
-        ("Delete / Backspace", "Delete selected layers"),
-        ("Alt (hold while drag)", "Bypass snapping & smart guides"),
-        ("Esc", "Close modal, palette, or clear selection"),
-        ("Ctrl++ / Ctrl+-", "Zoom in / out on Canvas"),
-        ("Ctrl+0", "Reset Canvas zoom to 100%"),
-        ("Shift+1", "Zoom Canvas to fit scene"),
-    ];
+/// What the relay card says about the open project.
+///
+/// INV: `synced` is `None` while the project's state is unknown; nothing is claimed then.
+fn relay_status(open: bool, synced: Option<bool>) -> &'static str {
+    match (open, synced) {
+        (false, _) => "Open a project to share it through a relay.",
+        (true, None) => "Checking…",
+        (true, Some(false)) => "Not shared through a relay.",
+        (true, Some(true)) => "This project is shared through a relay.",
+    }
+}
 
+/// (keys, what they do), as bound in `register_keybindings` and the views' key handlers.
+const SHORTCUTS: &[(&str, &str)] = &[
+    ("Ctrl+K", "Open command palette"),
+    ("Ctrl+\\", "Toggle left & right sidebars"),
+    (
+        "Ctrl+1 / 2 / 3 / 4",
+        "Canvas, Notebooks, Documents, Graph tab",
+    ),
+    ("Ctrl+Alt+N", "New notebook"),
+    ("Esc", "Close modal, palette, or clear selection"),
+    ("Ctrl+Q", "Quit cboard"),
+    (
+        "V / H / F / R / O / T",
+        "Canvas: Select, Hand, Frame, Rect, Ellipse, Text",
+    ),
+    ("I", "Canvas: eyedropper (one layer selected)"),
+    ("Space + Drag", "Pan Canvas or Notebooks temporarily"),
+    ("Ctrl+A", "Canvas: select all layers"),
+    ("Ctrl+C / Ctrl+V", "Canvas: copy / paste layers"),
+    ("Ctrl+D", "Canvas: duplicate selection"),
+    ("Ctrl+G / Ctrl+Shift+G", "Canvas: group / ungroup layers"),
+    ("Ctrl+Shift+H / Ctrl+Shift+L", "Canvas: hide / lock layers"),
+    ("Arrow / Shift+Arrow", "Nudge selection 1px / 10px"),
+    ("Delete / Backspace", "Delete selected layers"),
+    ("Alt (hold while drag)", "Bypass snapping & smart guides"),
+    ("Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y", "Undo / Redo local edits"),
+    ("Ctrl++ / Ctrl+-", "Zoom in / out on Canvas or Notebooks"),
+    ("Ctrl+0", "Reset Canvas or Notebooks zoom to 100%"),
+    ("Shift+1", "Zoom to fit on Canvas or Graph"),
+    ("/", "Graph: search"),
+    (
+        "P / H / E / L / T",
+        "Notebooks: Pen, Highlighter, Eraser, Select, Text",
+    ),
+    ("Ctrl+B / I / U", "Documents: bold, italic, underline"),
+    ("Ctrl+Shift+X / Ctrl+E", "Documents: strikethrough, code"),
+    ("Ctrl+K (in a block)", "Documents: link"),
+    ("Ctrl+\\ (in a block)", "Documents: clear formatting"),
+    (
+        "Ctrl+Shift+L / E / R / J",
+        "Documents: align left, center, right, justify",
+    ),
+    ("Ctrl+F / Ctrl+H", "Documents: find / replace"),
+    ("Ctrl+Shift+C", "Documents: word count and stats"),
+];
+
+fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElement {
     let body = div()
         .flex()
         .flex_col()
         .gap(px(6.0))
-        .children(shortcuts.into_iter().map(|(keys, desc)| {
+        .children(SHORTCUTS.iter().map(|&(keys, desc)| {
             div()
                 .flex()
                 .items_center()
@@ -757,9 +1202,17 @@ fn render_shortcuts_card(p: Palette, props: &SettingsViewProps<'_>) -> AnyElemen
                 .py(px(4.0))
                 .border_b_1()
                 .border_color(p.border)
-                .child(div().text_size(px(12.5)).text_color(p.text_2).child(desc))
+                .gap(px(10.0))
                 .child(
                     div()
+                        .min_w(px(0.0))
+                        .text_size(px(12.5))
+                        .text_color(p.text_2)
+                        .child(desc),
+                )
+                .child(
+                    div()
+                        .flex_none()
                         .px(px(8.0))
                         .py(px(2.0))
                         .rounded(px(5.0))
@@ -787,9 +1240,9 @@ fn render_server_mcp_card(
     props: &SettingsViewProps<'_>,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
-    let mcp_url = format!("{}/mcp", props.server_url.trim_end_matches('/'));
+    let mcp_url = crate::lifecycle::mcp_url(props.server_url);
     let (health_label, health_color) = match props.server_healthy {
-        Some(true) => ("Healthy", p.live),
+        Some(true) => ("Healthy", live_on(p.live, p.surface_2)),
         Some(false) => ("Offline", p.danger),
         None => ("Checking…", p.warn),
     };
@@ -886,4 +1339,57 @@ fn render_server_mcp_card(
         card_title(p, AssetIcon::Server, "Server & MCP"),
         body,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_desktop_has_every_part_of_settings() {
+        let parts = parts_for(device(), true);
+        assert!(parts.tray && parts.updates && parts.cli_tool && parts.folders);
+        assert!(parts.reveal_in_folder);
+        for (section, _) in SettingsSection::ALL {
+            assert!(parts.has_section(section));
+        }
+        // The tray keeps the embedded server running; without one there is nothing to keep.
+        assert!(!parts_for(device(), false).tray);
+    }
+
+    #[test]
+    fn a_device_without_them_shows_no_such_rows_and_no_repository_binding() {
+        let none = Device {
+            tray: false,
+            title_bar: false,
+            updates: false,
+            cli_tool: false,
+            reveal_in_folder: false,
+            folders: false,
+        };
+        let parts = parts_for(none, true);
+        assert!(!parts.tray && !parts.updates && !parts.cli_tool && !parts.folders);
+        assert!(!parts.reveal_in_folder);
+        for (section, _) in SettingsSection::ALL {
+            assert_eq!(
+                parts.has_section(section),
+                section != SettingsSection::Workspace
+            );
+        }
+    }
+
+    #[test]
+    fn relay_status_names_every_state() {
+        let line = relay_status;
+        assert_eq!(
+            line(false, None),
+            "Open a project to share it through a relay."
+        );
+        assert_eq!(line(true, None), "Checking…");
+        assert_eq!(line(true, Some(false)), "Not shared through a relay.");
+        assert_eq!(
+            line(true, Some(true)),
+            "This project is shared through a relay."
+        );
+    }
 }

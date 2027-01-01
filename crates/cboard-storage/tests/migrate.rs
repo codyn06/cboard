@@ -1,5 +1,10 @@
+#[path = "../src/graph/test_seed.rs"]
+mod test_seed;
+
 use cboard_core::error::DbCode;
 use cboard_storage::{migrate::migrate, Db, DbError};
+use rusqlite::StatementStatus;
+use test_seed::{seed, seed_id};
 
 const KEPT_TABLES: &[&str] = &[
     "users",
@@ -72,7 +77,7 @@ fn table_names(db: &Db) -> Vec<String> {
 #[test]
 fn migrate_is_idempotent_and_creates_every_kept_table() {
     let db = Db::open_in_memory().unwrap();
-    assert_eq!(migrate(&db).unwrap(), vec![1, 2, 3, 4, 5]);
+    assert_eq!(migrate(&db).unwrap(), vec![1, 2, 3, 4, 5, 6]);
     assert!(
         migrate(&db).unwrap().is_empty(),
         "second run must be a no-op"
@@ -91,6 +96,66 @@ fn migrate_is_idempotent_and_creates_every_kept_table() {
         })
         .unwrap();
     assert_eq!(fk, 0);
+}
+
+const PROJECT: &str = "019a4000-0000-7000-8000-0000000000aa";
+const ACTOR: &str = "019a4000-0000-7000-8000-0000000000bb";
+
+/// A database at version 5 with `n` graph nodes.
+fn version_5(n: usize) -> Db {
+    let db = Db::open_in_memory().unwrap();
+    migrate(&db).unwrap();
+    db.writer()
+        .execute_batch(&format!(
+            "DROP INDEX graph_nodes_merged_into;
+             DELETE FROM schema_migrations WHERE version = 6;
+             INSERT INTO projects(id, title, visibility, owner_id)
+               VALUES ('{PROJECT}', 'P', 'private', '{ACTOR}')"
+        ))
+        .unwrap();
+    db.write(|conn| seed(conn, PROJECT, ACTOR, n, 6)).unwrap();
+    db
+}
+
+#[test]
+fn migration_6_upgrades_a_version_5_database_once_and_keeps_its_nodes() {
+    let db = version_5(50);
+    let nodes = || -> Vec<(String, String)> {
+        let conn = db.writer();
+        let mut st = conn
+            .prepare("SELECT id, title FROM graph_nodes ORDER BY row_id")
+            .unwrap();
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    };
+    let before = nodes();
+    assert_eq!(before.len(), 50);
+    assert_eq!(migrate(&db).unwrap(), [6]);
+    assert!(migrate(&db).unwrap().is_empty(), "second run is a no-op");
+    assert_eq!(nodes(), before);
+}
+
+#[test]
+fn a_new_head_does_not_scan_the_projects_nodes() {
+    // SQLite steps of inserting one head next to `n` nodes, while its own node is still missing.
+    let steps = |db: &Db| {
+        db.write(|conn| {
+            conn.execute_batch("SAVEPOINT head")?;
+            let mut head = conn.prepare(
+                "INSERT INTO graph_node_heads(project_id, id, revision) VALUES (?1, ?2, 1)",
+            )?;
+            head.execute([PROJECT, &seed_id(7, 0)])?;
+            let steps = head.get_status(StatementStatus::VmStep);
+            conn.execute_batch("ROLLBACK TO head; RELEASE head")?;
+            Ok::<_, DbError>(steps)
+        })
+        .unwrap()
+    };
+    let (small, large) = (version_5(100), version_5(1_000));
+    assert!(steps(&large) > steps(&small) + 900, "version 5 scans");
+    migrate(&small).unwrap();
+    migrate(&large).unwrap();
+    assert_eq!(steps(&large), steps(&small));
 }
 
 #[test]
@@ -165,7 +230,7 @@ fn file_database_uses_wal_and_separate_reader() {
     let n: i64 = reader
         .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(n, 5);
+    assert_eq!(n, 6);
     assert!(
         reader.execute("DELETE FROM schema_migrations", []).is_err(),
         "reader must be read-only"

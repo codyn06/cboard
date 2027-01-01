@@ -6,6 +6,10 @@
 use cboard_core::seams::{Clock, IdGen, SystemClock, SystemIdGen};
 use cboard_server::{build_app, ensure_local_user, migrate_all, serve, ServerConfig};
 use cboard_storage::Db;
+pub use cboard_storage::{
+    restore::{Damaged, Restored},
+    DbError,
+};
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -14,12 +18,15 @@ use std::{
 };
 use tokio::sync::oneshot;
 
+use cboard_storage::copies::DailyCopies;
+pub use cboard_storage::copies::{self, CopyStatus};
+
 pub const DEFAULT_MCP_PORT: u16 = 3847;
 const DB_FILE: &str = "cboard.db";
 const SESSION_KEY_FILE: &str = "session.key";
 const SERVER_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(1500);
 
-/// Resolves the OS data directory using the same convention as `cboard-cli` and `cboard-desktop`.
+/// Resolves the OS data directory using the same convention as `cboard-cli`.
 pub fn resolve_data_dir() -> PathBuf {
     resolve_data_dir_with_env(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
 }
@@ -28,7 +35,7 @@ pub fn resolve_data_dir_with_env(env: impl Fn(&str) -> Option<String>) -> PathBu
     if let Some(v) = env("CBOARD_DATA_DIR") {
         return PathBuf::from(v);
     }
-    os_default_data_dir(&env)
+    data_dir_for(Os::current(), &env)
 }
 
 /// Resolves the OS config directory for `gpui-prefs.json`.
@@ -37,78 +44,69 @@ pub fn resolve_config_dir() -> PathBuf {
 }
 
 pub fn resolve_config_dir_with_env(env: impl Fn(&str) -> Option<String>) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(roaming) = env("APPDATA") {
-            return PathBuf::from(roaming).join("cboard");
+    config_dir_for(Os::current(), &env)
+}
+
+/// Whose rules say where the folders are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Os {
+    Windows,
+    /// macOS and iOS.
+    Apple,
+    /// Linux and the rest.
+    Other,
+}
+
+impl Os {
+    fn of(name: &str) -> Self {
+        match name {
+            "windows" => Self::Windows,
+            "macos" | "ios" => Self::Apple,
+            _ => Self::Other,
         }
-        if let Some(local) = env("LOCALAPPDATA") {
-            return PathBuf::from(local).join("cboard");
-        }
-        if let Some(profile) = env("USERPROFILE") {
-            return PathBuf::from(profile).join(".cboard");
-        }
-        PathBuf::from("cboard-config")
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("cboard");
-        }
-        PathBuf::from("cboard-config")
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Some(xdg) = env("XDG_CONFIG_HOME") {
-            return PathBuf::from(xdg).join("cboard");
-        }
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home).join(".config").join("cboard");
-        }
-        PathBuf::from("cboard-config")
+
+    fn current() -> Self {
+        Self::of(std::env::consts::OS)
     }
 }
 
-fn os_default_data_dir(env: &impl Fn(&str) -> Option<String>) -> PathBuf {
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(local) = env("LOCALAPPDATA") {
-            return PathBuf::from(local).join("cboard");
-        }
-        if let Some(roaming) = env("APPDATA") {
-            return PathBuf::from(roaming).join("cboard");
-        }
-        if let Some(profile) = env("USERPROFILE") {
-            return PathBuf::from(profile).join(".cboard");
-        }
-        PathBuf::from("cboard-data")
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("cboard");
-        }
-        PathBuf::from("cboard-data")
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        if let Some(xdg) = env("XDG_DATA_HOME") {
-            return PathBuf::from(xdg).join("cboard");
-        }
-        if let Some(home) = env("HOME") {
-            return PathBuf::from(home)
-                .join(".local")
-                .join("share")
-                .join("cboard");
-        }
-        PathBuf::from("cboard-data")
-    }
+fn application_support(home: String) -> PathBuf {
+    PathBuf::from(home)
+        .join("Library")
+        .join("Application Support")
+        .join("cboard")
+}
+
+fn config_dir_for(os: Os, env: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    let dir = match os {
+        Os::Windows => env("APPDATA")
+            .or_else(|| env("LOCALAPPDATA"))
+            .map(|app_data| PathBuf::from(app_data).join("cboard"))
+            .or_else(|| env("USERPROFILE").map(|home| PathBuf::from(home).join(".cboard"))),
+        Os::Apple => env("HOME").map(application_support),
+        Os::Other => env("XDG_CONFIG_HOME")
+            .map(|xdg| PathBuf::from(xdg).join("cboard"))
+            .or_else(|| env("HOME").map(|home| PathBuf::from(home).join(".config").join("cboard"))),
+    };
+    dir.unwrap_or_else(|| PathBuf::from("cboard-config"))
+}
+
+fn data_dir_for(os: Os, env: &impl Fn(&str) -> Option<String>) -> PathBuf {
+    let dir = match os {
+        Os::Windows => env("LOCALAPPDATA")
+            .or_else(|| env("APPDATA"))
+            .map(|app_data| PathBuf::from(app_data).join("cboard"))
+            .or_else(|| env("USERPROFILE").map(|home| PathBuf::from(home).join(".cboard"))),
+        Os::Apple => env("HOME").map(application_support),
+        Os::Other => env("XDG_DATA_HOME")
+            .map(|xdg| PathBuf::from(xdg).join("cboard"))
+            .or_else(|| {
+                let home = PathBuf::from(env("HOME")?);
+                Some(home.join(".local").join("share").join("cboard"))
+            }),
+    };
+    dir.unwrap_or_else(|| PathBuf::from("cboard-data"))
 }
 
 /// Loads or creates the persistent 32-byte session signing key in `dir/session.key`.
@@ -134,7 +132,7 @@ pub fn session_key(dir: &Path) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -157,6 +155,34 @@ fn write_secret_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
             .open(path)?;
         f.write_all(contents)
     }
+}
+
+/// Long enough for the app that asked to end.
+const RESTORE_WAIT: Duration = Duration::from_secs(20);
+
+/// Restores a copy of the database in `data_dir`, before a server runs on it.
+pub fn restore_copy(data_dir: &Path, name: &str, damaged: Damaged) -> Result<Restored, DbError> {
+    cboard_storage::restore::restore(
+        &data_dir.join(DB_FILE),
+        name,
+        &copies::Env::system(),
+        RESTORE_WAIT,
+        damaged,
+    )
+}
+
+/// The newest copy, when the database in `data_dir` is damaged.
+pub fn copy_for_damaged(data_dir: &Path) -> Option<copies::CopyInfo> {
+    let path = data_dir.join(DB_FILE);
+    let newest = copies::copies_of(&path).into_iter().next()?;
+    let why = cboard_storage::restore::damage(&path)?;
+    cboard_core::log_error!("cboard: the database is damaged: {why}");
+    Some(newest)
+}
+
+/// The database whose copies the app lists.
+pub fn database_path(data_dir: &Path) -> PathBuf {
+    data_dir.join(DB_FILE)
 }
 
 /// Binds a loopback listener. When `explicit_port` is `None`, tries `DEFAULT_MCP_PORT` (3847)
@@ -188,6 +214,8 @@ pub struct EmbeddedServer {
     pub mcp_url: String,
     pub port: u16,
     pub data_dir: PathBuf,
+    pub copies: CopyStatus,
+    daily_copies: Option<DailyCopies>,
     shutdown_tx: Option<oneshot::Sender<()>>,
     runtime: Option<tokio::runtime::Runtime>,
 }
@@ -196,16 +224,37 @@ impl EmbeddedServer {
     /// Initializes SQLite, runs migrations, ensures the local user and session key, binds the
     /// loopback listener, and spawns the embedded Axum server on a background Tokio runtime.
     pub fn start(data_dir: &Path, explicit_port: Option<u16>) -> Result<Self, String> {
+        Self::start_on_own_thread(data_dir, explicit_port, true)
+    }
+
+    /// For tests: [`Self::start`] with no start-up import and no relay sync.
+    pub fn start_without_background(
+        data_dir: &Path,
+        explicit_port: Option<u16>,
+    ) -> Result<Self, String> {
+        Self::start_on_own_thread(data_dir, explicit_port, false)
+    }
+
+    /// Leaves a current Tokio runtime for another thread.
+    fn start_on_own_thread(
+        data_dir: &Path,
+        explicit_port: Option<u16>,
+        background: bool,
+    ) -> Result<Self, String> {
         if tokio::runtime::Handle::try_current().is_ok() {
             let dir = data_dir.to_path_buf();
-            return std::thread::spawn(move || Self::start_inner(&dir, explicit_port))
+            return std::thread::spawn(move || Self::start_inner(&dir, explicit_port, background))
                 .join()
                 .map_err(|_| "embedded server startup thread panicked".to_owned())?;
         }
-        Self::start_inner(data_dir, explicit_port)
+        Self::start_inner(data_dir, explicit_port, background)
     }
 
-    fn start_inner(data_dir: &Path, explicit_port: Option<u16>) -> Result<Self, String> {
+    fn start_inner(
+        data_dir: &Path,
+        explicit_port: Option<u16>,
+        background: bool,
+    ) -> Result<Self, String> {
         std::fs::create_dir_all(data_dir)
             .map_err(|e| format!("cannot create {}: {e}", data_dir.display()))?;
         let db = Db::open(data_dir.join(DB_FILE)).map_err(|e| e.to_string())?;
@@ -225,7 +274,7 @@ impl EmbeddedServer {
 
         let mut server_cfg = ServerConfig::new(Arc::new(db), key, user);
         server_cfg.allowed_origins = ServerConfig::loopback_origins(actual_port);
-        server_cfg.embed_web = false;
+        server_cfg.start_background = background;
         let _rt_guard = runtime.enter();
         let app = build_app(server_cfg).map_err(|e| e.to_string())?;
         drop(_rt_guard);
@@ -236,15 +285,20 @@ impl EmbeddedServer {
                 let _ = shutdown_rx.await;
             };
             if let Err(e) = serve(listener, app, shutdown).await {
-                eprintln!("cboard-desktop-gpui: embedded server error: {e}");
+                cboard_core::log_error!("cboard-desktop-gpui: embedded server error: {e}");
             }
         });
+
+        let copies = CopyStatus::default();
+        let daily_copies = copies::start_daily(data_dir.join(DB_FILE), copies.clone());
 
         Ok(Self {
             base_url: format!("http://127.0.0.1:{actual_port}"),
             mcp_url: format!("http://127.0.0.1:{actual_port}/mcp"),
             port: actual_port,
             data_dir: data_dir.to_path_buf(),
+            copies,
+            daily_copies: Some(daily_copies),
             shutdown_tx: Some(shutdown_tx),
             runtime: Some(runtime),
         })
@@ -253,6 +307,8 @@ impl EmbeddedServer {
     /// Deterministically shuts down the embedded server and waits up to `SERVER_SHUTDOWN_TIMEOUT`
     /// so the bound loopback port is released cleanly before process exit or restart.
     pub fn shutdown(&mut self) {
+        // Stops the checks; a copy in progress is not waited for.
+        self.daily_copies = None;
         if let Some(tx) = self.shutdown_tx.take() {
             let _ = tx.send(());
         }
@@ -300,6 +356,95 @@ mod tests {
         assert!(resolve_config_dir_with_env(os_env).ends_with("cboard"));
     }
 
+    fn home_and_xdg(k: &str) -> Option<String> {
+        match k {
+            "HOME" => Some("/home/test".into()),
+            "XDG_DATA_HOME" => Some("/xdg/data".into()),
+            "XDG_CONFIG_HOME" => Some("/xdg/config".into()),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn each_system_has_its_folder_rules() {
+        assert_eq!(Os::of("windows"), Os::Windows);
+        assert_eq!(Os::of("macos"), Os::Apple);
+        assert_eq!(Os::of("ios"), Os::Apple);
+        for other in ["linux", "freebsd", "android"] {
+            assert_eq!(Os::of(other), Os::Other);
+        }
+    }
+
+    #[test]
+    fn an_apple_system_keeps_both_folders_in_application_support() {
+        let dir = PathBuf::from("/home/test")
+            .join("Library")
+            .join("Application Support")
+            .join("cboard");
+        assert_eq!(data_dir_for(Os::Apple, &home_and_xdg), dir);
+        assert_eq!(config_dir_for(Os::Apple, &home_and_xdg), dir);
+    }
+
+    #[test]
+    fn other_systems_follow_xdg_and_then_home() {
+        let data = data_dir_for(Os::Other, &home_and_xdg);
+        assert_eq!(data, PathBuf::from("/xdg/data").join("cboard"));
+        let config = config_dir_for(Os::Other, &home_and_xdg);
+        assert_eq!(config, PathBuf::from("/xdg/config").join("cboard"));
+        let home = |k: &str| (k == "HOME").then(|| "/home/test".to_owned());
+        let data = PathBuf::from("/home/test/.local/share/cboard");
+        assert_eq!(data_dir_for(Os::Other, &home), data);
+        let config = PathBuf::from("/home/test/.config/cboard");
+        assert_eq!(config_dir_for(Os::Other, &home), config);
+    }
+
+    #[test]
+    fn windows_keeps_data_local_and_config_roaming() {
+        let env = |k: &str| match k {
+            "LOCALAPPDATA" => Some("local".into()),
+            "APPDATA" => Some("roaming".into()),
+            "USERPROFILE" => Some("me".into()),
+            _ => None,
+        };
+        let local = PathBuf::from("local").join("cboard");
+        let roaming = PathBuf::from("roaming").join("cboard");
+        assert_eq!(data_dir_for(Os::Windows, &env), local);
+        assert_eq!(config_dir_for(Os::Windows, &env), roaming);
+        let profile = |k: &str| (k == "USERPROFILE").then(|| "me".to_owned());
+        let dir = PathBuf::from("me").join(".cboard");
+        assert_eq!(data_dir_for(Os::Windows, &profile), dir);
+        assert_eq!(config_dir_for(Os::Windows, &profile), dir);
+    }
+
+    #[test]
+    fn a_system_that_says_nothing_gets_a_folder_here() {
+        for os in [Os::Windows, Os::Apple, Os::Other] {
+            assert_eq!(data_dir_for(os, &|_| None), PathBuf::from("cboard-data"));
+            assert_eq!(
+                config_dir_for(os, &|_| None),
+                PathBuf::from("cboard-config")
+            );
+        }
+    }
+
+    #[test]
+    fn embedded_server_reports_the_copy_already_there_and_makes_none_at_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let backups = dir.path().join("backups");
+        std::fs::create_dir(&backups).unwrap();
+        std::fs::write(backups.join("cboard-2026-01-10T12-00-00.000Z-daily.db"), "").unwrap();
+        let server = EmbeddedServer::start(dir.path(), Some(0)).unwrap();
+        assert_eq!(
+            server.copies.last_copy().map(|t| t.to_string()).as_deref(),
+            Some("2026-01-10T12:00:00.000Z")
+        );
+        let made = std::fs::read_dir(&backups)
+            .unwrap()
+            .filter(|e| e.as_ref().unwrap().path().extension() == Some("db".as_ref()))
+            .count();
+        assert_eq!(made, 1);
+    }
+
     #[test]
     fn embedded_server_serves_http_and_releases_port_on_shutdown() {
         let dir = tempfile::tempdir().unwrap();
@@ -333,6 +478,22 @@ mod tests {
         let mut restarted = EmbeddedServer::start(dir.path(), Some(port)).unwrap();
         assert_eq!(restarted.port, port);
         restarted.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_server_without_background_work_serves_and_adds_no_boards() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut server = EmbeddedServer::start_without_background(dir.path(), Some(0)).unwrap();
+        let client = ApiClient::new(server.base_url.clone()).unwrap();
+        let made = client.create_project("Quiet", "private").await.unwrap();
+        server.shutdown();
+
+        // The import would run at this start, with a project to find.
+        let server = EmbeddedServer::start_without_background(dir.path(), Some(0)).unwrap();
+        let client = ApiClient::new(server.base_url.clone()).unwrap();
+        assert!(client.fetch_health().await.unwrap());
+        let scene = client.fetch_scene(&made.id, None).await.unwrap();
+        assert!(scene.nodes.is_empty());
     }
 
     #[test]

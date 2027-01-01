@@ -1,5 +1,6 @@
 //! Scene persistence: reload, atomic failure, compaction, concurrency, and the legacy import
-//! (Phase A inside migration 3, Phase B catch-up). In-memory SQLite only.
+//! (Phase A inside migration 3, Phase B catch-up). In-memory SQLite, except where a test needs a separate
+//! read connection.
 
 use cboard_core::error::DbCode;
 use cboard_core::scene::SceneOp;
@@ -10,6 +11,7 @@ use loro::{ExportMode, LoroDoc};
 use rusqlite::params;
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 const P: &str = "019a4000-0000-7000-8000-0000000000aa";
 const BOARD: &str = "019a4000-0000-7000-8000-0000000000bb";
@@ -159,7 +161,7 @@ async fn writes_survive_a_reload() {
         ),
         1
     );
-    // D-17: the scene never writes the agent graph
+    // The scene never writes the agent graph
     assert_eq!(count(&db, "SELECT count(*) FROM graph_nodes"), 0);
 }
 
@@ -216,7 +218,7 @@ async fn a_failed_write_changes_nothing() {
 #[tokio::test]
 async fn compaction_keeps_state_and_is_atomic() {
     let db = base_db();
-    let store = SceneStore::new(db.clone()).with_compact_after(3);
+    let store = SceneStore::new(db.clone()).with_compact_after(2);
     for _ in 0..3 {
         store
             .write_ops(
@@ -234,15 +236,8 @@ async fn compaction_keeps_state_and_is_atomic() {
         .query_row("SELECT snapshot FROM project_crdt_state", [], |r| r.get(0))
         .unwrap();
     store.inject_fault(Some(Fault::MidCompaction));
-    // seq 3 reaches the threshold: snapshot rewritten, then the fault fires before truncation
-    assert!(store
-        .write_ops(
-            P,
-            &ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#),
-            Origin::Local
-        )
-        .await
-        .is_err());
+    // The fault fires after the snapshot is rewritten, before the log is cut.
+    assert!(store.merge_due(Duration::ZERO).is_err());
     store.inject_fault(None);
     let snap_after: Vec<u8> = db
         .writer()
@@ -259,6 +254,7 @@ async fn compaction_keeps_state_and_is_atomic() {
         )
         .await
         .unwrap();
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
     assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), 0);
     let reopened = scene_rows(&SceneStore::new(db.clone())).await;
     assert_eq!(reopened.len(), rows.len() + 1);
@@ -310,7 +306,7 @@ async fn concurrent_writes_both_survive() {
 #[tokio::test]
 async fn phase_a_imports_legacy_inside_migration_three() {
     let db = legacy_db();
-    assert_eq!(migrate_all(&db).unwrap(), vec![3, 4, 5]);
+    assert_eq!(migrate_all(&db).unwrap(), vec![3, 4, 5, 6]);
     let (migrated, peer): (i64, i64) = db
         .writer()
         .query_row(
@@ -1178,4 +1174,553 @@ async fn a_failed_write_leaves_the_differential_projection_untouched() {
     assert_eq!(stored_rows(&db), rows);
     assert_eq!(rowids(&db), ids);
     assert!(fts_matches(&db, "Lost").is_empty());
+}
+
+/// A write waiting for the database, or computing, must leave the async threads to other tasks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_slow_write_does_not_hold_up_other_tasks() {
+    let db = base_db();
+    let store = Arc::new(SceneStore::new(db.clone()));
+    let (locked_tx, locked) = std::sync::mpsc::channel();
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn({
+        let db = db.clone();
+        move || {
+            let _writer = db.writer();
+            locked_tx.send(()).unwrap();
+            let _ = held.recv();
+        }
+    });
+    locked.recv().unwrap();
+    let write = tokio::spawn({
+        let store = store.clone();
+        async move {
+            let one = ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#);
+            store.write_ops(P, &one, Origin::Local).await
+        }
+    });
+    // Queued behind the write on the only worker thread. That thread also runs Tokio's timers, so the
+    // test waits without them.
+    let (ran_tx, ran) = std::sync::mpsc::channel();
+    tokio::spawn(async move { ran_tx.send(()) });
+    let ran = ran.recv_timeout(std::time::Duration::from_secs(5));
+    assert!(!write.is_finished(), "the write waits for the database");
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    write.await.unwrap().unwrap();
+    assert!(ran.is_ok(), "another task ran while the write waited");
+}
+
+/// A document that another computer changes, and what it did since `before`.
+fn change_since(doc: &LoroDoc, before: &loro::VersionVector) -> Vec<u8> {
+    doc.commit();
+    doc.export(ExportMode::updates(before)).unwrap()
+}
+
+/// Loro keeps a change whose history is missing until that history comes. Such a change is not in
+/// SQLite, so it must not stay in the document either.
+#[tokio::test]
+async fn a_change_with_missing_history_does_not_block_later_writes() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let create = ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"One"}}]"#);
+    store.write_ops(P, &create, Origin::Local).await.unwrap();
+
+    // Another computer knows later writes of this one, as after a restored backup.
+    let (ahead, peer) = store.read(P, |d| (d.fork(), d.peer_id())).await.unwrap();
+    ahead.set_peer_id(peer).unwrap();
+    ahead.get_tree("scene").create(None).unwrap();
+    ahead.commit();
+    ahead.set_peer_id(77).unwrap();
+    let known = ahead.oplog_vv();
+    ahead.get_tree("scene").create(None).unwrap();
+    let update = change_since(&ahead, &known);
+    let out = store.import_remote(P, &update).await.unwrap();
+    assert!(out.update.is_empty(), "nothing of it can be applied yet");
+
+    store.write_ops(P, &create, Origin::Local).await.unwrap();
+    assert_eq!(scene_rows(&store).await.len(), 2);
+    assert_projection_is_exact(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_refused_change_with_missing_history_does_not_spoil_a_good_one() {
+    let db = base_db();
+    let store = SceneStore::new(db.clone());
+    let create = ops(r#"[{"op":"create","kind":"NotebookDoc","meta":{"title":"One"}}]"#);
+    store.write_ops(P, &create, Origin::Local).await.unwrap();
+
+    let peer = store.read(P, |d| d.fork()).await.unwrap();
+    peer.set_peer_id(77).unwrap();
+    let start = peer.oplog_vv();
+    raw_node(
+        &peer.get_tree("scene"),
+        loro::TreeParentId::Root,
+        &[("kind", "NotebookDoc")],
+    );
+    let good = change_since(&peer, &start);
+    let middle = peer.oplog_vv();
+    peer.get_map("not a scene").insert("a", 1).unwrap();
+    let bad = change_since(&peer, &middle);
+
+    assert!(store.import_remote(P, &bad).await.is_err());
+    store.import_remote(P, &good).await.unwrap();
+    assert_eq!(scene_rows(&store).await.len(), 2);
+    assert_projection_is_exact(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_deleted_import_does_not_come_back() {
+    let db = legacy_db();
+    migrate_all(&db).unwrap();
+    let store = SceneStore::new(db.clone()).with_compact_after(2);
+    let old = |rows: Vec<cboard_sync::scene::SceneRow>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|r| r.legacy_id.is_some())
+            .map(|r| r.node_id)
+            .collect()
+    };
+    let before = old(scene_rows(&store).await);
+    let delete: Vec<SceneOp> = ops(&format!(r#"[{{"op":"delete","node":"{}"}}]"#, before[0]));
+    store.write_ops(P, &delete, Origin::Local).await.unwrap();
+    let left = old(scene_rows(&store).await).len();
+    assert!(left < before.len());
+    store.catch_up_legacy(P).await.unwrap();
+    assert_eq!(old(scene_rows(&store).await).len(), left);
+
+    // The next start reads the deletion from the log, a later one from the snapshot.
+    for round in 0..2 {
+        let log: i64 = db
+            .writer()
+            .query_row("SELECT count(*) FROM project_crdt_oplog", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(log == 0, round == 1, "{log}");
+        let store = SceneStore::new(db.clone()).with_compact_after(2);
+        store.catch_up_legacy(P).await.unwrap();
+        assert_eq!(old(scene_rows(&store).await).len(), left, "round {round}");
+        store
+            .write_ops(P, &title("x"), Origin::Local)
+            .await
+            .unwrap();
+        store.merge_due(Duration::ZERO).unwrap();
+    }
+}
+
+const Q: &str = "019a4000-0000-7000-8000-0000000000cc";
+
+fn title(t: &str) -> Vec<SceneOp> {
+    ops(&format!(
+        r#"[{{"op":"create","kind":"NotebookDoc","meta":{{"title":"{t}"}}}}]"#
+    ))
+}
+
+#[tokio::test]
+async fn only_projects_with_new_older_rows_need_a_catch_up() {
+    let db = legacy_db();
+    migrate_all(&db).unwrap();
+    db.writer()
+        .execute(
+            "INSERT INTO projects(id, title, visibility, owner_id) VALUES (?1, 'Q', 'private', 'u1')",
+            [Q],
+        )
+        .unwrap();
+    let store = SceneStore::new(db.clone());
+    let none: Vec<String> = Vec::new();
+    assert_eq!(store.projects_to_catch_up().unwrap(), none);
+
+    add_journal(&db.writer(), "j9", "2026-11-05T10:00:00Z");
+    assert_eq!(store.projects_to_catch_up().unwrap(), [P]);
+    store.catch_up_legacy(P).await.unwrap();
+    assert_eq!(store.projects_to_catch_up().unwrap(), none);
+
+    let element = |sql: &str| {
+        let c = db.writer();
+        c.execute("UPDATE whiteboard_seq SET seq = seq + 1", [])
+            .unwrap();
+        c.execute(sql, []).unwrap();
+    };
+    element(
+        "INSERT INTO whiteboard_elements(board_id, element_id, version, version_nonce, \"index\", data, author_kind, author_id, last_editor_kind, last_editor_id, seq)
+         SELECT board_id, 'e9', 1, 1, 'a9', data, 'human', 'u1', 'human', 'u1', seq + 2
+           FROM whiteboard_elements WHERE element_id = 'e1'",
+    );
+    assert_eq!(store.projects_to_catch_up().unwrap(), [P], "a new element");
+    element(
+        "UPDATE whiteboard_elements SET is_deleted = 1, version = 2, seq = seq + 1
+          WHERE element_id = 'e9'",
+    );
+    assert_eq!(store.projects_to_catch_up().unwrap(), none);
+}
+
+#[tokio::test]
+async fn a_scene_that_nobody_uses_leaves_memory_and_loads_again() {
+    let db = base_db();
+    db.writer()
+        .execute(
+            "INSERT INTO projects(id, title, visibility, owner_id) VALUES (?1, 'Q', 'private', 'u1')",
+            [Q],
+        )
+        .unwrap();
+    let store = SceneStore::new(db.clone());
+    store
+        .write_ops(P, &title("One"), Origin::Local)
+        .await
+        .unwrap();
+    store
+        .write_ops(Q, &title("Two"), Origin::Local)
+        .await
+        .unwrap();
+    let peer = store.read(P, |d| d.peer_id()).await.unwrap();
+    assert_eq!(store.loaded_projects(), 2);
+
+    drop(store.take_idle(Duration::from_secs(3600), None));
+    assert_eq!(store.loaded_projects(), 2, "used a moment ago");
+    drop(store.take_idle(Duration::ZERO, Some(&P.to_uppercase())));
+    assert_eq!(store.loaded_projects(), 1, "the open project stays");
+    drop(store.take_idle(Duration::ZERO, None));
+    assert_eq!(store.loaded_projects(), 0);
+
+    store
+        .write_ops(P, &title("Three"), Origin::Local)
+        .await
+        .unwrap();
+    assert_eq!(store.read(P, |d| d.peer_id()).await.unwrap(), peer);
+    assert_eq!(scene_rows(&store).await.len(), 2);
+}
+
+/// Two copies of one scene in memory would give the same number to two writes and lose one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_lose_nothing_while_scenes_leave_memory() {
+    const WRITERS: usize = 4;
+    const EACH: usize = 40;
+    let db = base_db();
+    let store = Arc::new(SceneStore::new(db.clone()));
+    let writers: Vec<_> = (0..WRITERS)
+        .map(|w| {
+            let store = store.clone();
+            tokio::spawn(async move {
+                for i in 0..EACH {
+                    store
+                        .write_ops(P, &title("x"), Origin::Local)
+                        .await
+                        .unwrap();
+                    // Uneven pauses, so that the scene is sometimes in use and sometimes not.
+                    tokio::time::sleep(Duration::from_millis(((w * 3 + i) % 7) as u64)).await;
+                }
+            })
+        })
+        .collect();
+    let mut freed = 0;
+    while writers.iter().any(|w| !w.is_finished()) {
+        freed += store.take_idle(Duration::ZERO, None).len();
+        tokio::time::sleep(Duration::from_micros(200)).await;
+    }
+    for w in writers {
+        w.await.unwrap();
+    }
+    assert!(freed > 0, "no scene was freed between the writes");
+    assert_eq!(
+        scene_rows(&SceneStore::new(db.clone())).await.len(),
+        WRITERS * EACH
+    );
+    assert_projection_is_exact(&db, &store).await;
+}
+
+fn file_db() -> (cboard_testdir::TempDir, Arc<Db>) {
+    let dir = cboard_testdir::tempdir().unwrap();
+    let db = Db::open(dir.path().join("cboard.db")).unwrap();
+    migrate_all(&db).unwrap();
+    seed_project(&db);
+    (dir, Arc::new(db))
+}
+
+#[test]
+fn a_load_does_not_wait_for_the_writer() {
+    let (_dir, db) = file_db();
+    let store = Arc::new(SceneStore::new(db.clone()));
+    let runtime = || {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+    };
+    let notebook = ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#);
+    runtime()
+        .block_on(store.write_ops(P, &notebook, Origin::Local))
+        .unwrap();
+    drop(store.take_idle(Duration::ZERO, None));
+    assert_eq!(store.loaded_projects(), 0);
+
+    let (held, is_held) = std::sync::mpsc::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let holder = std::thread::spawn(move || {
+        let _writer = db.writer();
+        held.send(()).unwrap();
+        let _ = released.recv();
+    });
+    is_held.recv().unwrap();
+    let (done, is_done) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let rows = runtime().block_on(store.read(P, |d| project(d).0.len()));
+        done.send(rows).unwrap();
+    });
+    let loaded = is_done.recv_timeout(Duration::from_secs(10));
+    release.send(()).unwrap();
+    holder.join().unwrap();
+    reader.join().unwrap();
+    assert_eq!(loaded.expect("the load waited for the writer"), Ok(1));
+}
+
+#[tokio::test]
+async fn a_load_from_a_read_connection_has_the_snapshot_and_the_oplog() {
+    // With the first limit the writes stay in the oplog, with the second they are compacted.
+    for (compact_after, oplog) in [(100, 3), (2, 0)] {
+        let (_dir, db) = file_db();
+        let store = SceneStore::new(db.clone()).with_compact_after(compact_after);
+        for _ in 0..4 {
+            store
+                .write_ops(
+                    P,
+                    &ops(r#"[{"op":"create","kind":"NotebookDoc"}]"#),
+                    Origin::Local,
+                )
+                .await
+                .unwrap();
+        }
+        store.merge_due(Duration::ZERO).unwrap();
+        assert_eq!(count(&db, "SELECT count(*) FROM project_crdt_oplog"), oplog);
+        let vv = store.read(P, |d| d.oplog_vv()).await.unwrap();
+        let rows = scene_rows(&store).await;
+        assert_eq!(rows.len(), 4);
+        drop(store.take_idle(Duration::ZERO, None));
+        assert_eq!(store.loaded_projects(), 0);
+        assert_eq!(store.read(P, |d| d.oplog_vv()).await.unwrap(), vv);
+        assert_eq!(scene_rows(&store).await, rows);
+    }
+}
+
+/// #453: every stored write has a number, so that a client can tell its own write from others.
+#[tokio::test]
+async fn stored_writes_are_numbered_per_project_and_past_a_restart() {
+    let db = base_db();
+    let store = SceneStore::new(Arc::clone(&db));
+    let start = store.revision(P);
+    let page: Vec<SceneOp> =
+        serde_json::from_str(r#"[{"op":"create","kind":"SpatialCanvas"}]"#).unwrap();
+
+    let a = store.write_ops(P, &page, Origin::Local).await.unwrap();
+    assert_eq!(a.previous_revision, start);
+    assert!(a.revision > start);
+    assert_eq!(store.revision(&P.to_ascii_uppercase()), a.revision);
+    let b = store.write_ops(P, &page, Origin::Agent).await.unwrap();
+    assert_eq!(b.previous_revision, a.revision);
+    assert!(b.revision > a.revision && b.revision < 1 << 53);
+
+    // Nothing stored, nothing new: a no-op and a refused batch.
+    let none = store.write_ops(P, &[], Origin::Local).await.unwrap();
+    assert_eq!(
+        (none.previous_revision, none.revision),
+        (b.revision, b.revision)
+    );
+    let bad: Vec<SceneOp> = serde_json::from_str(r#"[{"op":"delete","node":"9@9"}]"#).unwrap();
+    store.write_ops(P, &bad, Origin::Local).await.unwrap_err();
+    assert_eq!(store.revision(P), b.revision);
+
+    // A forgotten project never gets an old number back, nor does a new process.
+    store.forget(P);
+    let again = store.revision(P);
+    assert!(again > b.revision);
+    std::thread::sleep(Duration::from_millis(5));
+    assert!(SceneStore::new(db).revision(P) > again);
+}
+
+/// #460: merging the update log is not part of an edit.
+const LOG: &str = "SELECT count(*) FROM project_crdt_oplog";
+
+async fn add(store: &SceneStore, times: usize) {
+    for _ in 0..times {
+        store
+            .write_ops(P, &title("t"), Origin::Local)
+            .await
+            .unwrap();
+    }
+}
+
+/// A database opened again has the document that `store` holds.
+async fn assert_reloads(db: &Arc<Db>, store: &SceneStore) {
+    let vv = store.read(P, |d| d.oplog_vv()).await.unwrap();
+    let fresh = SceneStore::new(db.clone());
+    assert_eq!(fresh.read(P, |d| d.oplog_vv()).await.unwrap(), vv);
+    assert_eq!(scene_rows(&fresh).await, scene_rows(store).await);
+}
+
+fn merged_store(compact_after: i64) -> (Arc<Db>, SceneStore) {
+    let db = base_db();
+    let store = SceneStore::new(db.clone()).with_compact_after(compact_after);
+    (db, store)
+}
+
+#[tokio::test]
+async fn an_edit_past_the_threshold_only_appends_and_the_merge_runs_after_a_quiet_time() {
+    let (db, store) = merged_store(3);
+    add(&store, 7).await;
+    assert_eq!(count(&db, LOG), 6);
+    assert_eq!(store.merge_due(Duration::from_secs(3600)).unwrap(), 0);
+    assert_eq!(count(&db, LOG), 6);
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(count(&db, LOG), 0);
+    assert_reloads(&db, &store).await;
+    // A second round of the same.
+    add(&store, 3).await;
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(count(&db, LOG), 0);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn edits_made_during_a_merge_are_kept() {
+    let (db, store) = merged_store(3);
+    add(&store, 5).await;
+    let merge = store.prepare_merge(P).unwrap().expect("a long log");
+    add(&store, 2).await;
+    assert!(store.commit_merge(merge).unwrap());
+    assert_eq!(count(&db, LOG), 2);
+    assert_reloads(&db, &store).await;
+    // Numbers go on from the rows that stayed.
+    add(&store, 1).await;
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_merge_cut_off_at_any_point_loses_nothing() {
+    let (db, store) = merged_store(3);
+    add(&store, 5).await;
+    // Before the write: the prepared snapshot is never stored.
+    drop(store.prepare_merge(P).unwrap().expect("a long log"));
+    assert_eq!(count(&db, LOG), 4);
+    assert_reloads(&db, &store).await;
+    // Inside the write.
+    let merge = store.prepare_merge(P).unwrap().expect("a long log");
+    store.inject_fault(Some(Fault::MidCompaction));
+    assert!(store.commit_merge(merge).is_err());
+    store.inject_fault(None);
+    assert_eq!(count(&db, LOG), 4);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_merge_that_another_one_overtook_changes_nothing() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    let old = store.prepare_merge(P).unwrap().expect("a long log");
+    // The log reaches its cap and is merged by the edit, then numbered from 1 again.
+    add(&store, 8).await;
+    assert!(count(&db, LOG) < 8);
+    let left = count(&db, LOG);
+    assert!(!store.commit_merge(old).unwrap());
+    assert_eq!(count(&db, LOG), left);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_log_at_its_cap_is_merged_by_the_edit() {
+    let (db, store) = merged_store(2);
+    add(&store, 8).await;
+    assert_eq!(count(&db, LOG), 7);
+    add(&store, 1).await;
+    assert_eq!(count(&db, LOG), 0);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn a_waiting_merge_outlives_the_scene_in_memory_but_not_the_project() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    drop(store.take_idle(Duration::ZERO, None));
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(store.loaded_projects(), 0);
+    assert_eq!(count(&db, LOG), 0);
+    add(&store, 2).await;
+    db.writer().execute("DELETE FROM projects", []).unwrap();
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 0);
+    assert_eq!(count(&db, LOG), 0);
+}
+
+/// Numbering starts at 1 again once a merge has emptied the log and the scene is loaded again.
+#[tokio::test]
+async fn numbers_that_start_again_are_not_taken_for_rows_already_merged() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    let old = store.prepare_merge(P).unwrap().expect("a long log");
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    drop(store.take_idle(Duration::ZERO, None));
+    add(&store, 3).await;
+    let first: i64 = count(&db, "SELECT min(seq) FROM project_crdt_oplog");
+    assert_eq!(first, 1);
+    assert!(!store.commit_merge(old).unwrap());
+    assert_eq!(count(&db, LOG), 3);
+    assert_reloads(&db, &store).await;
+}
+
+#[tokio::test]
+async fn only_one_of_two_merges_of_a_project_is_stored() {
+    let (db, store) = merged_store(2);
+    add(&store, 4).await;
+    let one = store.prepare_merge(P).unwrap().expect("a long log");
+    add(&store, 1).await;
+    let two = store.prepare_merge(P).unwrap().expect("a long log");
+    assert!(store.commit_merge(one).unwrap());
+    assert!(!store.commit_merge(two).unwrap());
+    assert_eq!(count(&db, LOG), 1);
+    assert_reloads(&db, &store).await;
+}
+
+/// A restore or a replaced project may keep the snapshot and hold other rows.
+#[tokio::test]
+async fn a_merge_of_data_that_was_replaced_changes_nothing() {
+    for change in [
+        "UPDATE project_crdt_oplog SET update_blob = x'00' WHERE seq = 1",
+        "DELETE FROM project_crdt_oplog WHERE seq = 2",
+        "UPDATE project_crdt_state SET snapshot = x''",
+        "DELETE FROM projects",
+    ] {
+        let (db, store) = merged_store(2);
+        add(&store, 4).await;
+        let merge = store.prepare_merge(P).unwrap().expect("a long log");
+        db.writer().execute(change, []).unwrap();
+        let stored = || {
+            let sql = "SELECT (SELECT hex(snapshot) FROM project_crdt_state) || ' ' ||
+                (SELECT group_concat(seq || ':' || hex(update_blob)) FROM project_crdt_oplog)";
+            let read = |r: &rusqlite::Row| r.get::<_, Option<String>>(0);
+            db.writer().query_row(sql, [], read).unwrap()
+        };
+        let before = stored();
+        assert!(!store.commit_merge(merge).unwrap(), "{change}");
+        assert_eq!(stored(), before, "{change}");
+    }
+}
+
+#[tokio::test]
+async fn a_merged_snapshot_loads_as_the_snapshot_and_log_did() {
+    let (db, store) = merged_store(3);
+    let block = r#"[{"op":"create","kind":"NotebookDoc","client_id":"n"},
+        {"op":"create","kind":"RichBlock","parent":"$n","text":"see [[wikilink:g-1]]"}]"#;
+    for _ in 0..3 {
+        store
+            .write_ops(P, &ops(block), Origin::Local)
+            .await
+            .unwrap();
+        add(&store, 1).await;
+    }
+    let loaded = || async {
+        let fresh = SceneStore::new(db.clone());
+        fresh
+            .read(P, |d| (d.get_deep_value(), d.oplog_vv(), project(d)))
+            .await
+            .unwrap()
+    };
+    let before = loaded().await;
+    assert!(!before.2 .1.is_empty(), "links");
+    assert_eq!(store.merge_due(Duration::ZERO).unwrap(), 1);
+    assert_eq!(count(&db, LOG), 0);
+    assert_eq!(loaded().await, before);
 }

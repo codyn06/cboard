@@ -24,7 +24,7 @@ fn titles(rows: &[SceneRow]) -> Vec<String> {
 
 #[tokio::test]
 async fn two_peers_converge_on_concurrent_scene_writes() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -117,7 +117,7 @@ async fn two_peers_converge_on_concurrent_scene_writes() {
 
 #[tokio::test]
 async fn foreign_updates_from_the_relay_change_nothing() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -201,7 +201,7 @@ async fn foreign_updates_from_the_relay_change_nothing() {
 
 #[tokio::test]
 async fn legacy_and_scene_rooms_both_sync_for_the_same_project() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -270,7 +270,7 @@ fn graph_question(p: &Peer, pid: &str, title: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn old_invites_join_the_legacy_room_only_and_re_share_adds_a_scene_room() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -336,7 +336,7 @@ async fn a_relay_that_drops_every_connection_is_retried_with_backoff() {
     use std::sync::Arc;
     use tokio::sync::{mpsc, watch};
 
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let a = peer(&tmp.path().join("a.db"));
     let pid = a.new_project("Flaky relay");
 
@@ -370,6 +370,10 @@ async fn a_relay_that_drops_every_connection_is_retried_with_backoff() {
         stop_rx,
         None,
     ));
+    wait_until("the first connection attempt", || async {
+        accepted.load(Ordering::SeqCst) > 0
+    })
+    .await;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     let _ = stop_tx.send(true);
     task.await.unwrap();
@@ -383,7 +387,7 @@ async fn a_restored_scene_room_calls_the_scene_changed_callback_for_remote_updat
     use cboard_sync::SyncManager;
     use std::sync::{Arc, Mutex};
 
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));

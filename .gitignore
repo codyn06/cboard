@@ -1,10 +1,6 @@
 # Build and dependency output
-node_modules/
 dist/
 build/
-.next/
-coverage/
-*.tsbuildinfo
 /target
 
 # Local environment and secrets
@@ -33,10 +29,6 @@ Thumbs.db
 
 # graphify output (regenerate with /graphify .)
 graphify-out/
-
-# Playwright output
-test-results/
-playwright-report/
 
 # In-repo git worktrees for parallel agents
 .claude/worktrees/

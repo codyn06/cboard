@@ -2,9 +2,13 @@
 //! Authorization is the caller's: functions take the already-decided inputs (actor id, scopes,
 //! `read_context`, `can_publish`), exactly the values the Node access service produced.
 
+pub mod changes;
+pub mod clean;
 pub mod contributions;
 pub mod documents;
 pub mod health;
+pub mod links;
+pub mod pack;
 pub mod read;
 pub mod search;
 #[cfg(test)]

@@ -1,6 +1,8 @@
 //! An existing sync client keeps syncing when a peer injects ephemeral / asset-notify frames
 //! (valid, empty and malformed) through a real in-process relay.
 
+mod common;
+
 use cboard_core::{
     board::wire_element,
     seams::{Clock, IdGen, SystemClock, SystemIdGen},
@@ -11,9 +13,10 @@ use cboard_sync::{
     client::{ws_room_url, TAG_ASSET_NOTIFY, TAG_EPHEMERAL},
     join_project, share_project, InviteUri, SyncManager,
 };
+use common::wait_until;
 use futures_util::SinkExt;
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::sync::oneshot;
 use tokio_tungstenite::{
     connect_async,
@@ -42,7 +45,7 @@ fn has_element(db: &Db, board_id: &str, element_id: &str) -> bool {
 
 #[tokio::test]
 async fn room_loops_ignore_ephemeral_and_asset_notify_frames() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let app = build_router(RelayConfig {
         db_path: tmp.path().join("relay.db"),
         admin_key: None,
@@ -90,7 +93,31 @@ async fn room_loops_ignore_ephemeral_and_asset_notify_frames() {
     let mgr_b = SyncManager::new(Arc::clone(&db_b), user_b.clone(), None);
     mgr_a.start_all();
     mgr_b.start_all();
-    tokio::time::sleep(Duration::from_millis(500)).await; // let both room loops connect
+    // An element received from the other peer proves that peer's room loop is connected.
+    for (from_db, from_mgr, from_user, to_db, id) in [
+        (&db_a, &mgr_a, &user_a, &db_b, "el-ready-a"),
+        (&db_b, &mgr_b, &user_b, &db_a, "el-ready-b"),
+    ] {
+        let el = wire_element(&json!({
+            "id": id,
+            "type": "rectangle",
+            "version": 1,
+            "versionNonce": 1,
+            "index": "Zz",
+            "isDeleted": false
+        }))
+        .unwrap();
+        from_db
+            .write(|conn| {
+                boards::apply_ops(conn, SystemClock.now(), &board_id, from_user, id, &[el])
+            })
+            .unwrap();
+        from_mgr.notify_local_change(&project_id);
+        wait_until("both room loops connect", || async {
+            has_element(to_db, &board_id, id)
+        })
+        .await;
+    }
 
     // Rogue peer in the same room spams presence frames, including garbage.
     let inv = InviteUri::parse(&invite.format()).unwrap();
@@ -128,14 +155,10 @@ async fn room_loops_ignore_ephemeral_and_asset_notify_frames() {
     })
     .unwrap();
     mgr_a.notify_local_change(&project_id);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !has_element(&db_b, &board_id, "el-after-ephemeral") {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "peer B stopped syncing after ephemeral frames"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_until("peer B stopped syncing after ephemeral frames", || async {
+        has_element(&db_b, &board_id, "el-after-ephemeral")
+    })
+    .await;
 
     // And the reverse direction after more presence traffic.
     rogue
@@ -156,14 +179,10 @@ async fn room_loops_ignore_ephemeral_and_asset_notify_frames() {
     })
     .unwrap();
     mgr_b.notify_local_change(&project_id);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while !has_element(&db_a, &board_id, "el-from-b") {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "peer A stopped syncing after ephemeral frames"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    wait_until("peer A stopped syncing after ephemeral frames", || async {
+        has_element(&db_a, &board_id, "el-from-b")
+    })
+    .await;
     mgr_a.shutdown();
     mgr_b.shutdown();
     let _ = stop_tx.send(());

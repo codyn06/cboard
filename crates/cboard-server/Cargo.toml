@@ -6,15 +6,15 @@ publish.workspace = true
 
 [features]
 default = []
-# Embeds the /next wasm bundle (crates/cboard-web/dist, built by scripts/build-next.sh).
-next-ui = []
-# PDF import and page rendering (#285): hayro stays on the server, never in cboard-web.
+# PDF import and page rendering (#285). Off by default; the desktop app turns it on.
 pdf = ["dep:hayro"]
 
 [dependencies]
 cboard-core.workspace = true
+cboard-export.workspace = true
 cboard-storage = { path = "../cboard-storage" }
 cboard-sync = { path = "../cboard-sync" }
+loro.workspace = true
 axum.workspace = true
 tokio.workspace = true
 serde_json.workspace = true
@@ -26,14 +26,18 @@ percent-encoding.workspace = true
 getrandom.workspace = true
 rusqlite.workspace = true
 futures-util.workspace = true
-rust-embed.workspace = true
+# The project file (.cboard): a zip with deflate only.
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+tempfile.workspace = true
 hayro = { version = "0.10", optional = true }
+# Checks and cleans uploaded pictures (#342). Already in the desktop app's tree through gpui.
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 [dev-dependencies]
+cboard-testdir.workspace = true
+cboard-notes = { path = "../cboard-notes" }
 cboard-relay = { path = "../cboard-relay" }
 tower.workspace = true
-tempfile.workspace = true
 tokio-tungstenite.workspace = true
 sha2.workspace = true
 futures-util.workspace = true
-loro.workspace = true

@@ -108,6 +108,7 @@ pub async fn delete(call: &mut Call, project: &str) -> ApiResult<Reply> {
     })
     .await?;
     call.st.sync.stop_room(&notify_pid);
+    call.st.scene.forget(&notify_pid);
     {
         let mut guard = call
             .st

@@ -1,9 +1,10 @@
-//! Unified scene layer (D-17 companion): human-editable content (notebooks, journal, spatial
+//! Unified scene layer (ADR 0004): human-editable content (notebooks, journal, spatial
 //! canvas, PDF annotation, design studio) lives in a per-project Loro `scene` tree, separate from
 //! the agent-authored knowledge graph. This module holds the pure, storage-free rules: node
 //! kinds, which parent a kind may live under, the operation set agents and clients submit, and
 //! the `[[wikilink:<id>]]` / `[[cite:<id>]]` link syntax.
 
+use crate::style::StyleSlot;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -156,7 +157,7 @@ impl RichBlockKind {
     }
 }
 
-/// Background template of a notebook page (`SpatialCanvas` meta key `template`, S2).
+/// Background template of a notebook page (`SpatialCanvas` meta key `template`, ADR 0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PageTemplate {
@@ -190,7 +191,7 @@ impl PageTemplate {
     }
 }
 
-/// Default page size in world px (US Letter at 96 dpi, S1/S2).
+/// Default page size in world px (US Letter at 96 dpi).
 pub const PAGE_DEFAULT_W: f64 = 816.0;
 pub const PAGE_DEFAULT_H: f64 = 1056.0;
 
@@ -326,6 +327,25 @@ pub enum SceneOp {
         key: String,
         value: Value,
     },
+    /// Creates or changes a named style ([`crate::style`]); linked layers follow.
+    SetStyle {
+        name: String,
+        value: Value,
+    },
+    RenameStyle {
+        name: String,
+        to: String,
+    },
+    /// Linked layers keep their values.
+    DeleteStyle {
+        name: String,
+    },
+    /// Sets the slot's plain value and its link to the style.
+    ApplyStyle {
+        node: NodeRef,
+        slot: StyleSlot,
+        name: String,
+    },
 }
 
 /// Typed scene errors; `code()` is the stable string agents see.
@@ -356,6 +376,12 @@ pub enum SceneError {
     /// A `RepoDoc` node, or its `path`, changed through operations: only the server manages them.
     #[error("{0}: RepoDoc nodes and their path are managed by the server")]
     ServerManaged(String),
+    #[error("invalid style: {0}")]
+    InvalidStyle(String),
+    #[error("style not found: {0}")]
+    StyleNotFound(String),
+    #[error("a component cannot contain itself")]
+    ComponentLoop,
     #[error("scene storage error: {0}")]
     Storage(String),
 }
@@ -375,6 +401,9 @@ impl SceneError {
             Self::DuplicateClientId(_) => "DUPLICATE_CLIENT_ID",
             Self::ProtectedKey(_) => "PROTECTED_KEY",
             Self::ServerManaged(_) => "SERVER_MANAGED",
+            Self::InvalidStyle(_) => "INVALID_STYLE",
+            Self::StyleNotFound(_) => "STYLE_NOT_FOUND",
+            Self::ComponentLoop => "COMPONENT_LOOP",
             Self::Storage(_) => "INTERNAL",
         }
     }

@@ -1,12 +1,10 @@
 //! Stateless Streamable HTTP MCP (`/mcp`), hand-rolled JSON-RPC for the active open project,
-//! providing graph, board, and journal tools plus `orient`/`record` prompts.
+//! providing graph and scene tools plus `orient`/`record` prompts.
 
 pub mod budget;
 pub mod prompts;
 pub mod schema;
-pub mod tools_board;
 pub mod tools_graph;
-pub mod tools_journal;
 pub mod tools_scene;
 pub mod transport;
 
@@ -47,7 +45,7 @@ impl ToolFail {
 
     pub fn internal(cause: impl std::fmt::Display) -> Self {
         // Clients only see INTERNAL; the cause stays in the server log.
-        eprintln!("cboard mcp: unexpected error: {cause}");
+        cboard_core::log_error!("cboard mcp: unexpected error: {cause}");
         Self::new("INTERNAL", "Internal error.")
     }
 }

@@ -1,7 +1,7 @@
-//! Pure-Rust logic for the `/next` read-only Knowledge Graph surface (#318, decision
+//! Pure-Rust logic for the read-only Knowledge Graph surface (#318, decision
 //! `01a276ae-3ec7-7746-83c0-75c613a84cb9`): 6-group kind taxonomy, filtering, provenance parsing,
 //! Barnes-Hut force-directed layout, neighborhood focus, and zoom-dependent label visibility.
-//! Everything here is DOM-free and native-tested; browser canvas/DOM lives in `graph_web`.
+//! Nothing here draws; the desktop app's `graph_view` does.
 
 use cboard_canvas::{Aabb, Point};
 use cboard_core::repo_path;
@@ -436,10 +436,11 @@ impl StatusBucket {
         match self {
             StatusBucket::All => true,
             StatusBucket::OpenActive => {
-                matches!(
-                    s,
-                    "open" | "todo" | "doing" | "planned" | "active" | "proposed"
-                )
+                s.is_empty()
+                    || matches!(
+                        s,
+                        "open" | "todo" | "doing" | "planned" | "active" | "proposed"
+                    )
             }
             StatusBucket::DecidedDone => {
                 matches!(
@@ -658,8 +659,22 @@ impl ForceLayout {
 
     /// Rebuilds index arrays for `nodes` and `edges` while preserving existing coordinates.
     pub fn sync(&mut self, nodes: &[GraphSkeletonNode], edges: &[GraphSkeletonEdge]) {
+        self.resync(nodes, edges, &HashSet::new());
+    }
+
+    /// [`Self::sync`] for a layout whose `unsettled` nodes still sit on their seeds: their
+    /// positions are not worth keeping. Returns the indices of the nodes without a kept position.
+    pub fn resync(
+        &mut self,
+        nodes: &[GraphSkeletonNode],
+        edges: &[GraphSkeletonEdge],
+        unsettled: &HashSet<String>,
+    ) -> HashSet<usize> {
         for (id, p) in self.ids.iter().zip(&self.pos) {
             self.saved.insert(id.clone(), *p);
+        }
+        for id in unsettled {
+            self.saved.remove(id);
         }
 
         let n = nodes.len();
@@ -722,6 +737,10 @@ impl ForceLayout {
             }
         }
 
+        let fresh = (0..n)
+            .filter(|&i| !self.saved.contains_key(&ids[i]))
+            .collect();
+
         self.ids = ids;
         self.pos = pos;
         self.vel = vec![Point::new(0.0, 0.0); n];
@@ -736,6 +755,7 @@ impl ForceLayout {
         } else {
             1.0
         };
+        fresh
     }
 
     pub fn reheat(&mut self, min_alpha: f64) {
@@ -768,6 +788,18 @@ impl ForceLayout {
     /// (`min_dist = r_a(scale) + r_b(scale) + pad`), leaving pairs already
     /// separated by `>= min_dist` untouched so global cluster spacing stays compact.
     pub fn resolve_collisions(&mut self, pinned: Option<usize>, iterations: usize, strength: f64) {
+        self.collide(pinned, &[], iterations, strength);
+    }
+
+    /// Nodes marked in `frozen` (empty: none) and the `pinned` one are never pushed.
+    fn collide(
+        &mut self,
+        pinned: Option<usize>,
+        frozen: &[bool],
+        iterations: usize,
+        strength: f64,
+    ) {
+        let fixed = |i: usize| pinned == Some(i) || frozen.get(i) == Some(&true);
         const COLLISION_PAD: f64 = 3.0;
         let n = self.pos.len();
         if n <= 1 || iterations == 0 {
@@ -809,7 +841,7 @@ impl ForceLayout {
                             continue;
                         };
                         for &j in bucket {
-                            if j <= i {
+                            if j <= i || (fixed(i) && fixed(j)) {
                                 continue;
                             }
                             let dx = self.pos[j].x - self.pos[i].x;
@@ -825,10 +857,10 @@ impl ForceLayout {
                                     (dx / d, dy / d, d)
                                 };
                                 let overlap = (min_dist - dist) * s;
-                                if pinned == Some(i) {
+                                if fixed(i) {
                                     self.pos[j].x += ux * overlap;
                                     self.pos[j].y += uy * overlap;
-                                } else if pinned == Some(j) {
+                                } else if fixed(j) {
                                     self.pos[i].x -= ux * overlap;
                                     self.pos[i].y -= uy * overlap;
                                 } else {
@@ -849,14 +881,22 @@ impl ForceLayout {
     /// Runs a two-pass warm convergence and final overlap-only collision pass so
     /// newly loaded graphs open organized without inflating global cluster spacing.
     pub fn converge_full(&mut self) {
+        self.converge_full_until(&|| false);
+    }
+
+    /// [`Self::converge_full`] that gives up between ticks once `stop` says so.
+    pub fn converge_full_until(&mut self, stop: &dyn Fn() -> bool) {
         if self.ids.is_empty() {
             return;
         }
         let n = self.pos.len();
         self.alpha = 1.0;
-        self.warm_start(if n > 250 { 130 } else { 150 });
+        self.warm_start_until(if n > 250 { 130 } else { 150 }, stop);
         self.reheat(0.85);
-        self.warm_start(if n > 250 { 110 } else { 140 });
+        self.warm_start_until(if n > 250 { 110 } else { 140 }, stop);
+        if stop() {
+            return;
+        }
         self.resolve_collisions(None, 4, 1.0);
         self.alpha = 0.0;
         for (id, p) in self.ids.iter().zip(&self.pos) {
@@ -866,15 +906,60 @@ impl ForceLayout {
 
     /// Runs `ticks` synchronous ticks (used for initial warm start or reduced motion).
     pub fn warm_start(&mut self, ticks: usize) {
+        self.warm_start_until(ticks, &|| false);
+    }
+
+    /// [`Self::warm_start`] that gives up between ticks once `stop` says so.
+    pub fn warm_start_until(&mut self, ticks: usize, stop: &dyn Fn() -> bool) {
         for _ in 0..ticks {
-            if !self.step(None) {
+            if stop() || !self.step(None) {
                 break;
             }
         }
     }
 
+    /// Settles the `movable` (new) nodes and their direct neighbours; every other node keeps its
+    /// exact position, so adding a few nodes does not rearrange the graph.
+    pub fn settle_new(&mut self, movable: &HashSet<usize>, ticks: usize) {
+        self.settle_new_until(movable, ticks, &|| false);
+    }
+
+    /// The nodes [`Self::settle_new`] may move.
+    pub fn settle_set(&self, movable: &HashSet<usize>) -> HashSet<usize> {
+        movable.iter().flat_map(|&i| self.neighborhood(i)).collect()
+    }
+
+    /// [`Self::settle_new`] that gives up between ticks once `stop` says so.
+    pub fn settle_new_until(
+        &mut self,
+        movable: &HashSet<usize>,
+        ticks: usize,
+        stop: &dyn Fn() -> bool,
+    ) {
+        let moving = self.settle_set(movable);
+        let frozen: Vec<bool> = (0..self.pos.len()).map(|i| !moving.contains(&i)).collect();
+        self.alpha = self.alpha.max(0.35);
+        for _ in 0..ticks {
+            if stop() || !self.advance(None, &frozen) {
+                break;
+            }
+        }
+        if stop() {
+            return;
+        }
+        self.collide(None, &frozen, 4, 1.0);
+        self.alpha = 0.0;
+        for (id, p) in self.ids.iter().zip(&self.pos) {
+            self.saved.insert(id.clone(), *p);
+        }
+    }
+
     /// Advances one force tick. Returns `true` if `alpha` remains above `ALPHA_MIN`.
     pub fn step(&mut self, pinned: Option<usize>) -> bool {
+        self.advance(pinned, &[])
+    }
+
+    fn advance(&mut self, pinned: Option<usize>, frozen: &[bool]) -> bool {
         let n = self.pos.len();
         if n == 0 || self.alpha < ALPHA_MIN {
             self.alpha = 0.0;
@@ -888,6 +973,9 @@ impl ForceLayout {
         if n > 1 {
             let tree = QuadTree::build(&self.pos);
             for (i, f) in forces.iter_mut().enumerate() {
+                if frozen.get(i) == Some(&true) {
+                    continue;
+                }
                 let (fx, fy) = tree.force(self.pos[i], i, repulse_strength);
                 f.x += fx;
                 f.y += fy;
@@ -921,7 +1009,7 @@ impl ForceLayout {
         let damping = 0.62;
         let max_step = 26.0;
         for i in 0..n {
-            if pinned == Some(i) {
+            if pinned == Some(i) || frozen.get(i) == Some(&true) {
                 self.vel[i] = Point::new(0.0, 0.0);
                 continue;
             }
@@ -940,14 +1028,14 @@ impl ForceLayout {
         }
 
         if n > 1 {
-            self.resolve_collisions(pinned, 2, 1.0);
+            self.collide(pinned, frozen, 2, 1.0);
         }
 
         self.alpha *= ALPHA_DECAY;
         if self.alpha < ALPHA_MIN {
             self.alpha = 0.0;
             if n > 1 {
-                self.resolve_collisions(pinned, 4, 1.0);
+                self.collide(pinned, frozen, 4, 1.0);
             }
             for (id, p) in self.ids.iter().zip(&self.pos) {
                 self.saved.insert(id.clone(), *p);
@@ -1412,6 +1500,33 @@ mod tests {
     }
 
     #[test]
+    fn a_stopped_converge_returns_early() {
+        let mut layout = tree_layout();
+        let seeds = layout.pos.clone();
+        layout.converge_full_until(&|| true);
+        assert_eq!(layout.pos, seeds);
+    }
+
+    #[test]
+    fn settle_new_leaves_far_nodes_untouched() {
+        let mut layout = tree_layout();
+        layout.converge_full();
+        let n = layout.len();
+        let before = layout.pos.clone();
+        // Drop the newest node onto another one so collisions have work to do.
+        let new = n - 1;
+        layout.pos[new] = layout.pos[0];
+        layout.settle_new(&HashSet::from([new]), 180);
+        let near = layout.neighborhood(new);
+        assert!(near.len() < n, "the fixture needs a far node");
+        for i in (0..n).filter(|i| !near.contains(i)) {
+            assert_eq!(layout.pos[i], before[i], "node {i} moved");
+        }
+        assert_ne!(layout.pos[new], before[0], "the new node settled");
+        assert!(!layout.is_active());
+    }
+
+    #[test]
     fn pinned_node_stays_fixed_while_neighbors_move() {
         let mut layout = tree_layout();
         let anchor = Point::new(300.0, -120.0);
@@ -1538,5 +1653,12 @@ mod tests {
         isolated.resolve_collisions(None, 4, 1.0);
         assert_eq!(isolated.pos[0], Point::new(0.0, 0.0));
         assert_eq!(isolated.pos[1], Point::new(300.0, 0.0));
+    }
+
+    #[test]
+    fn open_active_status_bucket_matches_none_status() {
+        assert!(StatusBucket::OpenActive.matches(None));
+        assert!(StatusBucket::OpenActive.matches(Some("open")));
+        assert!(!StatusBucket::OpenActive.matches(Some("done")));
     }
 }

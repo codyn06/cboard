@@ -36,8 +36,8 @@ pub struct CheckResult {
 pub struct CheckOptions {
     pub timeout_ms: Option<u64>,
     pub wake: Option<WakeOptions>,
-    /// Probe the hosted way (token, `list_projects`) even on a loopback URL. Tests drive the hosted
-    /// probe through a local mock; the CLI never sets it.
+    /// LEGACY hosted client (see `kit`): probe with a token and `list_projects` even on a loopback URL.
+    /// Tests drive it through a local mock; the CLI never sets it.
     pub hosted_probe: bool,
 }
 

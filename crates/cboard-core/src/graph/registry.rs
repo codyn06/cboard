@@ -96,6 +96,22 @@ pub const STATUS_VOCABULARY: &[(&str, &[&str])] = &[
 ];
 
 pub const OPEN_STATUSES: &[&str] = &["todo", "doing", "planned", "open"];
+/// Statuses of finished, rejected or replaced work: reads return these nodes after current ones.
+pub const CLOSED_STATUSES: &[&str] = &[
+    "done",
+    "dropped",
+    "resolved",
+    "moot",
+    "wontfix",
+    "rejected",
+    "superseded",
+    "mitigated",
+    "closed",
+    "answered",
+    "retracted",
+    "refuted",
+    "implemented",
+];
 pub const STALE_OPEN_TYPES: &[&str] = &["task", "open_issue", "risk", "question"];
 
 pub const BODY_LIMIT: usize = 8192;

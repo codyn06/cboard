@@ -153,16 +153,36 @@ fn inv_citations_and_decisions_are_linked() {
         .all(|e| keys.contains(e.from.as_str()) && keys.contains(e.to.as_str())));
 }
 
+/// Shaped like the retired docs/invariants.md: a long table, plain guidance, and bold leads that
+/// name one code, several codes or none.
+const FULL_FIXTURE: &str = r#"# Architecture invariant definitions
+
+| ID | Definition |
+| --- | --- |
+| INV-1 | Source snapshots are never modified in place. |
+| INV-9 | An agent cannot approve its own proposal. |
+| INV-16 | Auto incorporation requires a valid standing authorization. |
+| INV-18 | Automatic incorporation never creates a human-review record. |
+| INV-21 | Applied cards cannot reference nonexistent objects. |
+| INV-26 | A policy evaluation error never results in incorporation. |
+
+## Phase 0 contract and test implications
+
+- Cite INV-1 in snapshot immutability tests.
+
+## Implications of the 2026-11-02 product definition
+
+- **INV-2.** Agents can never modify human-authored elements (owner D-9).
+- **Graph writers (D-17, D-18).** Humans never write graph nodes.
+- **INV-30 for views.** Views never present structural checks as verification.
+- **INV-16 and INV-26** apply to reviewer auto-apply.
+"#;
+
 #[test]
-fn committed_invariants_doc_parses() {
-    let text = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../docs/invariants.md"
-    ))
-    .unwrap();
+fn a_full_invariants_doc_yields_each_code_once_in_order() {
     let p = parse_docs(&[DocFile {
         path: INV.into(),
-        text,
+        text: FULL_FIXTURE.into(),
     }]);
     let real: Vec<_> = p.nodes.iter().filter(|n| n.path == INV).collect();
     let ids: Vec<&str> = real

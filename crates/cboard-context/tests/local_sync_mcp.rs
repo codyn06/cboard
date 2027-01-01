@@ -20,13 +20,13 @@ pub struct LocalServer {
     pub db: Arc<Db>,
     pub user: String,
     pub state: Arc<cboard_server::app::AppState>,
-    _dir: tempfile::TempDir,
+    _dir: cboard_testdir::TempDir,
 }
 
 impl LocalServer {
     /// A server over a fresh TempDir database with one private project, opened as the active one.
     pub async fn start() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = cboard_testdir::tempdir().unwrap();
         let db = Db::open(dir.path().join("t.db")).unwrap();
         migrate_all(&db).unwrap();
         let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
@@ -631,7 +631,7 @@ async fn a_bound_write_to_a_missing_project_stops_before_writing() {
 }
 
 async fn local_brief(s: &LocalServer, project: &str) -> String {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     std::fs::write(
         dir.path().join(".cboard.json"),
         json!({"server": s.url, "projectId": project}).to_string(),
@@ -683,4 +683,108 @@ async fn a_local_brief_for_a_missing_project_says_so() {
     );
     let hook = cboard_context::kit::brief::hook_output(&brief);
     assert!(hook.contains("systemMessage"), "{hook}");
+}
+
+#[tokio::test]
+async fn a_local_goal_lands_in_the_bound_project_while_the_window_shows_another() {
+    use cboard_context::kit::connect::{set_goal, ConnectDeps, GoalAction};
+    let s = LocalServer::start().await;
+    let other = s.other_project("other");
+    s.open(&other);
+    let dir = cboard_testdir::tempdir().unwrap();
+    let bind = |project: &str, goal: Option<&str>| {
+        let mut config = json!({"server": s.url, "projectId": project});
+        if let Some(id) = goal {
+            config["goalNodeId"] = json!(id);
+        }
+        std::fs::write(dir.path().join(".cboard.json"), config.to_string()).unwrap();
+    };
+    let mut deps = ConnectDeps::process();
+    deps.env = Arc::new(|_| None);
+
+    bind(&s.project, None);
+    let (action, id) = set_goal(dir.path(), "Ship it", &deps).await.unwrap();
+    assert_eq!(action, GoalAction::Created);
+    assert_eq!((s.nodes_in(&s.project), s.nodes_in(&other)), (1, 0));
+    let (action, same) = set_goal(dir.path(), "Ship it", &deps).await.unwrap();
+    assert_eq!((action, &same), (GoalAction::Unchanged, &id));
+
+    // A goalNodeId that is not in the bound project (written by the old bug) is replaced.
+    bind(&other, Some(&id));
+    let (action, fresh) = set_goal(dir.path(), "Ship it", &deps).await.unwrap();
+    assert_eq!(action, GoalAction::Created);
+    assert_ne!(fresh, id);
+    assert_eq!((s.nodes_in(&s.project), s.nodes_in(&other)), (1, 1));
+}
+
+/// `graph_pack` and `impacted_tests` over what a real code sync writes, not hand-seeded nodes.
+#[tokio::test]
+async fn pack_and_impacted_tests_read_a_synced_repository() {
+    let s = LocalServer::start().await;
+    let dir = cboard_testdir::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir(root.join("src")).unwrap();
+    std::fs::write(
+        root.join("src/a.ts"),
+        "export function add() { return 1; }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/a.test.ts"),
+        "import { add } from './a';\nadd();\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join(".cboard.json"),
+        json!({"server": s.url, "projectId": s.project}).to_string(),
+    )
+    .unwrap();
+    for args in [
+        &["init", "-q"][..],
+        &["add", "src"],
+        &["commit", "-q", "-m", "c"],
+    ] {
+        let ok = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false", "-c", "core.hooksPath=none"])
+            .args(args)
+            .current_dir(root)
+            .status()
+            .unwrap();
+        assert!(ok.success(), "{args:?}");
+    }
+    let env = |_: &str| None;
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    cboard_context::cli::sync(&[], root, &env, &mut out, &mut err)
+        .await
+        .unwrap();
+
+    for target in ["src/a.ts", "src/a.ts#add"] {
+        let args = cboard_context::kit::pack::parse_pack_args(&[
+            target.to_owned(),
+            "--format=json".to_owned(),
+        ])
+        .unwrap();
+        let text = cboard_context::kit::pack::pack_in(root, &env, &args)
+            .await
+            .unwrap();
+        let pack: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(pack["nodes"][0]["path"], "src/a.ts", "{text}");
+        assert!(text.contains("src/a.test.ts"), "{text}");
+    }
+
+    for args in [
+        json!({"paths": ["src/a.ts"]}),
+        json!({"symbols": ["src/a.ts#add"]}),
+        json!({"symbols": ["add"]}),
+    ] {
+        let reply = mcp(&s.url, "impacted_tests", args).await;
+        let text = reply
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap();
+        let data: Value = serde_json::from_str(text).unwrap();
+        assert_eq!(data["data"]["tests"][0]["path"], "src/a.test.ts", "{text}");
+        assert_eq!(data["data"]["unmapped"], json!([]), "{text}");
+    }
 }

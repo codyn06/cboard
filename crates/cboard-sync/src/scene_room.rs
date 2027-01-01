@@ -7,18 +7,23 @@
 //! that joins with an older invite syncs the legacy room only until it joins with a new one.
 
 use crate::{
+    assets::AssetSync,
+    chunk::{export_chunked_updates, MAX_UPDATE_PAYLOAD_BYTES},
     client::{
-        build_ws_request, create_room, encode_frame, RoomCmd, SceneRoomInvite, TAG_ASSET_NOTIFY,
-        TAG_EPHEMERAL, TAG_UPDATE, TAG_VV,
+        build_ws_request, create_room, encode_frame, RoomCmd, RoomErrorFn, SceneRoomInvite,
+        TAG_ASSET_NOTIFY, TAG_EPHEMERAL, TAG_UPDATE, TAG_VV,
     },
     hub::SceneHub,
     scene_store::SceneStore,
     SyncError,
 };
-use cboard_core::seams::{Clock, SystemClock};
+use cboard_core::{
+    presence::AssetNotify,
+    seams::{Clock, SystemClock},
+};
 use cboard_storage::Db;
 use futures_util::{Sink, SinkExt, StreamExt};
-use loro::{ExportMode, LoroDoc, VersionVector};
+use loro::{LoroDoc, VersionVector};
 use rusqlite::{params, OptionalExtension};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{broadcast::error::RecvError, mpsc, watch};
@@ -107,19 +112,25 @@ pub(crate) async fn create_scene_room(
     match created {
         Ok(room) => Some(room),
         Err(e) => {
-            eprintln!("cboard-sync: no scene room for project {project_id}: {e}");
+            cboard_core::log_error!("cboard-sync: no scene room for project {project_id}: {e}");
             None
         }
     }
 }
 
-/// Sends the scene changes the relay is not known to have. Returns false when the socket failed.
+enum PushResult {
+    Ok,
+    SocketClosed,
+    TooLarge(String),
+}
+
+/// Sends the scene changes the relay is not known to have, split below the relay frame cap.
 async fn push_local<S>(
     ws: &mut S,
     scene: &SceneStore,
     project: &str,
     relay_vv: &mut VersionVector,
-) -> bool
+) -> PushResult
 where
     S: Sink<Message> + Unpin,
 {
@@ -127,21 +138,28 @@ where
         .read(project, |doc| {
             let vv = doc.oplog_vv();
             if relay_vv.includes_vv(&vv) {
-                return None;
+                return Ok(None);
             }
-            doc.export(ExportMode::updates(relay_vv))
-                .ok()
-                .map(|delta| (delta, vv))
+            export_chunked_updates(doc, relay_vv, MAX_UPDATE_PAYLOAD_BYTES)
+                .map(|chunks| Some((chunks, vv)))
         })
         .await;
-    let Ok(Some((delta, vv))) = read else {
-        return true;
+    let (chunks, vv) = match read {
+        Ok(Ok(Some(pair))) => pair,
+        Ok(Ok(None)) | Err(_) => return PushResult::Ok,
+        Ok(Err(SyncError::PayloadTooLarge(msg))) => return PushResult::TooLarge(msg),
+        Ok(Err(e)) => {
+            cboard_core::log_error!("cboard-sync: scene export failed for project {project}: {e}");
+            return PushResult::Ok;
+        }
     };
-    if ws.send(encode_frame(TAG_UPDATE, &delta)).await.is_err() {
-        return false;
+    for chunk in chunks {
+        if ws.send(encode_frame(TAG_UPDATE, &chunk)).await.is_err() {
+            return PushResult::SocketClosed;
+        }
     }
     relay_vv.merge(&vv);
-    true
+    PushResult::Ok
 }
 
 /// Persistent background WebSocket sync loop for a project's scene room.
@@ -155,14 +173,41 @@ pub async fn run_scene_room_loop(
     scene: Arc<SceneStore>,
     hub: Arc<SceneHub>,
     room: SceneRoomRecord,
+    cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
+    shutdown_rx: watch::Receiver<bool>,
+    on_scene_changed: Option<SceneChangedFn>,
+) {
+    run_scene_room_loop_with_errors(
+        scene,
+        hub,
+        room,
+        cmd_rx,
+        shutdown_rx,
+        on_scene_changed,
+        None,
+    )
+    .await;
+}
+
+pub(crate) async fn run_scene_room_loop_with_errors(
+    scene: Arc<SceneStore>,
+    hub: Arc<SceneHub>,
+    room: SceneRoomRecord,
     mut cmd_rx: mpsc::UnboundedReceiver<RoomCmd>,
     mut shutdown_rx: watch::Receiver<bool>,
     on_scene_changed: Option<SceneChangedFn>,
+    on_error: Option<RoomErrorFn>,
 ) {
     let project = room.project_id.as_str();
     let hub_id = hub.participant_id();
     let mut backoff = Duration::from_millis(250);
     let max_backoff = Duration::from_secs(30);
+    let assets = AssetSync::spawn(
+        Arc::clone(scene.db()),
+        Arc::clone(&hub),
+        room.clone(),
+        on_scene_changed.clone(),
+    );
 
     loop {
         if *shutdown_rx.borrow() {
@@ -195,7 +240,7 @@ pub async fn run_scene_room_loop(
         let our_vv = match scene.read(project, |doc| doc.oplog_vv()).await {
             Ok(vv) => vv,
             Err(e) => {
-                eprintln!("cboard-sync: cannot load scene of project {project}: {e}");
+                cboard_core::log_error!("cboard-sync: cannot load scene of project {project}: {e}");
                 let _ = ws.close(None).await;
                 break;
             }
@@ -225,9 +270,23 @@ pub async fn run_scene_room_loop(
                 }
                 Some(_) = cmd_rx.recv() => {
                     while cmd_rx.try_recv().is_ok() {}
+                    assets.scene_changed();
                     if let Some(vv) = relay_vv.as_mut() {
-                        if !push_local(&mut ws, &scene, project, vv).await {
-                            break;
+                        match push_local(&mut ws, &scene, project, vv).await {
+                            PushResult::Ok => {
+                                if let Some(cb) = &on_error {
+                                    cb(None);
+                                }
+                            }
+                            PushResult::SocketClosed => break,
+                            PushResult::TooLarge(msg) => {
+                                cboard_core::log_error!(
+                                    "cboard-sync: scene update too large for project {project}: {msg}"
+                                );
+                                if let Some(cb) = &on_error {
+                                    cb(Some(msg));
+                                }
+                            }
                         }
                     }
                 }
@@ -248,9 +307,23 @@ pub async fn run_scene_room_loop(
                             match data[0] {
                                 TAG_VV => {
                                     backoff = Duration::from_millis(250);
+                                    assets.reconnected();
                                     let vv = relay_vv.insert(VersionVector::decode(payload).unwrap_or_default());
-                                    if !push_local(&mut ws, &scene, project, vv).await {
-                                        break;
+                                    match push_local(&mut ws, &scene, project, vv).await {
+                                        PushResult::Ok => {
+                                            if let Some(cb) = &on_error {
+                                                cb(None);
+                                            }
+                                        }
+                                        PushResult::SocketClosed => break,
+                                        PushResult::TooLarge(msg) => {
+                                            cboard_core::log_error!(
+                                                "cboard-sync: scene backlog too large for project {project}: {msg}"
+                                            );
+                                            if let Some(cb) = &on_error {
+                                                cb(Some(msg));
+                                            }
+                                        }
                                     }
                                 }
                                 TAG_UPDATE if !payload.is_empty() => {
@@ -258,6 +331,7 @@ pub async fn run_scene_room_loop(
                                         Ok(out) => {
                                             // An empty update is a replay: nothing changed, so no hint.
                                             if !out.update.is_empty() {
+                                                assets.scene_changed();
                                                 if let Some(cb) = &on_scene_changed {
                                                     cb(project);
                                                 }
@@ -266,13 +340,24 @@ pub async fn run_scene_room_loop(
                                             if let (Some(vv), Ok(meta)) = (relay_vv.as_mut(), LoroDoc::decode_import_blob_meta(payload, false)) {
                                                 vv.merge(&meta.partial_end_vv);
                                             }
+                                            // Stacks laid out after the merge go to the relay at once.
+                                            if let Some(vv) = relay_vv.as_mut() {
+                                                if let PushResult::SocketClosed = push_local(&mut ws, &scene, project, vv).await {
+                                                    break;
+                                                }
+                                            }
                                         }
-                                        Err(e) => eprintln!(
+                                        Err(e) => cboard_core::log_error!(
                                             "cboard-sync: dropped remote update for project {project}: {e}"
                                         ),
                                     }
                                 }
                                 TAG_EPHEMERAL | TAG_ASSET_NOTIFY => {
+                                    if data[0] == TAG_ASSET_NOTIFY {
+                                        if let Ok(notice) = AssetNotify::decode(payload) {
+                                            assets.announced(&notice);
+                                        }
+                                    }
                                     hub.publish(hub_id, &data);
                                 }
                                 _ => {}

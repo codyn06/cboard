@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use serde_json::{json, Map};
 use std::{cell::Cell, ops::Range, time::Duration};
+use tokio::sync::Mutex as AsyncMutex;
 
 /// How long the pointer rests after the last edit before it is written (typing is batched).
 const SAVE_DELAY: Duration = Duration::from_millis(150);
@@ -50,6 +51,13 @@ pub(super) struct DocEd {
     pub seq: u64,
     pub dirty: bool,
     pub in_flight: bool,
+    /// A write that may or may not be stored: it is sent again before anything new is planned.
+    /// `dirty` stays set with it.
+    unsure: Option<Write>,
+    /// What the save in flight knows of the server, for the exit to go on from.
+    saving: Option<Arc<AsyncMutex<Held>>>,
+    /// The app is ending: the last write is on its way, and nothing may be sent after it.
+    exiting: bool,
     pub again: bool,
     /// Bumped by every edit and every write step: a read begun before it is stale.
     pub epoch: u64,
@@ -61,6 +69,9 @@ pub(super) struct DocEd {
     /// The anchor of a drag with the button down, and the last pointer position.
     pub drag: Option<Point<Pixels>>,
     pub drag_task: Option<Task<()>>,
+    /// What was last copied here with a picture in it, and the text the clipboard got for it:
+    /// other apps take only that.
+    pub copied: Option<(String, Vec<Block>)>,
     /// Text an input method has marked (composition): the range it covers, in source bytes.
     pub marked: Option<(usize, Range<usize>)>,
     /// Failed writes in a row (the retry waits longer each time and gives up after a few).
@@ -91,6 +102,9 @@ impl DocEd {
             seq: 0,
             dirty: false,
             in_flight: false,
+            unsure: None,
+            saving: None,
+            exiting: false,
             again: false,
             epoch: 0,
             timer: None,
@@ -98,6 +112,7 @@ impl DocEd {
             reveal: Rc::new(Cell::new(false)),
             drag: None,
             drag_task: None,
+            copied: None,
             marked: None,
             failures: 0,
             skipped_read: false,
@@ -109,6 +124,103 @@ impl DocEd {
     /// Edits the server has not got yet, or is getting.
     pub(super) fn busy(&self) -> bool {
         self.dirty || self.in_flight
+    }
+}
+
+/// One request of a save.
+#[derive(Clone)]
+struct Write {
+    /// Names the write, so the server stores a repeat of it once.
+    key: String,
+    ops: Value,
+    steps: Vec<de::Step>,
+}
+
+fn plan_writes(plan: de::SyncPlan) -> Vec<Write> {
+    de::chunk_groups(plan.groups, WRITE_CHUNK)
+        .into_iter()
+        .map(|groups| Write {
+            key: uuid::Uuid::now_v7().to_string(),
+            ops: groups
+                .iter()
+                .flat_map(|g| &g.ops)
+                .filter_map(|o| serde_json::to_value(o).ok())
+                .collect(),
+            steps: groups.into_iter().map(|g| g.step).collect(),
+        })
+        .collect()
+}
+
+/// What the server holds of a page, as far as its answers tell. A save moves it on write by write.
+struct Held {
+    page: String,
+    base: Vec<Block>,
+    /// The real id of each block created since the save began, by its temporary one.
+    real: HashMap<String, String>,
+    unsure: Option<Write>,
+}
+
+impl Held {
+    fn stored(&mut self, write: &Write, created: impl Iterator<Item = (Option<String>, String)>) {
+        let made = created.filter_map(|(client, id)| Some((client?, id)));
+        let real = de::advance(&mut self.base, &write.steps, &made.collect());
+        self.real.extend(real);
+    }
+
+    async fn send(
+        &mut self,
+        api: &ApiClient,
+        project: &str,
+        write: Write,
+        sent_before: bool,
+    ) -> Result<(), String> {
+        // Until an answer comes, also if this is cut off.
+        let write = self.unsure.insert(write).clone();
+        let answer = api
+            .write_scene_ops_once(project, &write.ops, &write.key)
+            .await;
+        match answer {
+            Ok(reply) => {
+                self.unsure = None;
+                let created = reply.created.into_iter();
+                self.stored(&write, created.map(|c| (c.client_id, c.node_id)));
+                Ok(())
+            }
+            Err(e) => {
+                if e.refused(sent_before) {
+                    self.unsure = None;
+                }
+                Err(e.message)
+            }
+        }
+    }
+
+    /// Learns whether the write without an answer is stored, by sending it again.
+    async fn settle(&mut self, api: &ApiClient, project: &str) -> Result<(), String> {
+        match self.unsure.clone() {
+            Some(write) => self.send(api, project, write, true).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn send_all(
+        &mut self,
+        api: &ApiClient,
+        project: &str,
+        writes: Vec<Write>,
+    ) -> Result<(), String> {
+        for write in writes {
+            self.send(api, project, write, false).await?;
+        }
+        Ok(())
+    }
+}
+
+fn name_blocks(blocks: &mut [Block], real: &HashMap<String, String>) {
+    for b in blocks {
+        if let Some(n) = real.get(&b.id) {
+            b.id = n.clone();
+        }
     }
 }
 
@@ -759,7 +871,7 @@ impl NotebooksView {
             return false;
         };
         // A key that goes into the step already open needs no copy of the document.
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let before = (!self.ed.history.continues(kind, new_word, now)).then(|| Snapshot {
             blocks: page.blocks.clone(),
             sel: self.ed.sel,
@@ -881,7 +993,7 @@ impl NotebooksView {
             if let Some((kind, len)) = doc_tools::shortcut_fired(&text, caret, before) {
                 let ix = head.block;
                 self.ed_edit(EditKind::Other, true, cx, |blocks, _, _| {
-                    let spans = cboard_web::notes::apply_edit(&blocks[ix].spans, 0, len, "");
+                    let spans = cboard_notes::notes::apply_edit(&blocks[ix].spans, 0, len, "");
                     blocks[ix].spans = spans;
                     de::set_type(&mut blocks[ix], kind);
                     Some(Sel::caret(Pos::new(ix, 0)))
@@ -889,7 +1001,7 @@ impl NotebooksView {
                 return;
             }
         }
-        if self.picker.is_none() && cboard_web::notes::picker_trigger(&text, caret) {
+        if self.picker.is_none() && cboard_notes::notes::picker_trigger(&text, caret) {
             self.picker = Some(Picker {
                 block: b.id.clone(),
                 caret,
@@ -1012,19 +1124,41 @@ impl NotebooksView {
     }
 
     pub(super) fn ed_copy(&mut self, cut: bool, cx: &mut Context<Self>) {
-        if !self.documents || self.ed.sel.is_empty() {
+        let sel = self.ed.sel;
+        let blocks = self.ed_blocks();
+        // A picture is selected by the caret standing on it.
+        let on_picture = self.ed.active && blocks.get(sel.head.block).is_some_and(de::is_picture);
+        if !self.documents || (sel.is_empty() && !on_picture) {
             return;
         }
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(
-            self.doc_selected_text(),
-        ));
+        let text = self.doc_selected_text();
+        let part = de::blocks_between(blocks, sel.start(), sel.end());
+        self.ed.copied = part
+            .iter()
+            .any(de::is_picture)
+            .then(|| (text.clone(), part));
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
         if cut {
             self.ed_backspace(false, cx);
         }
     }
 
     pub(super) fn ed_paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+        if self.paste_pictures(cx) {
+            return;
+        }
+        let text = cx.read_from_clipboard().and_then(|c| c.text());
+        let copied = self.ed.copied.as_ref();
+        if let Some((_, part)) = copied.filter(|(of, _)| *of == *text.as_deref().unwrap_or("")) {
+            let part = part.clone();
+            self.ed.pending = None;
+            self.ed_edit(EditKind::Other, true, cx, |blocks, sel, ids| {
+                let at = de::delete_range(blocks, sel.start(), sel.end());
+                Some(Sel::caret(de::insert_blocks(blocks, at, &part, ids)))
+            });
+            return;
+        }
+        if let Some(text) = text {
             self.ed.pending = None;
             // A pasted line break is a new block: its own step, never merged into typing.
             let lines = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -1032,7 +1166,7 @@ impl NotebooksView {
         }
     }
 
-    fn ed_type_paste(&mut self, text: &str, cx: &mut Context<Self>) {
+    pub(super) fn ed_type_paste(&mut self, text: &str, cx: &mut Context<Self>) {
         if text.is_empty() || !self.docs_live() {
             return;
         }
@@ -1228,6 +1362,7 @@ impl NotebooksView {
         }
         self.ed.focus.focus(window, cx);
         self.doc_menu = None;
+        self.save_description(cx);
         if self.ed_blocks().is_empty() && !self.state.pages.is_empty() {
             // A new document has no block yet: the first click makes the paragraph to write in.
             self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
@@ -1293,7 +1428,7 @@ impl NotebooksView {
             && ev.click_count <= 1
             && blocks
                 .last()
-                .is_some_and(|b| de::is_divider(b) || !de::text_of(b).is_empty())
+                .is_some_and(|b| de::is_object(b) || !de::text_of(b).is_empty())
         {
             self.ed_edit(EditKind::Other, true, cx, |blocks, _, ids| {
                 blocks.push(de::blank(ids.next()));
@@ -1632,7 +1767,7 @@ impl NotebooksView {
             let ix = ix.min(blocks.len() - 1);
             let empty = de::text_of(&blocks[ix]).is_empty()
                 && DocBlock::of(&blocks[ix]) == DocBlock::Paragraph
-                && !de::is_divider(&blocks[ix]);
+                && !de::is_object(&blocks[ix]);
             let rule = if empty {
                 blocks[ix].look.divider = true;
                 ix
@@ -1750,7 +1885,7 @@ impl NotebooksView {
         let was = self.ed.sel;
         self.ed_edit(EditKind::Other, true, cx, |blocks, _, _| {
             for b in blocks.iter_mut().filter(|b| ids.contains(&b.id)) {
-                b.spans = cboard_web::notes::apply_local(&b.spans, &b.id.clone(), &parsed);
+                b.spans = cboard_notes::notes::apply_local(&b.spans, &b.id.clone(), &parsed);
             }
             Some(was)
         });
@@ -1779,6 +1914,7 @@ impl NotebooksView {
             self.ed.skipped_read = false;
             self.ed.dirty = false;
             self.ed.again = false;
+            self.ed.unsure = None;
             self.ed.timer = None;
         }
         self.ed.base = page.blocks.clone();
@@ -1792,7 +1928,7 @@ impl NotebooksView {
     /// Writes what changed now (the pause after the last edit, leaving the document, a test).
     pub fn ed_flush(&mut self, cx: &mut Context<Self>) {
         self.ed.timer = None;
-        if !self.documents || !self.editable {
+        if !self.documents || !self.editable || self.ed.exiting {
             return;
         }
         if self.ed.in_flight {
@@ -1806,41 +1942,41 @@ impl NotebooksView {
             return;
         }
         let page_id = page.id.clone();
-        let plan = de::plan_sync(&page_id, &self.ed.base, &page.blocks, &mut self.ed.seq);
-        if plan.is_empty() {
-            self.ed.dirty = false;
-            self.ed_settled(cx);
-            return;
-        }
-        let chunks: Vec<Value> = de::chunk_groups(&plan.groups, WRITE_CHUNK)
-            .iter()
-            .map(|ops| {
-                Value::Array(
-                    ops.iter()
-                        .filter_map(|o| serde_json::to_value(o).ok())
-                        .collect(),
-                )
-            })
-            .collect();
+        // What was typed since a write without an answer is planned once that write is settled.
+        let writes = if self.ed.unsure.is_some() {
+            Vec::new()
+        } else {
+            let plan = de::plan_sync(&page_id, &self.ed.base, &page.blocks, &mut self.ed.seq);
+            if plan.is_empty() {
+                self.ed.dirty = false;
+                self.ed_settled(cx);
+                return;
+            }
+            plan_writes(plan)
+        };
+        let mut held = Held {
+            page: page_id.clone(),
+            base: self.ed.base.clone(),
+            real: HashMap::new(),
+            unsure: self.ed.unsure.clone(),
+        };
         if let Some(local) = self.local.as_mut() {
-            let mut made: HashMap<String, String> = HashMap::new();
-            for ops in &chunks {
-                match apply_local_ordered(local, ops, &mut self.local_seq) {
+            for write in &writes {
+                match apply_local_ordered(local, &write.ops, &mut self.local_seq) {
                     Ok(created) => {
-                        for c in created {
-                            if let Some(client) = c.client_id {
-                                made.insert(client, c.node_id);
-                            }
-                        }
+                        let created = created.into_iter();
+                        held.stored(write, created.map(|c| (c.client_id, c.node_id)));
                     }
                     Err(e) => {
                         self.error = Some(e);
+                        self.ed_take(&held);
                         cx.notify();
                         return;
                     }
                 }
             }
-            self.ed_ack(plan, &page_id, made, cx);
+            self.ed_take(&held);
+            self.ed_saved(&page_id, cx);
             return;
         }
         let Some(api) = self.api.clone() else {
@@ -1848,21 +1984,18 @@ impl NotebooksView {
         };
         let project = self.project.clone();
         let call = Arc::clone(&api);
-        let Some(job) = api.spawn_future(async move {
-            let mut made: Vec<(String, String)> = Vec::new();
-            for ops in chunks {
-                let reply = call.write_scene_ops(&project, ops).await?;
-                made.extend(
-                    reply
-                        .created
-                        .iter()
-                        .filter_map(|c| Some((c.client_id.clone()?, c.node_id.clone()))),
-                );
-            }
-            Ok::<_, String>(made)
+        let saving = Arc::new(AsyncMutex::new(held));
+        // Held until the save ends, so the exit can wait for it.
+        let Ok(mut held) = Arc::clone(&saving).try_lock_owned() else {
+            return;
+        };
+        let Some(job) = api.spawn_write(async move {
+            held.settle(&call, &project).await?;
+            held.send_all(&call, &project, writes).await
         }) else {
             return;
         };
+        self.ed.saving = Some(Arc::clone(&saving));
         self.ed.in_flight = true;
         self.ed.epoch += 1;
         self.writes_in_flight += 1;
@@ -1871,15 +2004,19 @@ impl NotebooksView {
             let _ = this.update(cx, |view, cx| {
                 view.writes_in_flight = view.writes_in_flight.saturating_sub(1);
                 view.ed.in_flight = false;
+                view.ed.saving = None;
+                // Only the exit can hold it now, and then nothing is planned here any more.
+                if let Ok(held) = saving.try_lock() {
+                    view.ed_take(&held);
+                }
                 match result {
-                    Ok(made) => view.ed_ack(plan, &page_id, made.into_iter().collect(), cx),
+                    Ok(()) => view.ed_saved(&page_id, cx),
                     Err(e) => {
-                        // shortcut: a write cut short in the middle of a long batch leaves the server
-                        // part-way, and the retry diffs against the same base; upgrade to a per-chunk
-                        // base when pastes past one write matter.
                         view.ed.failures += 1;
                         view.ed.again = false;
-                        view.ed.switch_to = None;
+                        if view.ed.switch_to.take().is_some() {
+                            view.reveal = None;
+                        }
                         view.ed.create_after = false;
                         if view.ed.failures <= MAX_RETRIES {
                             view.error = Some(format!("Could not save, trying again: {e}"));
@@ -1901,16 +2038,74 @@ impl NotebooksView {
         .detach();
     }
 
-    /// The server took the plan: its new blocks have real ids, which replace the temporary ones
-    /// wherever they are held (the screen, the undo steps, the base the next diff starts from).
-    fn ed_ack(
-        &mut self,
-        plan: de::SyncPlan,
-        page_id: &str,
-        made: HashMap<String, String>,
-        cx: &mut Context<Self>,
-    ) {
+    /// The app ends now, and this thread handles no more answers: what a write in flight does not
+    /// hold is sent from the network thread, once that write is answered.
+    pub fn save_before_exit(&mut self, cx: &mut Context<Self>) {
+        if !self.documents || !self.editable || self.ed.exiting {
+            return;
+        }
+        if !self.ed.in_flight {
+            self.ed_flush(cx);
+        }
+        let (Some(saving), Some(api)) = (self.ed.saving.take(), self.api.clone()) else {
+            return;
+        };
+        let Some(page) = self.state.pages.first() else {
+            return;
+        };
+        if page.id != self.ed.page {
+            return;
+        }
+        self.ed.exiting = true;
+        let (page_id, mut blocks) = (page.id.clone(), page.blocks.clone());
+        let (base, mut seq) = (self.ed.base.clone(), self.ed.seq);
+        let project = self.project.clone();
+        let call = Arc::clone(&api);
+        // Not awaited: it counts as in flight, which is what the exit waits for.
+        drop(api.spawn_write(async move {
+            let mut held = saving.lock_owned().await;
+            if let Err(e) = held.settle(&call, &project).await {
+                if held.unsure.is_some() {
+                    return Err(e);
+                }
+            }
+            if held.page != page_id {
+                held.base = base;
+            }
+            name_blocks(&mut blocks, &held.real);
+            let plan = de::plan_sync(&page_id, &held.base, &blocks, &mut seq);
+            held.send_all(&call, &project, plan_writes(plan)).await
+        }));
+    }
+
+    /// Takes up what a save learned: what the server holds now, and the real ids of new blocks,
+    /// which replace the temporary ones wherever they are held (the screen, the undo steps).
+    fn ed_take(&mut self, held: &Held) {
         self.ed.epoch += 1;
+        if self.ed.page != held.page {
+            return; // The document was left while this was written.
+        }
+        self.ed.base = held.base.clone();
+        self.ed.unsure = held.unsure.clone();
+        let real = &held.real;
+        if let Some(page) = self.state.pages.first_mut() {
+            name_blocks(&mut page.blocks, real);
+        }
+        self.ed.history.remap(real);
+        if let Some(p) = self.picker.as_mut() {
+            if let Some(n) = real.get(&p.block) {
+                p.block = n.clone();
+            }
+        }
+        if let Some(id) = self.pictures.describing.as_mut() {
+            if let Some(n) = real.get(id) {
+                *id = n.clone();
+            }
+        }
+    }
+
+    /// The save of `page_id` ended well: sends what was typed meanwhile, or settles.
+    fn ed_saved(&mut self, page_id: &str, cx: &mut Context<Self>) {
         if self
             .error
             .as_deref()
@@ -1918,11 +2113,6 @@ impl NotebooksView {
         {
             self.error = None;
         }
-        let real: HashMap<String, String> = plan
-            .created
-            .iter()
-            .filter_map(|(client, temp)| made.get(client).map(|n| (temp.clone(), n.clone())))
-            .collect();
         if self.ed.page != page_id {
             // The document was left while this was written: nothing here is the editor's now.
             if std::mem::take(&mut self.ed.again) {
@@ -1931,26 +2121,8 @@ impl NotebooksView {
             self.ed_settled(cx);
             return;
         }
-        let mut after = plan.after;
-        for b in &mut after {
-            if let Some(n) = real.get(&b.id) {
-                b.id = n.clone();
-            }
-        }
-        self.ed.base = after;
-        if let Some(page) = self.state.pages.first_mut() {
-            for b in &mut page.blocks {
-                if let Some(n) = real.get(&b.id) {
-                    b.id = n.clone();
-                }
-            }
+        if let Some(page) = self.state.pages.first() {
             self.ed.dirty = !de::same_content(&self.ed.base, &page.blocks);
-        }
-        self.ed.history.remap(&real);
-        if let Some(p) = self.picker.as_mut() {
-            if let Some(n) = real.get(&p.block) {
-                p.block = n.clone();
-            }
         }
         self.ed.failures = 0;
         if self.ed.dirty || std::mem::take(&mut self.ed.again) {

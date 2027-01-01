@@ -12,7 +12,7 @@ use cboard_context::kit::connect::{
     ATTR_START, BLOCK_END, BLOCK_START, SKILL_PATH,
 };
 use kit_support::connect::*;
-use kit_support::{write, Mock, Resp};
+use kit_support::{mcp_ok, write, Mock, Resp};
 use serde_json::{json, Value};
 
 const PROJECT: &str = "11111111-2222-7333-8444-555555555555";
@@ -506,7 +506,12 @@ fn never_prints_or_copies_the_token() {
     assert!(!all.contains(SECRET) && !all.contains("SECRETSECRET"));
     assert!(!text(&result).contains("No token yet"));
     std::fs::remove_file(dir.path().join(".local/cboard.pat")).unwrap();
-    let none = text(&run(dir.path()));
+    assert!(!text(&run(dir.path())).contains("Agent tokens"));
+    let hosted = ConnectOptions {
+        server: Some("https://hosted.example".into()),
+        ..opts()
+    };
+    let none = text(&run_with(dir.path(), hosted, &deps(&[])));
     assert!(none.contains("Agent tokens"));
     assert!(none.contains("members choose graph:read, graph:contribute, graph:context"));
     assert!(none.contains("viewers are read-only (graph:read only)"));
@@ -1131,6 +1136,25 @@ fn trusts_the_repository_once_in_the_global_codex_config_and_never_touches_other
 }
 
 #[test]
+fn removing_the_old_global_codex_table_keeps_the_array_tables_after_it() {
+    let (dir, home) = (git_repo(), plain_dir());
+    let skills = "[[skills.config]]\npath = \"a\"\n\n[[skills.config]]\npath = \"b\"\n";
+    write(
+        home.path(),
+        ".codex/config.toml",
+        &format!("[mcp_servers.cboard]\nurl = \"x\"\nbearer_token_env_var = \"CBOARD_PAT\"\n\n[mcp_servers.cboard.env]\nA = \"1\"\n\n{skills}"),
+    );
+    run_with(
+        dir.path(),
+        clients(&["codex"]),
+        &deps_home(home.path(), &[]),
+    );
+    let global = std::fs::read_to_string(home.path().join(".codex/config.toml")).unwrap();
+    assert!(global.starts_with(skills), "{global}");
+    assert!(!global.contains("mcp_servers.cboard"), "{global}");
+}
+
+#[test]
 fn creates_the_global_codex_config_when_it_is_missing() {
     let home = plain_dir();
     run_with(
@@ -1182,7 +1206,8 @@ async fn discovery(path: &'static str) -> Mock {
         {
             Resp::json(200, json!({"resource": format!("https://x{path}")}))
         } else {
-            Resp::status(404)
+            // A server with sign-in refuses calls without a token.
+            Resp::status(401)
         }
     })
     .await
@@ -1351,14 +1376,59 @@ async fn says_so_when_the_oauth_discovery_document_is_missing_or_the_server_is_u
     assert!(
         text(&finish_agents(result, &d, false).await).contains("Server: no OAuth sign-in found")
     );
-    let down = good_discovery().await;
-    let result = run_with(git_repo().path(), at(&down, &["cursor"]), &d);
-    drop(down);
+    let down = ConnectOptions {
+        server: Some("https://down.invalid".into()),
+        ..clients(&["cursor"])
+    };
+    let result = run_with(git_repo().path(), down, &d);
     let out = text(&finish_agents(result, &d, false).await);
     assert!(
         out.contains("Server: could not check OAuth sign-in ("),
         "{out}"
     );
+}
+
+/// The desktop app and `cboard serve`: no token, no OAuth. `whoami` fails while no project is open.
+#[tokio::test]
+async fn a_local_server_without_sign_in_registers_agents_and_never_starts_a_login() {
+    for project_open in [false, true] {
+        let server = Mock::start(move |req| match req.path.as_str() {
+            "/mcp" if project_open => mcp_ok(&json!({})),
+            "/mcp" => Resp::status(500),
+            _ => Resp::status(404),
+        })
+        .await;
+        let (dir, home) = (git_repo(), plain_dir());
+        let (mut d, calls) = with_runner(
+            deps_home(home.path(), &[]),
+            |_| false,
+            codex_runner(server.url.clone(), Arc::new(AtomicBool::new(false)), false),
+        );
+        d.interactive = Some(true);
+        let result = run_with(dir.path(), at(&server, &["codex", "cursor"]), &d);
+        let out = text(&finish_agents(result.clone(), &d, false).await);
+        assert!(
+            out.contains("Codex: registered\n")
+                && out.contains("Cursor: registered\n")
+                && out.contains("Server: local, no sign-in needed."),
+            "{out}"
+        );
+        // The same when it is not running, with a hint to start it.
+        drop(server);
+        let down = text(&finish_agents(result, &d, false).await);
+        assert!(
+            down.contains("Codex: registered\n") && down.contains("Start cboard"),
+            "{down}"
+        );
+        for shown in [out, down] {
+            assert!(!shown.contains("sign in"), "{shown}");
+        }
+        assert!(!calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.get(2).map(String::as_str) == Some("login")));
+    }
 }
 
 #[tokio::test]

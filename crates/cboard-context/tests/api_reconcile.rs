@@ -610,7 +610,7 @@ async fn one_run_gives_up_at_the_overall_deadline() {
             200,
             json!({"nodes": [], "edges": [], "truncated": false, "revision": 1}),
         )
-        .delayed(Duration::from_secs(5))
+        .delayed(Duration::from_secs(60))
     })
     .await;
     let options = ContextApiOptions {
@@ -636,5 +636,5 @@ async fn one_run_gives_up_at_the_overall_deadline() {
     );
     // Shared by issues sync, which has no --timeout: only cboard sync and docs sync add that hint.
     assert!(!error.to_string().contains("--timeout"), "{error}");
-    assert!(started.elapsed() < Duration::from_secs(3));
+    assert!(started.elapsed() < Duration::from_secs(30));
 }

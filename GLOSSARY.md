@@ -1,14 +1,34 @@
 # Glossary
 
-**Board (whiteboard).** A project canvas with a `surface` of `human` or `ai` (D-19). Docs say
-"board"; the database tables are named `whiteboards`, `whiteboard_elements`, `whiteboard_seq`,
-`whiteboard_files` and `whiteboard_element_log` (migration 007), because migration 001 already
-owns the legacy Phase-0 `boards` tables (deferred custom board, not the product board).
+## Scene
 
-**Human board.** A board with `surface = human`. Agents never write it, at any layer.
+**Scene.** The content of a project that people and agents edit together: notebooks, canvases,
+documents, PDF annotations and design frames. Each project has one, separate from the graph. It has no
+human-only or agent-only parts.
+_Avoid_: workspace, shared board.
 
-**AI board.** A board with `surface = ai`. Agents may create it and write their own elements
-on it (D-20); `source_board_ids` optionally names human boards it derives from (D-22).
+**Scene node.** One item in the scene, such as a notebook, a text block, a canvas or a frame. An agent
+may change or delete a scene node a person made.
+_Avoid_: graph node (that is knowledge, which only agents write).
+
+## Clients and sync
+
+**Desktop app.** The GPUI app, cboard's only client since 0.4.0. It runs the local server itself and,
+by default, keeps it running in the tray when its window is closed.
+_Avoid_: web app, web UI, primary client (there is no other).
+
+**Relay.** A small server that passes sync updates between the computers sharing a project. Anyone can
+host one.
+_Avoid_: hosted server, cloud.
+
+**Invite link.** A `cboard://join` address that lets another computer join a shared project. Everyone who
+has it can read and edit the project.
+
+**Light edits.** The changes a phone can make to a canvas: select, move, edit text, change colour and
+delete. Drawing, resizing and adding layers are not light edits. Not built yet.
+
+**Notes only.** The choice, when joining a project, to take its notes instead of everything. Not built
+yet.
 
 ## Project lifecycle
 
@@ -23,30 +43,18 @@ data. Only a minimal lifecycle record (who, when, which project) remains.
 _Avoid_: purge, hard delete.
 
 **Project rename.** Changing a project's display name. The owner or an admin does it on an active
-project; the project id, links and tokens stay the same.
+project; the project id and links stay the same.
 _Avoid_: retitle, move.
 
-**Theme.** The colour scheme of the web app on one device: light, dark or match system (follows the
-operating system). It is not stored on the server and does not change board or graph content.
+**Theme.** The colour scheme of the desktop app on one device: light, dark or match system (follows the
+operating system). It is not stored on the server and does not change project content.
 _Avoid_: skin, appearance mode.
 
 ## Publishing
 
-**Public node.** A hand-written graph node marked public on a public project. Anonymous readers and
-agents without membership see only public nodes; members see all nodes. Repository-derived nodes are
-never public. _Avoid_: published node, shared node.
-
-## Journal
-
-**Journal.** A project's dated research log, kept outside the graph. Each project has a human
-journal and an AI journal. _Avoid_: diary, notes (as a feature name).
-
-**Human journal.** The journal people write in the web app. Agents read it and never write it.
-
-**AI journal.** The journal agents write through MCP. People read it and never edit it.
-
-**Journal entry.** One dated entry: title, Markdown body, kind (`did`, `plan`, `idea`, `note`),
-tags and author. A `plan` entry can be marked done.
+**Public node.** A hand-written graph node marked public on a public project. People outside the project
+would see only public nodes. Nodes that come from a repository are never public. No server publishes
+projects today. _Avoid_: published node, shared node.
 
 ## Documents
 
@@ -66,3 +74,14 @@ _Avoid_: footnote (the rendering), link.
 **Stale page.** A document page with at least one cited node that changed after the page was
 written.
 _Avoid_: outdated, expired.
+
+## Retired
+
+**Board (whiteboard).** The canvas used before the scene, either a person's or an agent's. No client shows
+boards; the scene holds a copy, and no MCP tool reaches the originals. Their tables are named `whiteboard*`.
+
+**Journal.** A dated log that a project had, one for people and one for agents. No client shows it;
+agents can read the copy in the scene. _Avoid_: diary, notes (as a feature name).
+
+**Hosted mode.** The old online service, with accounts, tokens and sign-in. Code or docs marked "hosted" or
+"legacy" refer to it.

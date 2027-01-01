@@ -1,3 +1,4 @@
+use cboard_notes::export::ExportFormat;
 use serde::Deserialize;
 use std::time::Duration;
 
@@ -89,7 +90,7 @@ impl SettingsSection {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 pub struct ProjectEntry {
     pub id: String,
     #[serde(default)]
@@ -100,6 +101,16 @@ pub struct ProjectEntry {
     pub owner_id: String,
     #[serde(default)]
     pub archived: bool,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub page_count: usize,
+    #[serde(default)]
+    pub note_count: usize,
+    #[serde(default)]
+    pub graph_node_count: usize,
+    #[serde(default)]
+    pub synced: bool,
 }
 
 impl ProjectEntry {
@@ -140,23 +151,74 @@ impl ProjectScope {
     ];
 }
 
+fn scope_matches(p: &ProjectEntry, scope: ProjectScope, viewer: &str) -> bool {
+    // Without a known session every project counts as the viewer's own.
+    let owned = viewer.is_empty() || p.owner_id == viewer;
+    match scope {
+        ProjectScope::All => !p.archived,
+        ProjectScope::Owned => !p.archived && owned,
+        ProjectScope::Shared => !p.archived && !owned,
+        ProjectScope::Public => !p.archived && p.is_public(),
+        ProjectScope::Archived => p.archived,
+    }
+}
+
+pub fn project_scope_count(list: &[ProjectEntry], scope: ProjectScope, viewer: &str) -> usize {
+    list.iter()
+        .filter(|p| scope_matches(p, scope, viewer))
+        .count()
+}
+
+fn pluralize(count: usize, singular: &str, plural: &str) -> String {
+    if count == 1 {
+        format!("1 {singular}")
+    } else {
+        format!("{count} {plural}")
+    }
+}
+
+pub fn project_counts_label(project: &ProjectEntry) -> String {
+    format!(
+        "{} · {} · {}",
+        pluralize(project.page_count, "page", "pages"),
+        pluralize(project.note_count, "note", "notes"),
+        pluralize(project.graph_node_count, "node", "nodes"),
+    )
+}
+
+pub fn format_activity_label(raw: Option<&str>) -> Option<String> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if let Some((date, rest)) = s.split_once('T') {
+        if date.len() == 10 && rest.as_bytes().get(2) == Some(&b':') {
+            if let Some(hm) = rest.get(..5) {
+                let is_utc = rest.ends_with('Z')
+                    || rest.ends_with('z')
+                    || rest.ends_with("+00:00")
+                    || rest.ends_with("-00:00");
+                return Some(if is_utc {
+                    format!("{date} {hm} UTC")
+                } else {
+                    format!("{date} {hm}")
+                });
+            }
+        }
+    }
+    let trimmed = s.split('.').next().unwrap_or(s).trim_end_matches('Z');
+    Some(trimmed.replace('T', " "))
+}
+
 pub fn filter_projects<'a>(
     list: &'a [ProjectEntry],
     query: &str,
     scope: ProjectScope,
     viewer: &str,
 ) -> Vec<&'a ProjectEntry> {
-    // Without a known session every project counts as the viewer's own.
-    let owned = |p: &ProjectEntry| viewer.is_empty() || p.owner_id == viewer;
     let q = query.trim().to_ascii_lowercase();
     list.iter()
-        .filter(|p| match scope {
-            ProjectScope::All => !p.archived,
-            ProjectScope::Owned => !p.archived && owned(p),
-            ProjectScope::Shared => !p.archived && !owned(p),
-            ProjectScope::Public => !p.archived && p.is_public(),
-            ProjectScope::Archived => p.archived,
-        })
+        .filter(|p| scope_matches(p, scope, viewer))
         .filter(|p| {
             q.is_empty()
                 || p.name().to_ascii_lowercase().contains(&q)
@@ -378,17 +440,26 @@ pub enum CommandKind {
     Share,
     NewNotebook,
     NewDocument,
+    ExportDocument(ExportFormat),
+    ExportCanvas(cboard_export::Format),
+    ExportNotebook(cboard_export::Format),
     NewProject,
     NewPage,
     ToggleTheme,
     ToggleSidebars,
+    Present,
     ZoomFit,
     ZoomReset,
     ZoomIn,
     ZoomOut,
     Undo,
     Redo,
+    Group,
+    Ungroup,
+    WrapStack,
+    CopyCss,
     RefreshProjects,
+    Quit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -398,6 +469,17 @@ pub struct PaletteCommand {
     pub title: String,
     pub hint: &'static str,
     pub kind: CommandKind,
+}
+
+/// Offered beside [`build_commands`] while one layer is selected on the canvas.
+pub fn copy_css_command() -> PaletteCommand {
+    PaletteCommand {
+        id: "edit:copy-css".into(),
+        group: "Canvas",
+        title: "Copy as CSS".into(),
+        hint: "",
+        kind: CommandKind::CopyCss,
+    }
 }
 
 pub fn build_commands(
@@ -507,6 +589,34 @@ pub fn build_commands(
             kind: CommandKind::Redo,
         });
         cmds.push(PaletteCommand {
+            id: "edit:group".into(),
+            group: "Canvas",
+            title: "Group Selection".into(),
+            hint: "Ctrl+G",
+            kind: CommandKind::Group,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:ungroup".into(),
+            group: "Canvas",
+            title: "Ungroup Selection".into(),
+            hint: "Ctrl+Shift+G",
+            kind: CommandKind::Ungroup,
+        });
+        cmds.push(PaletteCommand {
+            id: "edit:wrap-stack".into(),
+            group: "Canvas",
+            title: "Wrap Selection in a Stack".into(),
+            hint: "Shift+A",
+            kind: CommandKind::WrapStack,
+        });
+        cmds.push(PaletteCommand {
+            id: "view:present".into(),
+            group: "Canvas",
+            title: "Present Frames".into(),
+            hint: "Ctrl+Alt+Enter",
+            kind: CommandKind::Present,
+        });
+        cmds.push(PaletteCommand {
             id: "view:zoom-fit".into(),
             group: "Canvas",
             title: "Zoom to Fit Scene".into(),
@@ -534,6 +644,42 @@ pub fn build_commands(
             hint: "Ctrl+-",
             kind: CommandKind::ZoomOut,
         });
+        for (format, name) in [
+            (ExportFormat::Docx, "Word"),
+            (ExportFormat::Markdown, "Markdown"),
+        ] {
+            cmds.push(PaletteCommand {
+                id: format!("action:export-{}", format.extension()),
+                group: "Documents",
+                title: format!("Export Document as {name} (.{})…", format.extension()),
+                hint: "Export",
+                kind: CommandKind::ExportDocument(format),
+            });
+        }
+        use cboard_export::Format;
+        for format in [Format::Svg, Format::Png, Format::Pdf] {
+            let ext = format.extension();
+            cmds.push(PaletteCommand {
+                id: format!("action:export-canvas-{ext}"),
+                group: "Canvas",
+                title: format!("Export Canvas as {} (.{ext})…", ext.to_uppercase()),
+                hint: "Export",
+                kind: CommandKind::ExportCanvas(format),
+            });
+        }
+        for (format, what) in [
+            (Format::Pdf, "Notebook as PDF"),
+            (Format::Png, "Notebook Page as PNG"),
+        ] {
+            let ext = format.extension();
+            cmds.push(PaletteCommand {
+                id: format!("action:export-notebook-{ext}"),
+                group: "Notebooks",
+                title: format!("Export {what} (.{ext})…"),
+                hint: "Export",
+                kind: CommandKind::ExportNotebook(format),
+            });
+        }
     }
 
     for p in projects.iter().filter(|p| !p.archived) {
@@ -545,6 +691,14 @@ pub fn build_commands(
             kind: CommandKind::OpenProject(p.id.clone()),
         });
     }
+    // Last, away from the commands used most.
+    cmds.push(PaletteCommand {
+        id: "action:quit".into(),
+        group: "Workspace",
+        title: "Quit cboard".into(),
+        hint: "Ctrl+Q",
+        kind: CommandKind::Quit,
+    });
 
     cmds
 }
@@ -647,6 +801,7 @@ mod tests {
                 visibility: "private".into(),
                 owner_id: "u1".into(),
                 archived: false,
+                ..ProjectEntry::default()
             },
             ProjectEntry {
                 id: "019a4000-0000-7000-8000-000000000002".into(),
@@ -654,6 +809,7 @@ mod tests {
                 visibility: "public".into(),
                 owner_id: "u1".into(),
                 archived: false,
+                ..ProjectEntry::default()
             },
             ProjectEntry {
                 id: "019a4000-0000-7000-8000-000000000003".into(),
@@ -661,6 +817,7 @@ mod tests {
                 visibility: "private".into(),
                 owner_id: "u1".into(),
                 archived: true,
+                ..ProjectEntry::default()
             },
             ProjectEntry {
                 id: "019a4000-0000-7000-8000-000000000004".into(),
@@ -668,6 +825,7 @@ mod tests {
                 visibility: "private".into(),
                 owner_id: "u2".into(),
                 archived: false,
+                ..ProjectEntry::default()
             },
         ]
     }
@@ -800,6 +958,114 @@ mod tests {
         assert_eq!(
             remaining_spin_duration(Duration::from_millis(1200), period),
             Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn project_entry_metrics_deserialize_with_defaults() {
+        let minimal: ProjectEntry = serde_json::from_value(serde_json::json!({
+            "id": "019a4000-0000-7000-8000-0000000000aa",
+            "title": "Minimal",
+            "visibility": "private",
+            "owner_id": "u1",
+            "archived": false
+        }))
+        .unwrap();
+        assert_eq!(minimal.updated_at, None);
+        assert_eq!(minimal.page_count, 0);
+        assert_eq!(minimal.note_count, 0);
+        assert_eq!(minimal.graph_node_count, 0);
+        assert!(!minimal.synced);
+
+        let full: ProjectEntry = serde_json::from_value(serde_json::json!({
+            "id": "019a4000-0000-7000-8000-0000000000bb",
+            "title": "Full",
+            "visibility": "public",
+            "owner_id": "u1",
+            "archived": false,
+            "updated_at": "2026-04-15T09:30:45.123Z",
+            "page_count": 3,
+            "note_count": 1,
+            "graph_node_count": 12,
+            "synced": true
+        }))
+        .unwrap();
+        assert_eq!(full.updated_at.as_deref(), Some("2026-04-15T09:30:45.123Z"));
+        assert_eq!(full.page_count, 3);
+        assert_eq!(full.note_count, 1);
+        assert_eq!(full.graph_node_count, 12);
+        assert!(full.synced);
+    }
+
+    #[test]
+    fn scope_counts_and_compact_labels_match_spec() {
+        let list = sample_projects();
+        for (scope, _) in ProjectScope::ALL {
+            assert_eq!(
+                project_scope_count(&list, scope, "u1"),
+                filter_projects(&list, "", scope, "u1").len(),
+                "{scope:?}"
+            );
+        }
+        assert_eq!(project_scope_count(&list, ProjectScope::All, "u1"), 3);
+        assert_eq!(project_scope_count(&list, ProjectScope::Owned, "u1"), 2);
+        assert_eq!(project_scope_count(&list, ProjectScope::Shared, "u1"), 1);
+        assert_eq!(project_scope_count(&list, ProjectScope::Public, "u1"), 1);
+        assert_eq!(project_scope_count(&list, ProjectScope::Archived, "u1"), 1);
+
+        let zero: ProjectEntry = serde_json::from_value(serde_json::json!({
+            "id": "p0",
+            "title": "Empty"
+        }))
+        .unwrap();
+        assert_eq!(project_counts_label(&zero), "0 pages · 0 notes · 0 nodes");
+
+        let one: ProjectEntry = serde_json::from_value(serde_json::json!({
+            "id": "p1",
+            "title": "One",
+            "page_count": 1,
+            "note_count": 1,
+            "graph_node_count": 1
+        }))
+        .unwrap();
+        assert_eq!(project_counts_label(&one), "1 page · 1 note · 1 node");
+
+        let many: ProjectEntry = serde_json::from_value(serde_json::json!({
+            "id": "p2",
+            "title": "Many",
+            "page_count": 2,
+            "note_count": 4,
+            "graph_node_count": 9
+        }))
+        .unwrap();
+        assert_eq!(project_counts_label(&many), "2 pages · 4 notes · 9 nodes");
+
+        assert_eq!(format_activity_label(None), None);
+        assert_eq!(format_activity_label(Some("")), None);
+        assert_eq!(format_activity_label(Some("   ")), None);
+        let formatted = format_activity_label(Some("2026-04-15T09:30:45.123Z"))
+            .expect("valid timestamp must produce label");
+        assert!(formatted.contains("2026-04-15"), "got {formatted:?}");
+        assert!(
+            !formatted.contains(".123Z"),
+            "got raw millis: {formatted:?}"
+        );
+        // UTF-8 multibyte character crossing byte offset 5 must not panic.
+        let utf8_label = format_activity_label(Some("2026-04-15T1\u{00e9}:30Z"));
+        assert!(utf8_label.is_some());
+
+        // Only append UTC when offset is explicitly UTC.
+        assert_eq!(
+            format_activity_label(Some("2026-04-15T09:30:45Z")).as_deref(),
+            Some("2026-04-15 09:30 UTC")
+        );
+        assert_eq!(
+            format_activity_label(Some("2026-04-15T09:30:45+00:00")).as_deref(),
+            Some("2026-04-15 09:30 UTC")
+        );
+        assert_eq!(
+            format_activity_label(Some("2026-04-15T09:30:45+02:00")).as_deref(),
+            Some("2026-04-15 09:30")
         );
     }
 }

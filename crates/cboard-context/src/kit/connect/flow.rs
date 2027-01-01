@@ -13,7 +13,10 @@ use super::super::config::{
     DEFAULT_TOKEN_FILE, LOCAL_TOKEN_FILE,
 };
 use super::super::device::{device_login, DeviceOptions};
-use super::super::mcp::{describe_whoami, fetch_whoami, http_client, mcp_call, McpErrorKind};
+use super::super::mcp::{
+    describe_whoami, fetch_whoami, http_client, mcp_call, mcp_call_local, McpErrorKind,
+    DEFAULT_TIMEOUT_MS,
+};
 use super::super::util::{js_str, resolve};
 use super::super::wait::{retry_wake, WakeOptions};
 use super::{
@@ -27,7 +30,10 @@ pub const CONNECT_HELP: &str = "Usage: cboard connect [--project <uuid>] [--serv
                       [--goal \"<one line>\"] [--reference <projectId> --name <name>]...
                       [--remove-reference <name>]...
 
-Without a usable token (none saved, or the server rejects it) connect logs in through your browser: it
+Hosted mode is retired: login, tokens, --renew and --reference are legacy and work only with an older hosted
+server. To bind a repository to a local project, use \"cboard init\".
+
+A local server needs no token and no login. Otherwise, without a usable token (none saved, or the server rejects it) connect logs in through your browser: it
 prints a URL and a code, you approve and pick the project there, and the token is saved to the repository's
 token file (kept out of Git; never printed). --no-login skips that and needs --project and an existing token.
 --renew logs in again although the token works, and replaces the token file once the server accepts the new
@@ -37,12 +43,12 @@ Writes .cboard.json, .mcp.json (its header helper runs \"cboard headers\"), the 
 \"cboard check\" and \"cboard brief\"), an AGENTS.md block, the cboard-graph skill and a .gitattributes block.
 No script is copied into .cboard/; an old JS kit left there is no longer used and is left in place.
 Rerun to update. --client <gemini|agy|codex|cursor|vscode> (repeatable) registers that agent with the per-project OAuth URL
-<server>/mcp/p/<projectId>; no token goes into its config, the agent signs in in the browser. Codex is also
-trusted in ~/.codex/config.toml and signed in automatically (a terminal, no --no-login); agy runs \"agy mcp add\"
+<server>/mcp/p/<projectId>; no token goes into its config. With a hosted server the agent signs in in the browser.
+Codex is also trusted in ~/.codex/config.toml and, with a hosted server, signed in automatically (a terminal, no --no-login); agy runs \"agy mcp add\"
 (or edits ~/.gemini/config/mcp_config.json); connect checks the result and prints one line per agent.
 --codex is the same as --client codex.
 --goal creates (or, with a different text, revises) the project's one goal requirement node and remembers
-its id in .cboard.json; it needs a token (graph:read, graph:contribute). Rerunning without --goal leaves it alone.
+its id in .cboard.json; a hosted server needs a token (graph:read, graph:contribute). Rerunning without --goal leaves it alone.
 --reference <projectId> --name <name> (repeatable, in pairs) lets this repository read another project without
 writing to it: it records the reference in .cboard.json, adds an MCP server \"cboard-ref-<name>\" and expects a
 graph:read token for that project in .cboard/ref-<name>.token (kept out of Git). The project owner must have
@@ -83,8 +89,8 @@ fn write_secret(path: &Path, text: &str) -> std::io::Result<()> {
     options.open(path)?.write_all(text.as_bytes())
 }
 
-/// Checks what connect registered, signs Codex in when a terminal is attached, and replaces the
-/// per-agent lines with the checked ones.
+/// Checks what connect registered, signs Codex in when the server has a sign-in and a terminal is
+/// attached, and replaces the per-agent lines with the checked ones.
 pub async fn finish_agents(
     result: ConnectResult,
     deps: &ConnectDeps,
@@ -93,35 +99,11 @@ pub async fn finish_agents(
     if result.agents.is_empty() {
         return result;
     }
-    let interactive = deps.is_interactive(true);
-    let mut out: Vec<String> = Vec::new();
-    for agent in &result.agents {
-        if !agent.ok {
-            out.push(agent.line(false));
-            continue;
-        }
-        let mut checked = agent.verify(deps);
-        if agent.can_login() && checked.signed_in == Some(false) {
-            if interactive && !no_login {
-                out.push("Codex: opening the browser to sign in...".to_string());
-                if !agent.login(deps) {
-                    out.push("Codex: sign-in did not finish.".to_string());
-                }
-                checked = agent.verify(deps);
-            } else {
-                out.push("Codex: to sign in, run in this repo: codex mcp login cboard".to_string());
-            }
-        }
-        out.push(match checked.error {
-            Some(reason) => agent.with_error(reason).line(false),
-            None => agent.line(checked.signed_in == Some(true)),
-        });
-    }
     let url = format!(
         "{}/.well-known/oauth-protected-resource/mcp/p/{}",
         result.server, result.project_id
     );
-    let checked = async {
+    let discovery = async {
         let res = http_client()
             .get(&url)
             .timeout(deps.oauth_check_timeout)
@@ -134,23 +116,52 @@ pub async fn finish_agents(
         } else {
             None
         };
-        Ok::<_, String>((status.as_u16(), body))
+        let suffix = format!("/mcp/p/{}", result.project_id);
+        let offered = body
+            .as_ref()
+            .and_then(|b| b.get("resource"))
+            .and_then(Value::as_str)
+            .is_some_and(|r| r.ends_with(&suffix));
+        Ok::<_, String>((status.as_u16(), offered))
     }
     .await;
-    out.push(match checked {
-        Ok((status, body)) => {
-            let suffix = format!("/mcp/p/{}", result.project_id);
-            if body
-                .as_ref()
-                .and_then(|b| b.get("resource"))
-                .and_then(Value::as_str)
-                .is_some_and(|r| r.ends_with(&suffix))
-            {
-                "Server: OAuth sign-in is available for this project URL.".to_string()
+    // The app and `cboard serve` have no sign-in, so asking for one would only fail.
+    let no_sign_in = Url::parse(&result.server).is_ok_and(|u| is_local_host(&u))
+        && !matches!(discovery, Ok((_, true)))
+        && !local_wants_token(&result.server).await;
+    let interactive = deps.is_interactive(true);
+    let mut out: Vec<String> = Vec::new();
+    for agent in &result.agents {
+        if !agent.ok {
+            out.push(agent.line(false));
+            continue;
+        }
+        let mut checked = agent.verify(deps);
+        if !no_sign_in && agent.can_login() && checked.signed_in == Some(false) {
+            if interactive && !no_login {
+                out.push("Codex: opening the browser to sign in...".to_string());
+                if !agent.login(deps) {
+                    out.push("Codex: sign-in did not finish.".to_string());
+                }
+                checked = agent.verify(deps);
             } else {
-                format!("Server: no OAuth sign-in found for this project URL (HTTP {status}); sign-in will not work yet.")
+                out.push("Codex: to sign in, run in this repo: codex mcp login cboard".to_string());
             }
         }
+        out.push(match checked.error {
+            Some(reason) => agent.with_error(reason).line(false),
+            None if no_sign_in => agent.line_without_sign_in(),
+            None => agent.line(checked.signed_in == Some(true)),
+        });
+    }
+    out.push(match discovery {
+        Ok(_) if no_sign_in => "Server: local, no sign-in needed.".to_string(),
+        Err(_) if no_sign_in => format!(
+            "Server: nothing answers at {}. Start cboard before you use these agents; no sign-in is needed.",
+            result.server
+        ),
+        Ok((_, true)) => "Server: OAuth sign-in is available for this project URL.".to_string(),
+        Ok((status, false)) => format!("Server: no OAuth sign-in found for this project URL (HTTP {status}); sign-in will not work yet."),
         Err(e) => format!("Server: could not check OAuth sign-in ({e}); sign-in may not work yet."),
     });
     let mut lines = result.lines.clone();
@@ -169,6 +180,7 @@ struct Usable {
 }
 
 /// Distinguishes missing and rejected tokens; a network failure is not a rejection.
+/// LEGACY hosted client (see `kit`): uses `list_projects`.
 async fn token_usable(
     repo: &Path,
     deps: &ConnectDeps,
@@ -270,6 +282,14 @@ async fn token_usable(
     }
 }
 
+/// True when a local server refuses calls without a token. The default one is tokenless; one that is
+/// not running cannot say, and connect only writes files, so that is no reason to ask for a login.
+async fn local_wants_token(server: &str) -> bool {
+    mcp_call_local(server, None, "whoami", json!({}), DEFAULT_TIMEOUT_MS)
+        .await
+        .is_err_and(|e| e.kind == McpErrorKind::Unauthorized)
+}
+
 /// `connect`, preceded by the browser (device) login when there is no usable token and no --project.
 /// The token is written to the repository's token file before `connect` runs, so it is kept out of Git.
 /// `no_login` skips the token check and the login.
@@ -331,6 +351,9 @@ async fn connect_and_login(options: &ConnectOptions, deps: &ConnectDeps) -> Fail
         return Err(ConnectError::new(format!(
             "--renew needs a connected repository (projectId in {CONFIG_FILE})"
         )));
+    }
+    if local && !options.renew && !local_wants_token(&server).await {
+        return connect(options, deps);
     }
     let mut status = "";
     if !options.renew {
@@ -424,6 +447,7 @@ async fn connect_and_login(options: &ConnectOptions, deps: &ConnectDeps) -> Fail
 }
 
 /// Replaces the token file with a freshly granted token, only once the server accepts it for the same project.
+/// LEGACY hosted client (see `kit`): uses `list_projects`.
 #[allow(clippy::too_many_arguments)]
 async fn renew_token(
     token: &Token,
@@ -537,7 +561,8 @@ fn base36(mut n: u64) -> String {
 /// Creates or revises the project's goal: one node (client key `cboard:project-goal`, a `requirement`,
 /// or a `question` in a research-only folder without Git; property `cboardGoal`), remembered as
 /// `goalNodeId` in .cboard.json. The same text changes nothing; a different text revises the node.
-/// Needs a token with graph:read and graph:contribute.
+/// A hosted server needs a token with graph:read and graph:contribute; a local one gets no token and is
+/// bound to the configured project, whatever its window has open.
 pub async fn set_goal(repo: &Path, goal: &str, deps: &ConnectDeps) -> Fail<(GoalAction, String)> {
     let title = goal.split_whitespace().collect::<Vec<_>>().join(" ");
     if title.is_empty() || title.chars().count() > 300 {
@@ -546,38 +571,51 @@ pub async fn set_goal(repo: &Path, goal: &str, deps: &ConnectDeps) -> Fail<(Goal
         ));
     }
     let config = resolve_config(&*deps.env, repo, true).map_err(config_error)?;
+    let hosted = config.hosted;
     let token = read_token(&config, &*deps.env);
     let Some(project_id) = config
         .project_id
         .clone()
-        .filter(|_| !token.expose().is_empty())
+        .filter(|_| !hosted || !token.expose().is_empty())
     else {
-        return Err(ConnectError::new(format!(
-            "--goal needs a token ({}) and a project in {CONFIG_FILE}",
-            token_fix(&config)
-        )));
+        return Err(ConnectError::new(if hosted {
+            format!(
+                "--goal needs a token ({}) and a project in {CONFIG_FILE}",
+                token_fix(&config)
+            )
+        } else {
+            format!("--goal needs a project in {CONFIG_FILE}")
+        }));
+    };
+    let send = |name: &'static str, args: Value| {
+        let (api, token, project) = (config.api.clone(), token.clone(), project_id.clone());
+        async move {
+            if hosted {
+                mcp_call(&api, &token, name, args, 60_000).await
+            } else {
+                mcp_call_local(&api, Some(&project), name, args, 60_000).await
+            }
+        }
     };
     let call = |name: &'static str, args: Value| {
-        let (api, token) = (config.api.clone(), token.clone());
-        async move {
-            mcp_call(&api, &token, name, args, 60_000)
-                .await
-                .map_err(|e| e.message)
-        }
+        let sent = send(name, args);
+        async move { sent.await.map_err(|e| e.message) }
     };
     // A folder without Git is research-only: its goal is the research question, not a requirement.
     let research_only = !super::super::config::is_git_repo(repo);
     let run = async {
         let mut node: Option<Value> = None;
         if let Some(id) = &config.goal_node_id {
-            node = call(
-                "get_graph_node",
-                json!({"project_id": project_id, "node_id": id}),
-            )
-            .await?
-            .pointer("/data/node")
-            .filter(|n| !n.is_null())
-            .cloned();
+            let args = json!({"project_id": project_id, "node_id": id});
+            node = match send("get_graph_node", args).await {
+                Ok(found) => found
+                    .pointer("/data/node")
+                    .filter(|n| !n.is_null())
+                    .cloned(),
+                // The remembered id is from another project: look the goal up instead.
+                Err(e) if e.code.as_deref() == Some("not_found") => None,
+                Err(e) => return Err(e.message),
+            };
         }
         if node.is_none() {
             let found = call("query_graph", json!({"project_id": project_id, "types": ["requirement", "question"], "limit": 50})).await?;
@@ -663,9 +701,12 @@ pub async fn set_goal(repo: &Path, goal: &str, deps: &ConnectDeps) -> Fail<(Goal
         Ok((action, node_id))
     };
     run.await.map_err(|message: String| {
-        ConnectError::new(format!(
-            "could not set the goal ({message}); the token needs graph:read and graph:contribute"
-        ))
+        let hint = if hosted {
+            "; the token needs graph:read and graph:contribute"
+        } else {
+            ""
+        };
+        ConnectError::new(format!("could not set the goal ({message}){hint}"))
     })
 }
 

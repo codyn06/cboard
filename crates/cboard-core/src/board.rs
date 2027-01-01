@@ -1,19 +1,12 @@
-//! Board sync wire protocol v1 (packages/board-protocol): limits, close codes, inbound frame
-//! validation, the per-element accept rule and the permission mode. Elements are kept as JSON
+//! Rules for the older whiteboards: limits, element validation, the per-element accept rule and the
+//! permission mode, plus the socket close codes the scene socket uses. Elements are kept as JSON
 //! objects: the sync fields are checked, every other field is preserved untouched.
 
 use serde_json::{Map, Value};
 
-pub const PROTOCOL_VERSION: i64 = 1;
-pub const WS_PATH_PREFIX: &str = "/ws/boards/";
-
-/// Whole frame, UTF-8 bytes.
-pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-pub const MAX_ELEMENTS_PER_OPS: usize = 200;
 /// Serialized element JSON; equals the whiteboard_elements.data CHECK.
 pub const MAX_ELEMENT_BYTES: usize = 262_144;
 pub const MAX_ELEMENT_ID_LENGTH: usize = 128;
-pub const MAX_SELECTION: usize = 2000;
 pub const MAX_FILE_BYTES: usize = 5 * 1024 * 1024;
 pub const PROJECT_FILE_QUOTA_BYTES: i64 = 50 * 1024 * 1024;
 pub const FILE_MIME_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/webp", "image/gif"];
@@ -97,23 +90,6 @@ pub struct WireElement {
     pub data: Map<String, Value>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub enum ClientMessage {
-    Hello {
-        last_seq: Option<i64>,
-    },
-    Ops {
-        client_op_id: String,
-        elements: Vec<WireElement>,
-    },
-    Presence {
-        pointer: Value,
-        selection: Vec<String>,
-        tool: Option<String>,
-    },
-    Ping,
-}
-
 /// JavaScript string length (UTF-16 code units), what zod's min/max count.
 fn js_len(s: &str) -> usize {
     s.encode_utf16().count()
@@ -157,86 +133,6 @@ pub fn wire_element(v: &Value) -> Option<WireElement> {
         is_deleted,
         data: o.clone(),
     })
-}
-
-fn parse_shape(v: &Value) -> Option<ClientMessage> {
-    let o = v.as_object()?;
-    Some(match o.get("type")?.as_str()? {
-        "hello" => {
-            if safe_int(o.get("protocol")?)? != PROTOCOL_VERSION {
-                return None;
-            }
-            let last_seq = match o.get("lastSeq")? {
-                Value::Null => None,
-                v => Some(safe_int(v).filter(|s| *s >= 0)?),
-            };
-            ClientMessage::Hello { last_seq }
-        }
-        "ops" => {
-            let client_op_id = bounded_str(o.get("clientOpId")?, 1, 64)?;
-            let list = o.get("elements")?.as_array()?;
-            if list.is_empty() {
-                return None;
-            }
-            let elements = list.iter().map(wire_element).collect::<Option<Vec<_>>>()?;
-            ClientMessage::Ops {
-                client_op_id,
-                elements,
-            }
-        }
-        "presence" => {
-            let pointer = match o.get("pointer")? {
-                Value::Null => Value::Null,
-                Value::Object(p) => {
-                    let (x, y) = (p.get("x")?, p.get("y")?);
-                    if !x.is_number() || !y.is_number() {
-                        return None;
-                    }
-                    serde_json::json!({"x": x, "y": y})
-                }
-                _ => return None,
-            };
-            let sel = o.get("selection")?.as_array()?;
-            if sel.len() > MAX_SELECTION {
-                return None;
-            }
-            let selection = sel
-                .iter()
-                .map(|s| bounded_str(s, 0, MAX_ELEMENT_ID_LENGTH))
-                .collect::<Option<Vec<_>>>()?;
-            let tool = match o.get("tool")? {
-                Value::Null => None,
-                t => Some(bounded_str(t, 0, 64)?),
-            };
-            ClientMessage::Presence {
-                pointer,
-                selection,
-                tool,
-            }
-        }
-        "ping" => ClientMessage::Ping,
-        _ => return None,
-    })
-}
-
-/// Validates one inbound text frame (parseClientMessage). `Err` carries the close code:
-/// 4413 for a frame, an ops batch or an element over its limit, 4400 for anything malformed.
-pub fn parse_client_message(text: &str) -> Result<ClientMessage, u16> {
-    if text.len() > MAX_MESSAGE_BYTES {
-        return Err(close::TOO_LARGE);
-    }
-    let value: Value = serde_json::from_str(text).map_err(|_| close::BAD_REQUEST)?;
-    if value.get("type").and_then(Value::as_str) == Some("ops") {
-        if let Some(list) = value.get("elements").and_then(Value::as_array) {
-            if list.len() > MAX_ELEMENTS_PER_OPS {
-                return Err(close::TOO_LARGE);
-            }
-            if list.iter().any(|e| e.to_string().len() > MAX_ELEMENT_BYTES) {
-                return Err(close::TOO_LARGE);
-            }
-        }
-    }
-    parse_shape(&value).ok_or(close::BAD_REQUEST)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -340,54 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn frames() {
-        let ok = |t: &str| parse_client_message(t).unwrap();
-        assert_eq!(
-            ok(r#"{"type":"hello","protocol":1,"lastSeq":null}"#),
-            ClientMessage::Hello { last_seq: None }
-        );
-        assert_eq!(ok(r#"{"type":"ping","extra":1}"#), ClientMessage::Ping);
-        let bad = |t: &str| parse_client_message(t).unwrap_err();
-        assert_eq!(bad("{"), close::BAD_REQUEST);
-        assert_eq!(bad(r#"{"type":"hello","protocol":2,"lastSeq":null}"#), 4400);
-        assert_eq!(
-            bad(r#"{"type":"hello","protocol":1}"#),
-            4400,
-            "lastSeq required"
-        );
-        assert_eq!(bad(r#"{"type":"hello","protocol":1,"lastSeq":-1}"#), 4400);
-        assert_eq!(
-            bad(r#"{"type":"ops","clientOpId":"x","elements":[]}"#),
-            4400
-        );
-        let long_id = el(json!({"id": "x".repeat(129)}));
-        let t = json!({"type":"ops","clientOpId":"x","elements":[long_id]}).to_string();
-        assert_eq!(bad(&t), 4400);
-        let big = el(json!({"text": "x".repeat(MAX_ELEMENT_BYTES)}));
-        let t = json!({"type":"ops","clientOpId":"x","elements":[big]}).to_string();
-        assert_eq!(bad(&t), close::TOO_LARGE);
-        let many: Vec<Value> = (0..201).map(|_| el(json!({}))).collect();
-        let t = json!({"type":"ops","clientOpId":"x","elements":many}).to_string();
-        assert_eq!(bad(&t), close::TOO_LARGE);
-        assert_eq!(bad(&"x".repeat(MAX_MESSAGE_BYTES + 1)), close::TOO_LARGE);
-        let t = json!({"type":"ops","clientOpId":"x","elements":[el(json!({"version":1.0,"custom":{"a":[1]}}))]});
-        match ok(&t.to_string()) {
-            ClientMessage::Ops { elements, .. } => {
-                assert_eq!(elements[0].version, 1);
-                assert_eq!(elements[0].data["custom"], json!({"a":[1]}));
-            }
-            m => panic!("{m:?}"),
-        }
-        let p =
-            ok(r#"{"type":"presence","pointer":{"x":1,"y":2.5},"selection":["a"],"tool":null}"#);
-        assert!(matches!(p, ClientMessage::Presence { .. }));
-        assert_eq!(
-            bad(r#"{"type":"presence","pointer":{"x":1},"selection":[],"tool":null}"#),
-            4400
-        );
-    }
-
-    #[test]
     fn accept_rule() {
         use AcceptDecision::*;
         let s = |v, n, k| {
@@ -428,6 +276,16 @@ mod tests {
             decide_accept(s(1, 7, AuthorKind::Human), 1, 3, AuthorKind::Human),
             Accept
         );
+    }
+
+    #[test]
+    fn element_shape() {
+        let long_id = el(json!({"id": "x".repeat(MAX_ELEMENT_ID_LENGTH + 1)}));
+        assert_eq!(wire_element(&long_id), None);
+        assert_eq!(wire_element(&el(json!({"version": 0}))), None);
+        let e = wire_element(&el(json!({"version": 1.0, "custom": {"a": [1]}}))).unwrap();
+        assert_eq!(e.version, 1);
+        assert_eq!(e.data["custom"], json!({"a": [1]}));
     }
 
     #[test]

@@ -1,4 +1,5 @@
-//! Connects agents to the cboard graph: `cboard graph up|status|down|headers`.
+//! Connects agents to the cboard graph: `cboard graph up|status|down|headers|export`
+//! (`export` is in `graph_export`).
 //! Port of `scripts/graph-up.js`. Nothing is started here (the local server is the cboard desktop
 //! app or `cboard serve`, managed elsewhere); this only checks the connection, or prints the MCP
 //! auth headers for Claude Code's `headersHelper`.
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use super::check::{connect_check, CheckOptions};
 use super::config::{graph_target, locate_root};
+use super::graph_export::run_export;
 use super::headers::headers_result;
 use super::mcp::http_client;
 use super::util::dotenv_env;
@@ -46,7 +48,7 @@ pub async fn graph_mode(mode: &str, root: &Path) -> i32 {
             return 1;
         }
     };
-    // The hosted graph: nothing to start and no dev PAT to issue; tokens come from the web app.
+    // The hosted graph: nothing to start and no dev PAT to issue; tokens come from that server.
     if target.hosted {
         if mode == "headers" {
             // No network call here: Claude Code waits on this helper, and the service may be asleep.
@@ -78,8 +80,11 @@ pub async fn graph_mode(mode: &str, root: &Path) -> i32 {
     1
 }
 
-/// `cboard graph <up|status|down|headers>`.
+/// `cboard graph <up|status|down|headers|export>`.
 pub async fn run_graph(argv: &[String]) -> i32 {
+    if argv.first().is_some_and(|a| a == "export") {
+        return run_export(&argv[1..]).await;
+    }
     let root = locate_root(&std::env::current_dir().unwrap_or_default());
     graph_mode(argv.first().map_or("--up", String::as_str), &root).await
 }

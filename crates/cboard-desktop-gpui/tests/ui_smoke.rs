@@ -1,10 +1,13 @@
 use cboard_canvas::{Aabb, Point};
+use cboard_core::time::Timestamp;
 use cboard_desktop_gpui::{
     modal_view::AppModal,
     model::{ProjectEntry, Surface},
     prefs::{load_prefs, ThemePreference, GPUI_PREFS_FILE},
+    runtime::CopyStatus,
     scene::{CanvasTool, DesignPage, SceneNode, SceneResponse},
-    shell_view::{register_keybindings, CboardApp, LaunchConfig},
+    settings_view::copies_line,
+    shell_view::{register_keybindings, CboardApp, Destination, LaunchConfig},
     theme::AppThemeMode,
 };
 use gpui_kit::{
@@ -38,6 +41,7 @@ fn mount_test_app_with_config(
         visibility: "private".into(),
         owner_id: "u-local".into(),
         archived: false,
+        ..ProjectEntry::default()
     }];
 
     cx.update_window(window.into(), |_, _, cx| {
@@ -66,6 +70,7 @@ fn seed_canvas(
         visibility: "private".into(),
         owner_id: "u-local".into(),
         archived: false,
+        ..ProjectEntry::default()
     }];
     let scene = SceneResponse {
         nodes: vec![
@@ -119,6 +124,8 @@ fn seed_canvas(
                 title: "Flows".into(),
             },
         ],
+        styles: Default::default(),
+        revision: None,
     };
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {
@@ -210,9 +217,9 @@ fn shell_navigation_and_theme_toggle(cx: &mut TestAppContext) {
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
         window.render_frame(cx);
 
-        // Remote/Relay Connect button stays aligned inside its section card bounds
+        // Remote/Relay Share button stays aligned inside its section card bounds
         let relay_card = window.find("settings-sec-relay").bounds();
-        let relay_btn = window.find("relay-connect-disabled").bounds();
+        let relay_btn = window.find("settings-relay-share").bounds();
         assert!(relay_btn.left() >= relay_card.left());
         assert!(relay_btn.right() <= relay_card.right());
 
@@ -336,7 +343,7 @@ fn canvas_sidebars_palette_zoom_and_layer_selection(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn typing_exclamation_in_home_search_and_navigating_preserves_shortcuts(cx: &mut TestAppContext) {
-    let (window, app, project_id) = mount_test_app(cx);
+    let (window, app, _project_id) = mount_test_app(cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Home);
@@ -344,8 +351,9 @@ fn typing_exclamation_in_home_search_and_navigating_preserves_shortcuts(cx: &mut
         window.input("Native!", cx);
         assert_eq!(window.find("home-search").value(), Some("Native!"));
 
-        // Navigating to Canvas unmounts home-search and restores root focus so shortcuts still fire.
-        window.click(format!("project-card-{project_id}"), cx);
+        // Navigating to Canvas while home-search is focused unmounts home-search and restores root
+        // focus so shortcuts still fire.
+        window.click("nav-tab-Canvas", cx);
         assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
         window.press("ctrl-\\", cx);
         assert!(!app.read(cx).sidebar_state().left_open);
@@ -376,9 +384,9 @@ fn settings_theme_persistence_and_workspace_edit_round_trip(cx: &mut TestAppCont
         assert_eq!(app.read(cx).current_surface(), Surface::Settings);
         window.render_frame(cx);
 
-        // Remote/Relay Connect button stays aligned inside its section card bounds
+        // Remote/Relay Share button stays aligned inside its section card bounds
         let relay_card = window.find("settings-sec-relay").bounds();
-        let relay_btn = window.find("relay-connect-disabled").bounds();
+        let relay_btn = window.find("settings-relay-share").bounds();
         assert!(relay_btn.left() >= relay_card.left());
         assert!(relay_btn.right() <= relay_card.right());
 
@@ -1652,7 +1660,7 @@ fn canvas_layer_right_click_rename_and_delete(cx: &mut TestAppContext) {
     });
 }
 
-fn notebooks_scene() -> cboard_web::model::SceneResponse {
+fn notebooks_scene() -> cboard_notes::model::SceneResponse {
     serde_json::from_value(json!({"nodes": [
         {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
         {"id": "2@1", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "Beta", "meta": {"title": "Beta", "format": "notebook"}},
@@ -1668,7 +1676,14 @@ fn notebooks_scene() -> cboard_web::model::SceneResponse {
 }
 
 fn mount_notebooks(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<CboardApp>) {
-    let (window, app, project_id) = mount_test_app(cx);
+    mount_notebooks_with(cx, LaunchConfig::default())
+}
+
+fn mount_notebooks_with(
+    cx: &mut TestAppContext,
+    config: LaunchConfig,
+) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let (window, app, project_id) = mount_test_app_with_config(cx, config);
     seed_canvas(cx, window, &app, &project_id);
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {
@@ -1677,6 +1692,16 @@ fn mount_notebooks(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Cboar
     })
     .unwrap();
     (window, app)
+}
+
+/// Runs the animated scroll to a page to its end.
+fn finish_page_scroll(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
 }
 
 /// The open notebook and page as the view sees them. The app's copy follows by an event that
@@ -1698,7 +1723,7 @@ fn block_text(app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str) -> Option<S
     let view = app.read(cx).notebooks_view()?.read(cx);
     view.state()
         .block(id)
-        .map(|b| cboard_web::notes::text_of(&b.spans))
+        .map(|b| cboard_notes::notes::text_of(&b.spans))
 }
 
 #[gpui_kit::test]
@@ -1816,7 +1841,7 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         let view = app.read(cx).notebooks_view().unwrap().read(cx);
         let blocks = &view.state().selected_page().unwrap().blocks;
         assert_eq!(blocks.len(), 1);
-        assert_eq!(cboard_web::notes::text_of(&blocks[0].spans), "New note");
+        assert_eq!(cboard_notes::notes::text_of(&blocks[0].spans), "New note");
         // 300 px and 150 px into the card at zoom 0.9 is page (333.3, 166.7): the box starts 5 px
         // left of the pointer, on the ruled row it is in (the rule at 160, plus 2).
         assert_eq!((blocks[0].x, blocks[0].y), (Some(328.0), Some(162.0)));
@@ -1843,7 +1868,8 @@ fn notebooks_select_edit_create_rename_delete_and_keep_selection_across_surfaces
         window.click(format!("nb-page-delete-confirm-{page}"), cx);
         window.render_frame(cx);
         assert!(window.try_find(format!("nb-page-row-{page}")).is_none());
-        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        // The deleted page was the last one, so the page before it opens.
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
     });
 
     // Rename, create and delete notebooks.
@@ -2030,7 +2056,7 @@ fn strokes_of(
     app: &Entity<CboardApp>,
     cx: &gpui_kit::App,
     page: &str,
-) -> Vec<cboard_web::notes::Stroke> {
+) -> Vec<cboard_notes::notes::Stroke> {
     nb(app, cx)
         .state()
         .pages
@@ -2201,6 +2227,8 @@ fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppCont
         // Highlighter: wider and translucent (flagged), saved beside the pen stroke.
         window.click("nb-tool-highlighter", cx);
         window.click("nb-color-4", cx);
+        // Each tool has its own width slot: slot 1 of the highlighter is 24 px.
+        window.click("nb-width-1", cx);
         window.drag(at(120.0, 300.0), at(320.0, 300.0), cx);
         window.render_frame(cx);
         let strokes = strokes_of(&app, cx, "5@1");
@@ -2257,6 +2285,767 @@ fn notebooks_pen_highlighter_and_eraser_draw_sweep_and_undo(cx: &mut TestAppCont
     });
 }
 
+fn nb_view(
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+) -> Entity<cboard_desktop_gpui::notebooks_view::NotebooksView> {
+    app.read(cx)
+        .notebooks_view()
+        .expect("notebooks view")
+        .clone()
+}
+
+/// How many strokes of `color` page 5@1 shows.
+fn count_of(app: &Entity<CboardApp>, cx: &gpui_kit::App, color: &str) -> usize {
+    strokes_of(app, cx, "5@1")
+        .iter()
+        .filter(|s| s.color == color)
+        .count()
+}
+
+const BLUE: &str = "#2563eb";
+const RED: &str = "#dc2626";
+
+/// Draws one horizontal stroke on page 5@1, `y` screen px under its top edge, in swatch `color`.
+fn draw_line(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App, color: usize, y: f32) {
+    window.click(format!("nb-color-{color}"), cx);
+    window.render_frame(cx);
+    let card = window.find("nb-page-5@1").bounds().origin;
+    window.drag(
+        card + point(px(200.0), px(y)),
+        card + point(px(320.0), px(y)),
+        cx,
+    );
+    window.render_frame(cx);
+}
+
+/// The ink flicker: a page read that began before the pen went down can land after it went up, while
+/// the write is still on its way. The stroke must stay on the page.
+#[gpui_kit::test]
+fn a_stroke_stays_on_the_page_through_a_read_that_began_before_it(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "the seeded stroke");
+        let (read, before) = view.update(cx, |v, _| {
+            v.hold_writes_for_test();
+            (v.begin_read_for_test(), v.server_scene_for_test())
+        });
+        draw_line(window, cx, 1, 300.0);
+        assert_eq!(
+            count_of(&app, cx, BLUE),
+            1,
+            "shown as soon as the pen lifts"
+        );
+        assert_eq!(view.read(cx).held_writes_for_test(), 1, "its write is out");
+
+        view.update(cx, |v, cx| v.deliver_read_for_test(read, before, cx));
+        window.render_frame(cx);
+        assert_eq!(
+            count_of(&app, cx, BLUE),
+            1,
+            "a read that began before the stroke took it off the page"
+        );
+    });
+}
+
+/// The reply can overtake a read: one that began before the reply may still lack the stroke.
+#[gpui_kit::test]
+fn a_saved_stroke_stays_until_a_read_that_began_after_the_reply(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        let (read, before) = view.update(cx, |v, _| {
+            (v.begin_read_for_test(), v.server_scene_for_test())
+        });
+        view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+        assert_eq!(count_of(&app, cx, BLUE), 1, "after the reply");
+        view.update(cx, |v, cx| v.deliver_read_for_test(read, before, cx));
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "after the older read");
+        // A read from now on is the truth, whatever it holds.
+        view.update(cx, |v, cx| {
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        window.render_frame(cx);
+        let blue: Vec<_> = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .filter(|s| s.color == BLUE)
+            .collect();
+        assert_eq!(blue.len(), 1, "one copy");
+        assert!(!blue[0].id.starts_with("pending-"), "the saved one");
+    });
+}
+
+#[gpui_kit::test]
+fn a_stroke_that_was_not_saved_goes_at_once_and_alone(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        draw_line(window, cx, 2, 340.0);
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (1, 1));
+        view.update(cx, |v, cx| {
+            v.answer_write_for_test(Err("offline".into()), cx)
+        });
+        window.render_frame(cx);
+        assert_eq!(
+            (count_of(&app, cx, BLUE), count_of(&app, cx, RED)),
+            (0, 1),
+            "the failed stroke goes without a read; the other one is still being saved"
+        );
+        assert_eq!(
+            strokes_of(&app, cx, "5@1").len(),
+            2,
+            "with the seeded stroke"
+        );
+        assert!(view
+            .read(cx)
+            .last_error()
+            .is_some_and(|e| e.contains("offline")));
+        // A read without either: the failed one is not brought back.
+        view.update(cx, |v, cx| {
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (0, 1));
+    });
+}
+
+#[gpui_kit::test]
+fn drawing_then_undo_and_redo_leaves_one_copy_of_the_stroke(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        // With no server every write is applied, and read back, at once.
+        draw_line(window, cx, 1, 300.0);
+        assert_eq!(count_of(&app, cx, BLUE), 1);
+        for _ in 0..2 {
+            window.click("nb-undo", cx);
+            window.render_frame(cx);
+            assert_eq!(count_of(&app, cx, BLUE), 0, "undone");
+            window.click("nb-redo", cx);
+            window.render_frame(cx);
+            assert_eq!(count_of(&app, cx, BLUE), 1, "redone, once");
+        }
+        // The same with a server: the reply, then the read that follows it, then undo and redo.
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 2, 340.0);
+        let read_now = |cx: &mut gpui_kit::App| {
+            view.update(cx, |v, cx| {
+                let read = v.begin_read_for_test();
+                let scene = v.server_scene_for_test();
+                v.deliver_read_for_test(read, scene, cx);
+            });
+        };
+        view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+        read_now(cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, RED), 1);
+        window.click("nb-undo", cx);
+        read_now(cx);
+        window.render_frame(cx);
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (1, 0));
+        window.click("nb-redo", cx);
+        read_now(cx);
+        window.render_frame(cx);
+        assert_eq!((count_of(&app, cx, BLUE), count_of(&app, cx, RED)), (1, 1));
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 3);
+    });
+}
+
+/// Undo is captured against the last read, so a stroke no read holds yet must not be erased or
+/// picked: its delete could not be taken back.
+#[gpui_kit::test]
+fn a_new_stroke_is_out_of_reach_until_a_read_holds_it_then_erase_and_undo_work(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+
+        let card = window.find("nb-page-5@1").bounds().origin;
+        let at = |x: f32, y: f32| card + point(px(x), px(y));
+        window.click("nb-tool-eraser", cx);
+        window.drag(at(260.0, 270.0), at(260.0, 330.0), cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "the eraser leaves it");
+        assert_eq!(view.read(cx).held_writes_for_test(), 0, "no delete is sent");
+        window.click("nb-tool-select", cx);
+        window.click_at("nb-page-5@1", point(px(260.0), px(300.0)), cx);
+        window.render_frame(cx);
+        assert!(!view.read(cx).has_selection(), "nor can it be picked");
+
+        view.update(cx, |v, cx| {
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        window.click("nb-tool-eraser", cx);
+        window.drag(at(260.0, 270.0), at(260.0, 330.0), cx);
+        window.render_frame(cx);
+        assert_eq!(
+            view.read(cx).held_writes_for_test(),
+            1,
+            "now the delete is sent"
+        );
+        view.update(cx, |v, cx| {
+            v.answer_write_for_test(Ok(()), cx);
+            let read = v.begin_read_for_test();
+            let scene = v.server_scene_for_test();
+            v.deliver_read_for_test(read, scene, cx);
+        });
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 0, "erased");
+        window.click("nb-undo", cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "undo restores it");
+    });
+}
+
+#[gpui_kit::test]
+fn every_new_stroke_is_saved_with_a_client_key_of_its_own(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        draw_line(window, cx, 1, 300.0);
+        window.click("nb-tool-highlighter", cx);
+        draw_line(window, cx, 1, 340.0);
+        let scene = nb(&app, cx).state().scene.as_ref().expect("a read");
+        let keys: Vec<&str> = scene
+            .nodes
+            .iter()
+            .filter(|n| n.kind == "InkStroke" && n.meta["color"] == BLUE)
+            .map(|n| n.meta["client_key"].as_str().unwrap_or("no client key"))
+            .collect();
+        assert_eq!(keys.len(), 2);
+        assert_ne!(keys[0], keys[1]);
+        for key in keys {
+            // A version 7 UUID: 8-4-4-4-12, the version first in the third group.
+            let groups: Vec<usize> = key.split('-').map(str::len).collect();
+            assert_eq!(groups, [8, 4, 4, 4, 12], "{key}");
+            assert_eq!(key.as_bytes()[14], b'7', "{key}");
+        }
+    });
+}
+
+#[gpui_kit::test]
+fn the_notebook_sheet_is_white_in_both_themes(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_view::NotebooksView;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        for mode in [AppThemeMode::AshDark, AppThemeMode::Light] {
+            assert_eq!(app.read(cx).theme_mode(), mode);
+            assert!(window.try_find("nb-page-5@1").is_some());
+            assert!(window.try_find("nb-page-open-6@1").is_some());
+            let sheet = NotebooksView::sheet_color_for_test(mode).to_rgb();
+            assert_eq!((sheet.r, sheet.g, sheet.b), (1.0, 1.0, 1.0), "{mode:?}");
+            window.click("theme-toggle-btn", cx);
+            window.render_frame(cx);
+        }
+    });
+}
+
+/// Chooses width dot `i` of the active tool, unless it is chosen already (a click on the chosen dot
+/// opens its popover).
+fn choose_dot(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    app: &Entity<CboardApp>,
+    i: usize,
+) {
+    if nb(app, cx).nib_choice().1 != i {
+        window.click(format!("nb-width-{i}"), cx);
+        window.render_frame(cx);
+    }
+    assert_eq!(nb(app, cx).nib_choice().1, i, "width dot {i} is chosen");
+}
+
+#[gpui_kit::test]
+fn a_larger_eraser_slot_erases_a_stroke_the_small_one_misses(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        draw_line(window, cx, 1, 300.0);
+        window.click("nb-tool-eraser", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            nb(&app, cx).nib_choice().1,
+            0,
+            "the eraser starts on its first slot"
+        );
+        // 15 screen px off the line is 16.7 page px at 90%: past 6 px, inside 24 px.
+        window.click_at("nb-ink-5@1", point(px(260.0), px(315.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 1, "the 6 px eraser misses");
+        choose_dot(window, cx, &app, 2);
+        window.click_at("nb-ink-5@1", point(px(260.0), px(315.0)), cx);
+        window.render_frame(cx);
+        assert_eq!(count_of(&app, cx, BLUE), 0, "the 24 px eraser reaches it");
+        assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "and nothing else");
+    });
+}
+
+#[gpui_kit::test]
+fn eraser_and_highlighter_edge_hits_are_the_same_at_two_zoom_levels(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let mut zooms = Vec::new();
+        for _ in 0..2 {
+            let z = nb(&app, cx).zoom();
+            zooms.push(z);
+            // (tool, eraser slot, page px off the line that miss, and that hit). A 12 px highlighter
+            // paints 6 px each side, a 2 px pen at half pressure 0.625; the radii are 6 and 12.
+            for (tool, slot, miss, hit) in [("highlighter", 0, 13.0, 11.0), ("pen", 1, 13.5, 11.5)]
+            {
+                window.click(format!("nb-tool-{tool}"), cx);
+                window.render_frame(cx);
+                choose_dot(window, cx, &app, 0);
+                draw_line(window, cx, 1, 300.0 * z);
+                assert_eq!(count_of(&app, cx, BLUE), 1);
+                window.click("nb-tool-eraser", cx);
+                window.render_frame(cx);
+                choose_dot(window, cx, &app, slot);
+                for (off, left) in [(miss, 1), (hit, 0)] {
+                    let y = (300.0 + off) * z;
+                    window.click_at("nb-ink-5@1", point(px(260.0), px(y)), cx);
+                    window.render_frame(cx);
+                    assert_eq!(
+                        count_of(&app, cx, BLUE),
+                        left,
+                        "{tool}, {off} px off, zoom {z}"
+                    );
+                }
+            }
+            window.click("nb-zoom-in", cx);
+            window.render_frame(cx);
+        }
+        assert!(zooms[1] > zooms[0], "{zooms:?}");
+    });
+}
+
+fn popover_open(window: &gpui_kit::Window) -> bool {
+    window.try_find("nb-width-popover").is_some()
+}
+
+/// The painted diameter of width dot `i`.
+fn dot_px(window: &gpui_kit::Window, i: usize) -> f32 {
+    let dot = window.try_find(format!("nb-width-dot-{i}"));
+    let size = dot
+        .expect("each width dot has an id, nb-width-dot-N")
+        .bounds()
+        .size;
+    let (w, h): (f32, f32) = (size.width.into(), size.height.into());
+    assert!((w - h).abs() <= 1.0, "dot {i} is round: {w} x {h}");
+    w
+}
+
+#[gpui_kit::test]
+fn the_width_popover_opens_both_ways_and_steps_each_tool_on_its_own(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        assert!(!popover_open(window));
+        // A click on the chosen dot opens it; - and + step by 1 px and stop at the range's ends.
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(
+            popover_open(window),
+            "a click on the chosen dot opens the popover"
+        );
+        window.click("nb-width-plus", cx);
+        assert_eq!(nb(&app, cx).ink_presets().pen, [3.0, 4.0, 8.0]);
+        for _ in 0..4 {
+            window.click("nb-width-minus", cx);
+        }
+        assert_eq!(
+            nb(&app, cx).ink_presets().pen,
+            [1.0, 4.0, 8.0],
+            "1 px is the thinnest"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window));
+
+        // A click on another dot only chooses it; a right-click chooses and opens.
+        window.click("nb-width-1", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).nib_choice().1, 1);
+        assert!(!popover_open(window), "the first click only chooses");
+        window.right_click("nb-width-2", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).nib_choice().1, 2);
+        assert!(popover_open(window), "a right-click opens it");
+        window.press("escape", cx);
+        window.render_frame(cx);
+
+        // Each tool has its own slot and its own sizes.
+        for (tool, start) in [(Tool::Highlighter, 12.0), (Tool::Eraser, 6.0)] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            assert_eq!(nb(&app, cx).nib_choice().1, 0, "{tool:?} starts on slot 0");
+            window.click("nb-width-0", cx);
+            window.render_frame(cx);
+            window.click("nb-width-plus", cx);
+            assert_eq!(nb(&app, cx).ink_presets().get(tool, 0), start + 1.0);
+            window.press("escape", cx);
+            window.render_frame(cx);
+        }
+        window.click("nb-tool-pen", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).nib_choice().1, 2, "the pen kept its slot");
+        assert_eq!(
+            nb(&app, cx).ink_presets().pen,
+            [1.0, 4.0, 8.0],
+            "and its sizes"
+        );
+        // The next stroke takes the size.
+        window.click("nb-width-0", cx);
+        draw_line(window, cx, 1, 300.0);
+        let drawn = strokes_of(&app, cx, "5@1")
+            .into_iter()
+            .find(|s| s.color == BLUE);
+        assert_eq!(drawn.map(|s| s.stroke_width), Some(1.0));
+    });
+}
+
+#[gpui_kit::test]
+fn a_size_is_written_on_release_not_while_the_slider_moves_and_survives_a_surface_switch(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::slider::{SliderEvent, SliderValue};
+    let temp = tempfile::tempdir().unwrap();
+    let prefs_path = temp.path().join(GPUI_PREFS_FILE);
+    let config = LaunchConfig {
+        prefs_path: Some(prefs_path.clone()),
+        ..LaunchConfig::default()
+    };
+    let (window, app) = mount_notebooks_with(cx, config);
+    let file = || std::fs::read_to_string(&prefs_path).ok();
+    let saved_pen = || load_prefs(&prefs_path).ink_presets.pen;
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(popover_open(window));
+    });
+    let before = file();
+    // An event reaches the view when its update ends, so each one gets its own step.
+    let slide = |cx: &mut TestAppContext, to: f32, release: bool| {
+        step(cx, window, |window, cx| {
+            let slider = nb(&app, cx)
+                .width_slider_for_test()
+                .expect("an open slider");
+            slider.update(cx, |s, cx| {
+                s.set_value(to, window, cx);
+                let v = SliderValue::Single(to);
+                cx.emit(if release {
+                    SliderEvent::Release(v)
+                } else {
+                    SliderEvent::Change(v)
+                });
+            });
+        });
+        // The frame between two events runs the shell's render, which must not reset the size.
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            assert_eq!(nb(&app, cx).ink_presets().pen[0], f64::from(to));
+            dot_px(window, 0)
+        })
+    };
+    // 4 + 14 * sqrt((value - 1) / 23) px.
+    for (to, dot) in [(5.0, 9.84), (9.0, 12.26)] {
+        let got = slide(cx, to, false);
+        assert!(
+            (got - dot).abs() <= 0.75,
+            "{to} px draws a {got} px dot, not {dot}"
+        );
+        assert_eq!(file(), before, "nothing is written while the slider moves");
+    }
+    slide(cx, 9.0, true);
+    assert_eq!(saved_pen(), [9.0, 4.0, 8.0], "written on release");
+
+    // The steppers write at once; a slide that never got its release is written on close.
+    step(cx, window, |window, cx| window.click("nb-width-plus", cx));
+    assert_eq!(saved_pen()[0], 10.0);
+    slide(cx, 7.0, false);
+    assert_eq!(saved_pen()[0], 10.0);
+    step(cx, window, |window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window));
+    });
+    assert_eq!(saved_pen()[0], 7.0, "written on close");
+
+    // The view is dropped with its surface and takes the saved sizes when it is made again.
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).notebooks_view().is_none());
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).ink_presets().pen, [7.0, 4.0, 8.0]);
+    });
+}
+
+#[gpui_kit::test]
+fn a_press_outside_or_escape_closes_the_width_popover_and_does_nothing_else(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::Tool;
+    use gpui_kit::test::ClickOptions;
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        let open = |window: &mut gpui_kit::Window, cx: &mut gpui_kit::App| {
+            window.click("nb-width-0", cx);
+            window.render_frame(cx);
+            assert!(popover_open(window), "open");
+        };
+        // Escape right after the click that opened it.
+        open(window, cx);
+        window.press("escape", cx);
+        assert!(!popover_open(window), "Escape closes it");
+        // Closing reports whether anything was open, and closing twice is harmless.
+        open(window, cx);
+        assert!(view.update(cx, |v, cx| v.close_context_menu(cx)));
+        assert!(!view.update(cx, |v, cx| v.close_context_menu(cx)));
+        window.render_frame(cx);
+        assert!(!popover_open(window));
+
+        // A press on the page: the pen does not draw, the eraser does not erase, whatever the button.
+        for tool in [Tool::Pen, Tool::Eraser] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            for button in [MouseButton::Left, MouseButton::Right] {
+                open(window, cx);
+                // On the seeded stroke, which the eraser would take.
+                let on_seed = point(px(108.0), px(184.5));
+                let press = ClickOptions::new().with_offset(on_seed).with_button(button);
+                window.click_with_options("nb-page-5@1", press, cx);
+                window.render_frame(cx);
+                assert!(!popover_open(window), "{tool:?} {button:?} closes it");
+                assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "{tool:?} {button:?}");
+            }
+            open(window, cx);
+            let card = window.find("nb-page-5@1").bounds().origin;
+            let at = |x: f32, y: f32| card + point(px(x), px(y));
+            window.drag(at(90.0, 184.0), at(300.0, 320.0), cx);
+            window.render_frame(cx);
+            assert!(!popover_open(window), "a drag closes it too");
+            assert_eq!(strokes_of(&app, cx, "5@1").len(), 1, "{tool:?} drag");
+        }
+
+        // A press on the shell's top bar closes it and still works there.
+        open(window, cx);
+        let theme = app.read(cx).theme_mode();
+        window.click("theme-toggle-btn", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window), "the top bar closes it");
+        assert_eq!(
+            app.read(cx).theme_mode(),
+            theme.toggle(),
+            "and the button acts"
+        );
+
+        // So do another tool and the loss of edit rights.
+        open(window, cx);
+        view.update(cx, |v, cx| v.set_tool(Tool::Highlighter, cx));
+        window.render_frame(cx);
+        assert!(!popover_open(window), "another tool closes it");
+        open(window, cx);
+        view.update(cx, |v, cx| v.set_editable(false, cx));
+        window.render_frame(cx);
+        assert!(!popover_open(window), "read only closes it");
+    });
+}
+
+/// Opens the popover of the first width dot, presses the middle of the slider's track with the mouse
+/// when `press_track` is set, closes the popover with `close`, then uses the keyboard. The pointer
+/// does not move after the close: moving it over a page can take focus back and hide a lost one.
+fn keys_after_the_width_popover(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    press_track: bool,
+    close: impl Fn(&mut gpui_kit::Window, &mut gpui_kit::App),
+) {
+    let slider_id = |cx: &gpui_kit::App| {
+        let slider = nb(app, cx).width_slider_for_test();
+        ("slider", slider.expect("an open slider").entity_id())
+    };
+    step(cx, window, |window, cx| {
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(popover_open(window));
+        assert_eq!(nb(app, cx).ink_presets().pen[0], 2.0);
+        assert_eq!(window.find(slider_id(cx)).focused(), Some(false));
+        if press_track {
+            // The thumb is at the left end, so the middle is bare track.
+            window.click("slider-bar-container", cx);
+        }
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(popover_open(window));
+        let size = nb(app, cx).ink_presets().pen[0];
+        assert_eq!(size > 8.0, press_track, "the press set {size} px");
+        let focused = window.find(slider_id(cx)).focused();
+        assert_eq!(focused, Some(press_track), "the press moved the focus");
+        close(window, cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!popover_open(window), "closed");
+        window.press("ctrl-k", cx);
+        assert!(
+            app.read(cx).is_palette_open(),
+            "Ctrl+K did nothing after the popover closed (slider pressed: {press_track})"
+        );
+        window.press("escape", cx);
+        assert!(!app.read(cx).is_palette_open(), "nor did Escape");
+    });
+}
+
+#[gpui_kit::test]
+fn the_keyboard_still_works_after_escape_closes_a_width_popover_whose_slider_was_pressed(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, open_beta);
+    for press_track in [false, true] {
+        keys_after_the_width_popover(cx, window, &app, press_track, |window, cx| {
+            window.press("escape", cx)
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_keyboard_still_works_after_a_page_press_closes_a_width_popover_whose_slider_was_pressed(
+    cx: &mut TestAppContext,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, open_beta);
+    for press_track in [false, true] {
+        keys_after_the_width_popover(cx, window, &app, press_track, |window, cx| {
+            window.click_at("nb-page-5@1", point(px(300.0), px(400.0)), cx)
+        });
+    }
+}
+
+#[gpui_kit::test]
+fn the_ribbon_and_its_dots_stay_put_at_every_size_and_with_the_popover_open(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::{InkPresets, Tool};
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        let view = nb_view(&app, cx);
+        let places = |window: &gpui_kit::Window| {
+            [
+                "nb-ribbon",
+                "nb-width-0",
+                "nb-width-1",
+                "nb-width-2",
+                "nb-undo",
+                "nb-page-5@1",
+            ]
+            .map(|id| window.find(id).bounds())
+        };
+        for (tool, min, max) in [
+            (Tool::Pen, 1.0, 24.0),
+            (Tool::Highlighter, 4.0, 64.0),
+            (Tool::Eraser, 2.0, 64.0),
+        ] {
+            window.click(format!("nb-tool-{}", tool.key()), cx);
+            window.render_frame(cx);
+            let still = places(window);
+            assert_eq!(still[1].size.width, px(28.0), "{tool:?}: a fixed button");
+            for (value, dot) in [(min, 4.0), (max, 18.0)] {
+                let mut presets = InkPresets::default();
+                for slot in 0..3 {
+                    presets.set(tool, slot, value);
+                }
+                view.update(cx, |v, cx| v.set_ink_presets(presets, cx));
+                window.render_frame(cx);
+                assert_eq!(places(window), still, "{tool:?} at {value} px");
+                for slot in 0..3 {
+                    let got = dot_px(window, slot);
+                    assert!((got - dot).abs() <= 0.75, "{tool:?} {value}: {got} px dot");
+                }
+                window.click("nb-width-0", cx);
+                window.render_frame(cx);
+                assert!(popover_open(window), "{tool:?}");
+                assert_eq!(places(window), still, "{tool:?} with the popover open");
+                window.press("escape", cx);
+                window.render_frame(cx);
+            }
+        }
+    });
+}
+
+/// A weak guard: the Layers rail is drawn by the canvas only, so this catches a shell that is told to
+/// render the canvas again, not extra work inside the Notebooks view.
+#[gpui_kit::test]
+fn strokes_and_size_changes_never_draw_the_layers_rail_again(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    let before = step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        app.read(cx).left_rail_render_count()
+    });
+    step(cx, window, |window, cx| {
+        let view = nb_view(&app, cx);
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        draw_line(window, cx, 1, 300.0);
+        draw_line(window, cx, 2, 340.0);
+        view.update(cx, |v, cx| {
+            v.answer_write_for_test(Ok(()), cx);
+            v.answer_write_for_test(Err("offline".into()), cx);
+        });
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).left_rail_render_count(),
+            before,
+            "commit and rollback"
+        );
+        window.click("nb-width-0", cx);
+        window.render_frame(cx);
+        assert!(popover_open(window));
+        window.click("nb-width-plus", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(nb(&app, cx).ink_presets().pen[0], 3.0);
+        assert_eq!(
+            app.read(cx).left_rail_render_count(),
+            before,
+            "a size change"
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mut TestAppContext) {
     let (window, app) = mount_notebooks(cx);
@@ -2274,10 +3063,10 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         open_beta(window, cx);
         window.click("nb-tool-text", cx);
         window.click("nb-page-open-6@1", cx);
-        for _ in 0..40 {
-            window.render_frame(cx);
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        window.render_frame(cx);
+    });
+    finish_page_scroll(cx, window);
+    step(cx, window, |window, cx| {
         window.click_at("nb-page-6@1", point(px(200.0), px(120.0)), cx);
         window.render_frame(cx);
         // Borderless: nothing frames the box except the editing outline.
@@ -2291,7 +3080,7 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         assert_eq!(block_count(&app, cx), 1);
         assert!(window.try_find("nb-block-draft").is_none());
         let block = nb(&app, cx).state().pages[1].blocks[0].clone();
-        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+        assert_eq!(cboard_notes::notes::text_of(&block.spans), "Draft");
         let before = (block.x.unwrap(), block.y.unwrap());
 
         // Select mode: dragging the box moves it; a plain click edits it instead.
@@ -2320,7 +3109,7 @@ fn notebooks_text_mode_creates_drags_saves_on_blur_and_cancels_on_escape(cx: &mu
         window.render_frame(cx);
         assert!(!nb(&app, cx).is_editing_block());
         let block = nb(&app, cx).state().pages[1].blocks[0].clone();
-        assert_eq!(cboard_web::notes::text_of(&block.spans), "Draft");
+        assert_eq!(cboard_notes::notes::text_of(&block.spans), "Draft");
 
         // An empty draft leaves no box, and picking another tool saves a typed one.
         window.click_at("nb-page-6@1", point(px(250.0), px(300.0)), cx);
@@ -2625,7 +3414,7 @@ fn ctrl_wheel_and_pinch_zoom_canvas_and_notebooks_about_the_pointer(cx: &mut Tes
 #[gpui_kit::test]
 fn notebooks_pages_scroll_continuously_and_the_top_bar_never_shifts(cx: &mut TestAppContext) {
     let (window, app) = mount_notebooks(cx);
-    step(cx, window, |window, cx| {
+    let xs = step(cx, window, |window, cx| {
         window.render_frame(cx);
         let xs = top_bar_xs(window);
         open_beta(window, cx);
@@ -2641,12 +3430,19 @@ fn notebooks_pages_scroll_continuously_and_the_top_bar_never_shifts(cx: &mut Tes
         // The rail scrolls the column to a page, smoothly (over several frames).
         window.click("nb-page-open-6@1", cx);
         assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("6@1"));
-        let mut seen = Vec::new();
-        for _ in 0..60 {
+        window.render_frame(cx);
+        xs
+    });
+    let mut seen = Vec::new();
+    for _ in 0..60 {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(8));
+        seen.push(step(cx, window, |window, cx| {
             window.render_frame(cx);
-            seen.push(nb(&app, cx).scroll_top());
-            std::thread::sleep(std::time::Duration::from_millis(8));
-        }
+            nb(&app, cx).scroll_top()
+        }));
+    }
+    step(cx, window, |window, cx| {
         let end = *seen.last().unwrap();
         assert!(end > 100.0, "scrolled to the second page: {seen:?}");
         assert!(
@@ -2914,7 +3710,7 @@ fn canvas_dock_sits_at_the_bottom_and_escape_returns_to_select(cx: &mut TestAppC
     });
 }
 
-fn documents_scene() -> cboard_web::model::SceneResponse {
+fn documents_scene() -> cboard_notes::model::SceneResponse {
     serde_json::from_value(json!({"nodes": [
         {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
         {"id": "3@1", "kind": "NotebookDoc", "parent": null, "position": 1, "title": "Spec", "meta": {"title": "Spec", "format": "document"}},
@@ -2929,7 +3725,7 @@ fn documents_scene() -> cboard_web::model::SceneResponse {
 #[gpui_kit::test]
 fn my_documents_list_edit_continue_format_and_leave_notebooks_alone(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
-    use cboard_web::notes::text_of;
+    use cboard_notes::notes::text_of;
     let (window, app, project_id) = mount_test_app(cx);
     seed_canvas(cx, window, &app, &project_id);
     cx.update_window(window.into(), |_, _, cx| {
@@ -3032,7 +3828,18 @@ fn open_spec_document(
     Entity<CboardApp>,
     Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
 ) {
-    let (window, app, project_id) = mount_test_app(cx);
+    open_spec_document_with(cx, LaunchConfig::default())
+}
+
+fn open_spec_document_with(
+    cx: &mut TestAppContext,
+    config: LaunchConfig,
+) -> (
+    WindowHandle<Root>,
+    Entity<CboardApp>,
+    Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
+) {
+    let (window, app, project_id) = mount_test_app_with_config(cx, config);
     seed_canvas(cx, window, &app, &project_id);
     cx.update_window(window.into(), |_, _, cx| {
         app.update(cx, |app, cx| {
@@ -3057,7 +3864,7 @@ fn open_spec_document(
 
 #[gpui_kit::test]
 fn document_marks_apply_from_the_bar_and_the_keyboard_and_survive_enter(cx: &mut TestAppContext) {
-    use cboard_web::notes::{has_mark, text_of};
+    use cboard_notes::notes::{has_mark, text_of};
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -3121,7 +3928,7 @@ fn document_marks_apply_from_the_bar_and_the_keyboard_and_survive_enter(cx: &mut
 
 #[gpui_kit::test]
 fn a_link_needs_an_address_and_ctrl_k_opens_it_in_the_field_context(cx: &mut TestAppContext) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -3181,7 +3988,7 @@ fn clicking_inside_a_block_puts_the_caret_at_that_character(cx: &mut TestAppCont
 
 #[gpui_kit::test]
 fn marks_and_the_caret_stay_right_after_a_cite_chip(cx: &mut TestAppContext) {
-    use cboard_web::notes::{has_mark, text_of};
+    use cboard_notes::notes::{has_mark, text_of};
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -3217,7 +4024,7 @@ fn marks_and_the_caret_stay_right_after_a_cite_chip(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_format_bar_does_nothing_when_no_block_is_open(cx: &mut TestAppContext) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -3232,7 +4039,7 @@ fn the_format_bar_does_nothing_when_no_block_is_open(cx: &mut TestAppContext) {
         window.click("doc-mark-bold", cx);
         window.render_frame(cx);
         let b = view.read(cx).state().block("7@1").unwrap().clone();
-        assert_eq!(cboard_web::notes::text_of(&b.spans), "typed then dropped");
+        assert_eq!(cboard_notes::notes::text_of(&b.spans), "typed then dropped");
         assert!(!has_mark(&b.spans, 0, 7, "bold"));
     });
 }
@@ -3396,7 +4203,7 @@ fn numbered_and_task_blocks_count_and_tick(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn double_bracket_opens_the_picker_and_picking_inserts_a_cite_chip(cx: &mut TestAppContext) {
-    use cboard_web::notes::text_of;
+    use cboard_notes::notes::text_of;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -3489,6 +4296,530 @@ fn annotate_inks_into_the_margin_and_off_restores_editing(cx: &mut TestAppContex
         assert!(view.read(cx).is_editing_block());
         assert!(window.try_find("doc-ink-pen").is_none());
     });
+}
+
+/// Margin ink takes its own saved sizes, not those of Notebooks.
+#[gpui_kit::test]
+fn margin_ink_on_a_document_takes_the_saved_pen_and_eraser_sizes(cx: &mut TestAppContext) {
+    let mut config = LaunchConfig::default();
+    config.initial_prefs.annotate_ink_presets.pen[0] = 9.0;
+    config.initial_prefs.annotate_ink_presets.eraser[0] = 30.0;
+    config.initial_prefs.ink_presets.pen[0] = 3.0;
+    config.initial_prefs.ink_presets.eraser[0] = 2.0;
+    let (window, _app, view) = open_spec_document_with(cx, config);
+    step(cx, window, |window, cx| {
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let sheet = window.find("doc-sheet").bounds().origin;
+        let at = |x: f32, y: f32| sheet + point(px(x), px(y));
+        window.drag(at(20.0, 200.0), at(80.0, 200.0), cx);
+        window.render_frame(cx);
+        let strokes = view.read(cx).state().pages[0].strokes.clone();
+        assert_eq!(strokes.len(), 1, "one stroke");
+        assert!(strokes[0].anchor.is_some(), "in the margin of a block");
+        assert_eq!(strokes[0].stroke_width, 9.0, "the saved pen size");
+
+        // A 9 px pen at half pressure paints 2.8 px each side, so the 30 px eraser reaches 32.8 px
+        // from the line; the default 6 px one would stop at 8.8.
+        window.click("doc-ink-eraser", cx);
+        window.render_frame(cx);
+        for (off, left) in [(40.0, 1), (25.0, 0)] {
+            window.click_at("doc-sheet", point(px(50.0), px(200.0 + off)), cx);
+            window.render_frame(cx);
+            let strokes = &view.read(cx).state().pages[0].strokes;
+            assert_eq!(strokes.len(), left, "{off} px off the line");
+        }
+    });
+}
+
+/// The two places that ink, each with its own sizes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum InkPlace {
+    Notebooks,
+    Annotate,
+}
+
+impl InkPlace {
+    fn other(self) -> Self {
+        match self {
+            Self::Notebooks => Self::Annotate,
+            Self::Annotate => Self::Notebooks,
+        }
+    }
+
+    /// The id prefix of its size dots; the popover they open has the same ids in both.
+    fn dots(self) -> &'static str {
+        match self {
+            Self::Notebooks => "nb-width",
+            Self::Annotate => "doc-width",
+        }
+    }
+}
+
+const SIZED_TOOLS: [cboard_desktop_gpui::notebooks_model::Tool; 3] = [
+    cboard_desktop_gpui::notebooks_model::Tool::Pen,
+    cboard_desktop_gpui::notebooks_model::Tool::Highlighter,
+    cboard_desktop_gpui::notebooks_model::Tool::Eraser,
+];
+
+type InkView = Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>;
+
+/// A fresh app on the prefs saved at `path`, as a restart makes it, holding one notebook and one
+/// document.
+fn launch_with_saved_prefs(
+    cx: &mut TestAppContext,
+    path: &std::path::Path,
+) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let config = LaunchConfig {
+        prefs_path: Some(path.to_owned()),
+        initial_prefs: load_prefs(path),
+        ..LaunchConfig::default()
+    };
+    let (window, app, project_id) = mount_test_app_with_config(cx, config);
+    seed_canvas(cx, window, &app, &project_id);
+    step(cx, window, |_, cx| {
+        app.update(cx, |app, cx| {
+            app.seed_notebooks_for_test(documents_scene(), cx)
+        });
+    });
+    (window, app)
+}
+
+/// Switches to the place, ready to ink: the notebook "Alpha", or "Spec" with Annotate on.
+fn go_to_ink(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    place: InkPlace,
+) -> InkView {
+    step(cx, window, |window, cx| match place {
+        InkPlace::Notebooks => {
+            window.click("nav-tab-Notebooks", cx);
+            window.render_frame(cx);
+            window.click("nb-open-1@1", cx);
+        }
+        InkPlace::Annotate => {
+            window.click("nav-tab-Documents", cx);
+            window.render_frame(cx);
+            window.click("docs-tab-mine", cx);
+        }
+    });
+    settle(cx, window);
+    let view = step(cx, window, |window, cx| match place {
+        InkPlace::Notebooks => nb_view(app, cx),
+        InkPlace::Annotate => {
+            let view = doc_view(app, cx);
+            if !view.read(cx).annotating() {
+                window.click("doc-annotate", cx);
+            }
+            view
+        }
+    });
+    settle(cx, window);
+    view
+}
+
+/// Saves `sizes` as a popover does: the view takes them and tells the shell.
+fn save_sizes(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &InkView,
+    sizes: cboard_desktop_gpui::notebooks_model::InkPresets,
+) {
+    step(cx, window, |_, cx| {
+        view.update(cx, |v, cx| {
+            v.set_ink_presets(sizes, cx);
+            cx.emit(cboard_desktop_gpui::notebooks_view::InkPresetsChanged(
+                sizes,
+            ));
+        });
+    });
+    settle(cx, window);
+}
+
+/// Saves sizes in `first`, then others in the other place, and reads both again after a surface
+/// switch and after a restart.
+fn sizes_saved_in_one_place_never_reach_the_other(cx: &mut TestAppContext, first: InkPlace) {
+    use cboard_desktop_gpui::notebooks_model::InkPresets;
+    let ours = InkPresets {
+        pen: [3.0, 5.0, 9.0],
+        highlighter: [16.0, 32.0, 40.0],
+        eraser: [4.0, 10.0, 30.0],
+    };
+    let theirs = InkPresets {
+        pen: [1.0, 7.0, 24.0],
+        highlighter: [4.0, 20.0, 64.0],
+        eraser: [2.0, 17.0, 50.0],
+    };
+    let second = first.other();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(GPUI_PREFS_FILE);
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    let sizes =
+        |cx: &mut TestAppContext, view: &InkView| view.read_with(cx, |v, _| v.ink_presets());
+
+    let view = go_to_ink(cx, window, &app, first);
+    assert_eq!(sizes(cx, &view), InkPresets::default());
+    save_sizes(cx, window, &view, ours);
+    let view = go_to_ink(cx, window, &app, second);
+    assert_eq!(
+        sizes(cx, &view),
+        InkPresets::default(),
+        "sizes changed in {first:?} reached {second:?}"
+    );
+    save_sizes(cx, window, &view, theirs);
+    let view = go_to_ink(cx, window, &app, first);
+    assert_eq!(sizes(cx, &view), ours, "{first:?} after a surface switch");
+    let view = go_to_ink(cx, window, &app, second);
+    assert_eq!(
+        sizes(cx, &view),
+        theirs,
+        "{second:?} after a surface switch"
+    );
+
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    for (place, want) in [(first, ours), (second, theirs)] {
+        let view = go_to_ink(cx, window, &app, place);
+        assert_eq!(sizes(cx, &view), want, "{place:?} after a restart");
+    }
+}
+
+#[gpui_kit::test]
+fn sizes_saved_in_notebooks_never_reach_documents_annotate(cx: &mut TestAppContext) {
+    sizes_saved_in_one_place_never_reach_the_other(cx, InkPlace::Notebooks);
+}
+
+#[gpui_kit::test]
+fn sizes_saved_in_documents_annotate_never_reach_notebooks(cx: &mut TestAppContext) {
+    sizes_saved_in_one_place_never_reach_the_other(cx, InkPlace::Annotate);
+}
+
+/// Chooses dot `slot` of `tool` with the mouse, opens its popover and clicks - or + once.
+fn step_a_size_by_hand(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &InkView,
+    place: InkPlace,
+    (tool, slot, button): (
+        cboard_desktop_gpui::notebooks_model::Tool,
+        usize,
+        &'static str,
+    ),
+) {
+    let dot = format!("{}-{slot}", place.dots());
+    step(cx, window, |window, cx| {
+        // The bar of a document has no highlighter button.
+        view.update(cx, |v, cx| v.set_tool(tool, cx));
+        window.render_frame(cx);
+        assert!(
+            window.try_find(dot.clone()).is_some(),
+            "{place:?} has no size dot {dot} for {tool:?}"
+        );
+        window.click(dot.clone(), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).nib_choice().1, slot, "{place:?} {tool:?}");
+        assert!(!popover_open(window), "the first click only chooses");
+        window.click(dot.clone(), cx);
+        window.render_frame(cx);
+        assert!(popover_open(window), "{place:?} {tool:?}: the second opens");
+        window.click(button, cx);
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(!popover_open(window), "{place:?} {tool:?}: Escape closes");
+    });
+    settle(cx, window);
+}
+
+/// The same by hand: the chosen dot and the popover's steps, for all three tools.
+fn dots_and_popover_steps_stay_in_their_place(cx: &mut TestAppContext, first: InkPlace) {
+    use cboard_desktop_gpui::notebooks_model::InkPresets;
+    let second = first.other();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join(GPUI_PREFS_FILE);
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    let slots = |cx: &mut TestAppContext, view: &InkView| {
+        step(cx, window, |_, cx| {
+            SIZED_TOOLS.map(|tool| {
+                view.update(cx, |v, cx| {
+                    v.set_tool(tool, cx);
+                    v.nib_choice().1
+                })
+            })
+        })
+    };
+    // The third dot up by one in the first place, the second dot down by one in the other.
+    let ours = InkPresets {
+        pen: [2.0, 4.0, 9.0],
+        highlighter: [12.0, 24.0, 49.0],
+        eraser: [6.0, 12.0, 25.0],
+    };
+    let theirs = InkPresets {
+        pen: [2.0, 3.0, 8.0],
+        highlighter: [12.0, 23.0, 48.0],
+        eraser: [6.0, 11.0, 24.0],
+    };
+
+    let view = go_to_ink(cx, window, &app, first);
+    for tool in SIZED_TOOLS {
+        step_a_size_by_hand(cx, window, &view, first, (tool, 2, "nb-width-plus"));
+    }
+    assert_eq!(view.read_with(cx, |v, _| v.ink_presets()), ours);
+    assert_eq!(slots(cx, &view), [2; 3], "each tool keeps its chosen dot");
+
+    let view = go_to_ink(cx, window, &app, second);
+    assert_eq!(slots(cx, &view), [0; 3], "no dot was chosen in {second:?}");
+    let got = view.read_with(cx, |v, _| v.ink_presets());
+    assert_eq!(got, InkPresets::default(), "{second:?} was not touched");
+    for tool in SIZED_TOOLS {
+        step_a_size_by_hand(cx, window, &view, second, (tool, 1, "nb-width-minus"));
+    }
+    assert_eq!(view.read_with(cx, |v, _| v.ink_presets()), theirs);
+
+    let view = go_to_ink(cx, window, &app, first);
+    assert_eq!(view.read_with(cx, |v, _| v.ink_presets()), ours);
+    let chosen = slots(cx, &view);
+    assert!(
+        !chosen.contains(&1),
+        "{second:?}'s dot came over: {chosen:?}"
+    );
+
+    let (window, app) = launch_with_saved_prefs(cx, &path);
+    for (place, want) in [(second, theirs), (first, ours)] {
+        let view = go_to_ink(cx, window, &app, place);
+        let got = view.read_with(cx, |v, _| v.ink_presets());
+        assert_eq!(got, want, "{place:?} after a restart");
+    }
+}
+
+#[gpui_kit::test]
+fn dots_and_popover_steps_in_notebooks_leave_documents_annotate_alone(cx: &mut TestAppContext) {
+    dots_and_popover_steps_stay_in_their_place(cx, InkPlace::Notebooks);
+}
+
+#[gpui_kit::test]
+fn dots_and_popover_steps_in_documents_annotate_leave_notebooks_alone(cx: &mut TestAppContext) {
+    dots_and_popover_steps_stay_in_their_place(cx, InkPlace::Annotate);
+}
+
+#[gpui_kit::test]
+fn annotate_shows_a_size_selector_whose_popover_works_like_the_notebooks_one(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::notebooks_model::InkPresets;
+    let (window, _app, view) = open_spec_document(cx);
+    let dots = ["doc-width-0", "doc-width-1", "doc-width-2"];
+    step(cx, window, |window, cx| {
+        for id in dots {
+            assert!(window.try_find(id).is_none(), "{id} before Annotate is on");
+        }
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        for (button, tool) in [("doc-ink-pen", "pen"), ("doc-ink-eraser", "eraser")] {
+            window.click(button, cx);
+            window.render_frame(cx);
+            // Three dots, inside the bar, that grow with their size.
+            let bar = window.find("doc-bar").bounds();
+            let mut widths = Vec::new();
+            for (i, id) in dots.into_iter().enumerate() {
+                let found = window.try_find(id);
+                let b = found
+                    .unwrap_or_else(|| panic!("Annotate has no size dot {id} for the {tool}"))
+                    .bounds();
+                assert!(
+                    b.left() >= bar.left() && b.right() <= bar.right(),
+                    "{id}: {b:?} in {bar:?}"
+                );
+                let dot = window.find(format!("doc-width-dot-{i}")).bounds();
+                widths.push(f32::from(dot.size.width));
+            }
+            assert!(
+                widths[0] < widths[1] && widths[1] < widths[2],
+                "{tool}: {widths:?}"
+            );
+            // The right button chooses and opens; the popover hangs under its dot.
+            window.right_click(dots[1], cx);
+            window.render_frame(cx);
+            assert!(popover_open(window), "{tool}: a right-click opens it");
+            assert_eq!(view.read(cx).nib_choice().1, 1);
+            let (dot, pop) = (
+                window.find(dots[1]).bounds(),
+                window.find("nb-width-popover").bounds(),
+            );
+            assert!(
+                pop.top() >= dot.bottom() && pop.top() <= dot.bottom() + px(12.0),
+                "{tool}: {pop:?} under {dot:?}"
+            );
+            assert!(
+                pop.left() <= dot.right() && pop.right() >= dot.left(),
+                "{tool}: {pop:?} at {dot:?}"
+            );
+            window.click("nb-width-plus", cx);
+            window.render_frame(cx);
+            // A press on the sheet only closes it.
+            let before = view.read(cx).state().pages[0].strokes.len();
+            window.click_at("doc-sheet", point(px(50.0), px(400.0)), cx);
+            window.render_frame(cx);
+            assert!(!popover_open(window), "{tool}: a press outside closes it");
+            assert_eq!(view.read(cx).state().pages[0].strokes.len(), before);
+        }
+        assert_eq!(
+            view.read(cx).ink_presets(),
+            InkPresets {
+                pen: [2.0, 5.0, 8.0],
+                eraser: [6.0, 13.0, 24.0],
+                ..InkPresets::default()
+            }
+        );
+        // The next stroke takes the chosen size.
+        window.click("doc-ink-pen", cx);
+        window.render_frame(cx);
+        let sheet = window.find("doc-sheet").bounds().origin;
+        let at = |x: f32, y: f32| sheet + point(px(x), px(y));
+        window.drag(at(20.0, 200.0), at(80.0, 200.0), cx);
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).state().pages[0].strokes[0].stroke_width, 5.0);
+        // Off: the dots go with the ink tools.
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(dots[0]).is_none());
+    });
+}
+
+/// The ink painted in one frame that starts within 2 px of `from` (a thumbnail of the same stroke
+/// starts elsewhere).
+fn painted_from(
+    window: &mut gpui_kit::Window,
+    cx: &mut gpui_kit::App,
+    from: gpui_kit::Point<gpui_kit::Pixels>,
+) -> Vec<cboard_desktop_gpui::notebooks_view::PaintedInk> {
+    use cboard_desktop_gpui::notebooks_view::take_painted_ink_for_test;
+    take_painted_ink_for_test();
+    window.render_frame(cx);
+    let mut painted = take_painted_ink_for_test();
+    painted.retain(|s| {
+        let d = s.points[0] - from;
+        f32::from(d.x).abs() <= 2.0 && f32::from(d.y).abs() <= 2.0
+    });
+    painted
+}
+
+/// Left, top, right and bottom of the centre line.
+fn extent(ink: &cboard_desktop_gpui::notebooks_view::PaintedInk) -> [f32; 4] {
+    let init = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    ink.points.iter().fold(init, |e, p| {
+        let (x, y) = (f32::from(p.x), f32::from(p.y));
+        [e[0].min(x), e[1].min(y), e[2].max(x), e[3].max(y)]
+    })
+}
+
+/// Draws on the element `sheet` and compares what is painted while the pointer is down with what is
+/// painted once it is up: before the write is answered, and after. `scale` is the zoom of the place.
+fn ink_is_painted_the_same_before_and_after_the_pointer_lifts(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    view: &InkView,
+    sheet: &'static str,
+    scale: f32,
+) {
+    use cboard_desktop_gpui::notebooks_model::{InkPresets, Tool};
+    use gpui_kit::test::TestEventExt;
+    // The nib, and the width its saved stroke is painted at: a mouse presses at one half, which is
+    // 5/8 of a pen's nib; a highlighter ignores the pressure.
+    let nibs = [
+        (Tool::Pen, 4.0, 2.5),
+        (Tool::Pen, 8.0, 5.0),
+        (Tool::Pen, 24.0, 15.0),
+        (Tool::Highlighter, 12.0, 12.0),
+        (Tool::Highlighter, 48.0, 48.0),
+    ];
+    let mut wrong = Vec::new();
+    step(cx, window, |window, cx| {
+        view.update(cx, |v, _| v.hold_writes_for_test());
+        for (i, (tool, nib, width)) in nibs.into_iter().enumerate() {
+            let mut sizes = InkPresets::default();
+            sizes.set(tool, 0, nib);
+            view.update(cx, |v, cx| {
+                v.set_ink_presets(sizes, cx);
+                v.set_tool(tool, cx);
+            });
+            window.render_frame(cx);
+            let from =
+                window.find(sheet).bounds().origin + point(px(30.0), px(150.0 + 60.0 * i as f32));
+            let ends = [(60.0, 0.0), (90.0, 30.0)].map(|(x, y)| from + point(px(x), px(y)));
+            // A line with a bend, then a tap, which is a dot.
+            for (what, moves) in [("line", &ends[..]), ("tap", &[])] {
+                let from = if what == "tap" {
+                    from + point(px(150.0), px(0.0))
+                } else {
+                    from
+                };
+                window.pointer_move(from, None, cx);
+                window.pointer_down(from, MouseButton::Left, cx);
+                for to in moves {
+                    window.pointer_move(*to, Some(MouseButton::Left), cx);
+                }
+                let live = painted_from(window, cx, from);
+                window.pointer_up(*moves.last().unwrap_or(&from), MouseButton::Left, cx);
+                let lifted = painted_from(window, cx, from);
+                view.update(cx, |v, cx| v.answer_write_for_test(Ok(()), cx));
+                let saved = painted_from(window, cx, from);
+
+                let name = format!("{tool:?} {nib} px {what}");
+                for (when, frame) in [("live", &live), ("lifted", &lifted), ("saved", &saved)] {
+                    assert_eq!(frame.len(), 1, "{name}, {when}: painted once: {frame:?}");
+                }
+                let widths = [live[0].width, lifted[0].width, saved[0].width];
+                if widths.iter().any(|w| (w - width * scale).abs() > 0.01) {
+                    wrong.push(format!(
+                        "{name}: painted {} px wide while the pointer is down, {} px once it is \
+                         up, {} px once saved; the ink is {} px",
+                        widths[0],
+                        widths[1],
+                        widths[2],
+                        width * scale
+                    ));
+                }
+                let places = [&live, &lifted, &saved].map(|f| extent(&f[0]));
+                for place in &places[1..] {
+                    if place
+                        .iter()
+                        .zip(places[0])
+                        .any(|(a, b)| (a - b).abs() > 1.0)
+                    {
+                        wrong.push(format!("{name}: the line moved: {places:?}"));
+                    }
+                }
+            }
+        }
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[gpui_kit::test]
+fn margin_ink_on_a_document_is_painted_the_same_before_and_after_the_pointer_lifts(
+    cx: &mut TestAppContext,
+) {
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-annotate", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    ink_is_painted_the_same_before_and_after_the_pointer_lifts(cx, window, &view, "doc-sheet", 1.0);
+}
+
+#[gpui_kit::test]
+fn notebook_ink_is_painted_the_same_before_and_after_the_pointer_lifts(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    let (view, zoom) = step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        (nb_view(&app, cx), nb(&app, cx).zoom())
+    });
+    let page = "nb-page-5@1";
+    ink_is_painted_the_same_before_and_after_the_pointer_lifts(cx, window, &view, page, zoom);
 }
 
 #[gpui_kit::test]
@@ -3833,7 +5164,7 @@ fn doc_texts(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Vec<String> {
         .pages[0]
         .blocks
         .iter()
-        .map(|b| cboard_web::notes::text_of(&b.spans))
+        .map(|b| cboard_notes::notes::text_of(&b.spans))
         .collect()
 }
 
@@ -3885,7 +5216,7 @@ fn a_document_edits_as_one_page_enter_splits_backspace_joins_and_arrows_cross_bl
             .read(cx)
             .state()
             .block(id)
-            .map(|b| cboard_web::notes::text_of(&b.spans))
+            .map(|b| cboard_notes::notes::text_of(&b.spans))
     };
     step(cx, window, |window, cx| {
         window.click("nav-tab-Documents", cx);
@@ -4295,7 +5626,8 @@ fn ctrl_z_takes_back_typing_a_word_or_a_pause_at_a_time_not_the_whole_line(
     assert_eq!(field_text(&view, cx, window), "one two ");
     // A pause in typing is a step of its own, even inside a word.
     type_by_character(cx, window, "fo");
-    std::thread::sleep(std::time::Duration::from_millis(1100));
+    cx.executor()
+        .advance_clock(cboard_desktop_gpui::doc_editor::UNDO_PAUSE);
     type_by_character(cx, window, "ur");
     step(cx, window, |window, cx| window.press("ctrl-z", cx));
     settle(cx, window);
@@ -4392,7 +5724,7 @@ fn a_selected_document_ignores_keys_meant_for_other_fields_and_ends_with_the_con
 fn ctrl_a_twice_selects_the_document_so_marks_copy_delete_and_typing_apply_to_all_of_it(
     cx: &mut TestAppContext,
 ) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, app, view) = open_spec_document(cx);
     let all_marked = |cx: &mut TestAppContext, key: &'static str| {
         cx.update_window(window.into(), |_, _, cx| {
@@ -4400,7 +5732,7 @@ fn ctrl_a_twice_selects_the_document_so_marks_copy_delete_and_typing_apply_to_al
                 has_mark(
                     &b.spans,
                     0,
-                    cboard_web::notes::text_of(&b.spans).chars().count(),
+                    cboard_notes::notes::text_of(&b.spans).chars().count(),
                     key,
                 )
             })
@@ -4552,7 +5884,7 @@ fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step
     cx: &mut TestAppContext,
 ) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
-    use cboard_web::notes::{text_of, Align};
+    use cboard_notes::notes::{text_of, Align};
     let (window, app, _view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         let v = doc_view(&app, cx);
@@ -4657,7 +5989,7 @@ fn undo_and_redo_take_back_text_splits_formats_alignment_and_indent_step_by_step
 fn text_and_highlight_colours_apply_to_the_selection_draw_in_place_and_clear(
     cx: &mut TestAppContext,
 ) {
-    use cboard_web::notes::text_of;
+    use cboard_notes::notes::text_of;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -4739,7 +6071,7 @@ fn text_and_highlight_colours_apply_to_the_selection_draw_in_place_and_clear(
 #[gpui_kit::test]
 fn alignment_shortcuts_and_buttons_and_tab_nesting_in_lists(cx: &mut TestAppContext) {
     use cboard_desktop_gpui::notebooks_model::DocBlock;
-    use cboard_web::notes::Align;
+    use cboard_notes::notes::Align;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -4915,7 +6247,7 @@ fn markdown_prefixes_and_three_dashes_convert_a_block_as_you_type(cx: &mut TestA
     let kind = |cx: &mut TestAppContext| {
         cx.update_window(window.into(), |_, _, cx| {
             let b = view.read(cx).state().block("7@1").unwrap().clone();
-            (DocBlock::of(&b), cboard_web::notes::text_of(&b.spans))
+            (DocBlock::of(&b), cboard_notes::notes::text_of(&b.spans))
         })
         .unwrap()
     };
@@ -4981,7 +6313,9 @@ fn markdown_prefixes_and_three_dashes_convert_a_block_as_you_type(cx: &mut TestA
         let blocks = view.read(cx).state().pages[0].blocks.clone();
         assert_eq!(blocks.len(), 3, "{blocks:?}");
         assert!(blocks[1].look.divider, "{blocks:?}");
-        assert!(blocks[1].look.divider && cboard_web::notes::text_of(&blocks[1].spans).is_empty());
+        assert!(
+            blocks[1].look.divider && cboard_notes::notes::text_of(&blocks[1].spans).is_empty()
+        );
         assert!(!blocks[2].look.divider);
         assert!(
             view.read(cx).is_editing_block(),
@@ -5082,7 +6416,7 @@ fn the_title_in_the_header_renames_in_place_and_the_count_footer_toggles(cx: &mu
 
 #[gpui_kit::test]
 fn the_font_menu_and_the_size_stepper_change_the_block(cx: &mut TestAppContext) {
-    use cboard_web::notes::DocFont;
+    use cboard_notes::notes::DocFont;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -5807,7 +7141,6 @@ fn a_drag_inside_one_block_selects_text_and_below_the_last_block_reaches_its_end
     assert_eq!(sel(cx).1, "hip");
     // A drag that ends far below the text selects to the end of the document.
     settle(cx, window);
-    std::thread::sleep(std::time::Duration::from_millis(600));
     step(cx, window, |window, cx| {
         let dy = px(8.0);
         let sheet = window.find("doc-sheet").bounds();
@@ -5822,7 +7155,7 @@ fn a_drag_inside_one_block_selects_text_and_below_the_last_block_reaches_its_end
 fn undo_takes_back_a_colour_and_clear_formatting_and_ctrl_backslash_clears_an_open_block(
     cx: &mut TestAppContext,
 ) {
-    use cboard_web::notes::has_mark;
+    use cboard_notes::notes::has_mark;
     let (window, _app, view) = open_spec_document(cx);
     step(cx, window, |window, cx| {
         window.click("doc-block-7@1", cx);
@@ -5978,5 +7311,2808 @@ fn redo_is_not_offered_once_the_block_that_was_undone_in_is_left(cx: &mut TestAp
     step(cx, window, |window, cx| window.input("z", cx));
     step(cx, window, |_, cx| {
         assert!(!view.read(cx).can_doc_redo(), "an edit drops it");
+    });
+}
+
+#[gpui_kit::test]
+fn shell_narrow_window_keeps_canvas_inspector_unclipped_and_topbar_clean(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-rect-card", cx);
+    });
+
+    cx.simulate_window_resize(window.into(), size(px(640.0), px(640.0)));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        // A narrow window keeps the inspector over the page, opened by its button.
+        window.click("toggle-right-sidebar-btn", cx);
+        window.render_frame(cx);
+        let vp_w = window.viewport_size().width;
+        let rail_right = window.find("narrow-panel").bounds().right();
+        let insp_right = window.find("inspector-w").bounds().right();
+        assert!(
+            rail_right <= vp_w && insp_right <= vp_w,
+            "canvas right inspector clipped past narrow window ({insp_right:?} > {vp_w:?})"
+        );
+        let theme_right = window.find("theme-toggle-btn").bounds().right();
+        assert!(
+            theme_right <= vp_w,
+            "topbar overflowed narrow window ({theme_right:?} > {vp_w:?})"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn shell_sidebar_collapse_restores_focus_and_share_blocks_shortcuts(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-rect-card", cx);
+    });
+
+    // Focus inspector input, collapse right sidebar via topbar button -> Ctrl+\ must still work.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.click("toggle-right-sidebar-btn", cx);
+        window.render_frame(cx);
+        assert!(!app.read(cx).sidebar_state().right_open);
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+        assert!(
+            !app.read(cx).sidebar_state().left_open && !app.read(cx).sidebar_state().right_open,
+            "Ctrl+\\ must still work after collapsing right sidebar from focused inspector"
+        );
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).sidebar_state().left_open && app.read(cx).sidebar_state().right_open);
+    });
+
+    // Share modal blocks Ctrl+K and Ctrl+\ until closed with Escape.
+    step(cx, window, |window, cx| {
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_some());
+        window.press("ctrl-k", cx);
+        assert!(
+            !app.read(cx).is_palette_open(),
+            "Ctrl+K must be blocked while Share dialog is open"
+        );
+        let left_before = app.read(cx).sidebar_state().left_open;
+        window.press("ctrl-\\", cx);
+        assert_eq!(
+            app.read(cx).sidebar_state().left_open,
+            left_before,
+            "Ctrl+\\ must be blocked while Share dialog is open"
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_none());
+        window.press("ctrl-k", cx);
+        assert!(
+            app.read(cx).is_palette_open(),
+            "Ctrl+K must work immediately after closing Share dialog"
+        );
+        window.press("escape", cx);
+    });
+}
+
+#[gpui_kit::test]
+fn palette_keyboard_tab_trap_and_overflow_navigation(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).is_palette_open());
+        // Down arrow past the visible viewport scrolls the active command into view.
+        let list_bounds = window.find("palette-list").bounds();
+        for _ in 0..14 {
+            window.press("down", cx);
+        }
+        window.render_frame(cx);
+        let active_row = window.find("pal-cmd-edit:undo").bounds();
+        assert!(
+            active_row.bottom() <= list_bounds.bottom() + px(2.0),
+            "overflowed palette item ({:?}) must scroll into palette-list ({:?})",
+            active_row,
+            list_bounds
+        );
+
+        // Tab must keep focus inside the palette input (not escape behind backdrop).
+        window.press("ctrl-a", cx);
+        window.press("tab", cx);
+        window.input("Graph", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("palette-input").value(),
+            Some("Graph"),
+            "Tab inside command palette must not steal focus from palette input"
+        );
+        window.press("escape", cx);
+        assert!(
+            !app.read(cx).is_palette_open(),
+            "Escape after Tab must still close palette"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_inline_text_and_inspector_edits_persist_across_page_layer_and_escape(
+    cx: &mut TestAppContext,
+) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    // 1. Double-click text-title, edit inline text, then switch page WITHOUT pressing Enter.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-text-title", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let tb = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("text-title")
+            .unwrap()
+            .world
+            .unwrap();
+        let center = Point::new((tb.min.x + tb.max.x) * 0.5, (tb.min.y + tb.max.y) * 0.5);
+        let t_hit = world_to_window_pt(window, &app, cx, center);
+        let vp_origin = window.find("canvas-viewport").bounds().origin;
+        gpui_kit::test::TestWindowExt::click_with_options(
+            window,
+            "canvas-viewport",
+            gpui_kit::test::ClickOptions::new()
+                .with_offset(point(t_hit.x - vp_origin.x, t_hit.y - vp_origin.y))
+                .with_count(2),
+            cx,
+        );
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Saved On Switch", cx);
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+    });
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("text-title")
+                .unwrap()
+                .node
+                .text,
+            "Saved On Switch",
+            "uncommitted inline text edit must persist on surface switch"
+        );
+    });
+
+    // 2. Dirty inspector numeric edit persists when switching layers via rail, and Escape reverts without deselecting.
+    step(cx, window, |window, cx| {
+        window.click("layer-row-rect-card", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("333", cx);
+        window.click("layer-row-ellipse-badge", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("rect-card")
+                .unwrap()
+                .local
+                .unwrap()
+                .width(),
+            333.0,
+            "dirty inspector width must commit when clicking another layer"
+        );
+        window.click("layer-row-rect-card", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("999", cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).selected_layer_id(),
+            Some("rect-card"),
+            "Escape in inspector input must keep layer selected"
+        );
+        assert_eq!(
+            window.find("inspector-w").value(),
+            Some("333"),
+            "Escape in inspector input must revert to committed width"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_narrow_viewport_toolbar_does_not_overlap_zoom_controls(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    cx.simulate_window_resize(window.into(), size(px(960.0), px(640.0)));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let tb = window.find("canvas-toolbar").bounds();
+        let zoom_left = window.find("zoom-out").bounds().left() - px(4.0);
+        let zoom_top = window.find("zoom-out").bounds().top() - px(4.0);
+        assert!(
+            tb.right() <= zoom_left || tb.bottom() <= zoom_top,
+            "canvas-toolbar ({:?}) overlaps zoom-controls ({:?})",
+            tb,
+            zoom_left
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_marquee_select_and_undo_cancels_mid_drag(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let hero_b = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("frame-hero")
+            .unwrap()
+            .world
+            .unwrap();
+        let p0 = world_to_window_pt(
+            window,
+            &app,
+            cx,
+            Point::new(hero_b.min.x - 20.0, hero_b.min.y - 20.0),
+        );
+        let p1 = world_to_window_pt(
+            window,
+            &app,
+            cx,
+            Point::new(hero_b.max.x + 20.0, hero_b.max.y + 20.0),
+        );
+        window.drag(p0, p1, cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let sel = app.read(cx).selected_layer_ids();
+        assert!(
+            sel.contains(&"frame-hero".to_string())
+                && sel.contains(&"rect-card".to_string())
+                && sel.contains(&"ellipse-badge".to_string()),
+            "marquee drag must select frame-hero, rect-card, and ellipse-badge, got {sel:?}"
+        );
+
+        // Nudge right once so Undo has an entry, then start a drag on rect-card and trigger Ctrl+Z mid-drag.
+        window.press("right", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let rect_b = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("rect-card")
+            .unwrap()
+            .world
+            .unwrap();
+        let start = world_to_window_pt(
+            window,
+            &app,
+            cx,
+            Point::new(
+                (rect_b.min.x + rect_b.max.x) * 0.5,
+                (rect_b.min.y + rect_b.max.y) * 0.5,
+            ),
+        );
+        let moved = point(start.x + px(40.0), start.y + px(25.0));
+        let vp = app.read(cx).viewport().clone();
+        vp.update(cx, |v, cx| {
+            v.on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                start,
+                gpui_kit::Modifiers::default(),
+                1,
+                window,
+                cx,
+            );
+            v.handle_mouse_move(
+                &gpui_kit::MouseMoveEvent {
+                    position: moved,
+                    pressed_button: Some(gpui_kit::MouseButton::Left),
+                    modifiers: gpui_kit::Modifiers::default(),
+                },
+                cx,
+            );
+        });
+        assert!(vp.read(cx).is_dragging());
+        window.press("ctrl-z", cx);
+        assert!(
+            !vp.read(cx).is_dragging(),
+            "Undo mid-drag must cancel active canvas drag so mouse-up does not commit stale delta"
+        );
+    });
+}
+
+fn project_from_json(v: serde_json::Value) -> ProjectEntry {
+    serde_json::from_value(v).expect("ProjectEntry json")
+}
+
+/// How long a test waits for a real server. Only a failing test waits this long.
+const LIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn wait_for_ui<F>(cx: &mut TestAppContext, what: &str, mut pred: F)
+where
+    F: FnMut(&gpui_kit::App) -> bool,
+{
+    let deadline = std::time::Instant::now() + LIVE_WAIT;
+    loop {
+        cx.run_until_parked();
+        if cx.update(|cx| pred(cx)) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+struct EphemeralRelay {
+    url: String,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    _thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl EphemeralRelay {
+    fn start(dir: &std::path::Path) -> Self {
+        let db_path = dir.join("relay.db");
+        let app = cboard_relay::build_router(cboard_relay::RelayConfig {
+            db_path,
+            admin_key: None,
+        })
+        .unwrap();
+        let (addr_tx, addr_rx) = std::sync::mpsc::channel();
+        let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+        let thread = std::thread::spawn(move || {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            rt.block_on(async move {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let addr = listener.local_addr().unwrap();
+                let _ = addr_tx.send(format!("http://{addr}"));
+                let _ = cboard_relay::serve(listener, app, async move {
+                    let _ = stop_rx.await;
+                })
+                .await;
+            });
+        });
+        let url = addr_rx.recv().unwrap();
+        Self {
+            url,
+            stop: Some(stop_tx),
+            _thread: Some(thread),
+        }
+    }
+
+    /// Probes the relay over HTTP without touching SQLite: `verify_room_token` returns
+    /// 401 when the room exists (wrong bearer token) and 404 when it has been deleted.
+    fn room_exists(&self, rt: &tokio::runtime::Runtime, room_id: &str) -> bool {
+        let url = format!("{}/rooms/{room_id}/blobs/{}", self.url, "0".repeat(64));
+        let status = rt
+            .block_on(async move {
+                reqwest::Client::new()
+                    .get(url)
+                    .header("Authorization", "Bearer existence-probe")
+                    .send()
+                    .await
+            })
+            .expect("probe relay")
+            .status()
+            .as_u16();
+        match status {
+            401 => true,
+            404 => false,
+            other => panic!("unexpected relay probe status {other} for room {room_id}"),
+        }
+    }
+}
+
+impl Drop for EphemeralRelay {
+    fn drop(&mut self) {
+        if let Some(tx) = self.stop.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self._thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn home_hub_lifecycle_badges_reset_and_zero_topbar_shift(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::model::ConnState;
+
+    let temp = tempfile::tempdir().unwrap();
+    let prefs_path = temp.path().join(GPUI_PREFS_FILE);
+    let cfg = LaunchConfig {
+        prefs_path: Some(prefs_path.clone()),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, false, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    let p_priv = "019a4000-0000-7000-8000-000000000101".to_owned();
+    let p_pub = "019a4000-0000-7000-8000-000000000102".to_owned();
+    let p_shared = "019a4000-0000-7000-8000-000000000103".to_owned();
+    let p_arch = "019a4000-0000-7000-8000-000000000104".to_owned();
+
+    let projects = vec![
+        project_from_json(json!({
+            "id": p_priv,
+            "title": "Design Alpha",
+            "visibility": "private",
+            "owner_id": "u-local",
+            "archived": false,
+            "updated_at": "2026-04-15T09:30:45.123Z",
+            "page_count": 2,
+            "note_count": 1,
+            "graph_node_count": 4,
+            "synced": true
+        })),
+        project_from_json(json!({
+            "id": p_pub,
+            "title": "Public Spec",
+            "visibility": "public",
+            "owner_id": "u-local",
+            "archived": false,
+            "updated_at": null,
+            "page_count": 0,
+            "note_count": 0,
+            "graph_node_count": 0,
+            "synced": false
+        })),
+        project_from_json(json!({
+            "id": p_shared,
+            "title": "Team Shared",
+            "visibility": "private",
+            "owner_id": "u-other",
+            "archived": false,
+            "page_count": 1,
+            "note_count": 0,
+            "graph_node_count": 2,
+            "synced": true
+        })),
+        project_from_json(json!({
+            "id": p_arch,
+            "title": "Archived Old",
+            "visibility": "private",
+            "owner_id": "u-local",
+            "archived": true
+        })),
+    ];
+
+    cx.update_window(window.into(), |_, _, cx| {
+        app.update(cx, |a, cx| {
+            a.set_session_principal_for_test("u-local");
+            a.seed_for_test(projects, None, None, cx);
+        });
+    })
+    .unwrap();
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        // Scope count badges & card metrics/badges
+        for label in ["All", "Owned", "Shared", "Public", "Archived"] {
+            assert!(
+                window.try_find(format!("scope-count-{label}")).is_some(),
+                "missing scope-count-{label}"
+            );
+        }
+        assert!(window
+            .try_find(format!("project-counts-{p_priv}"))
+            .is_some());
+        assert!(window
+            .try_find(format!("project-activity-{p_priv}"))
+            .is_some());
+        assert!(window
+            .try_find(format!("project-synced-{p_priv}"))
+            .is_some());
+        assert!(
+            window.try_find(format!("project-synced-{p_pub}")).is_none(),
+            "unsynced project must not show Synced badge"
+        );
+        assert!(window.try_find("join-project-btn").is_some());
+
+        // Capture Home top-bar X origins first to enforce zero horizontal shift across ALL surfaces.
+        let home_xs = top_bar_xs(window);
+
+        // Search filter
+        window.click("home-search", cx);
+        window.input("Public", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(format!("project-card-{p_pub}")).is_some());
+        assert!(window.try_find(format!("project-card-{p_priv}")).is_none());
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.render_frame(cx);
+
+        // Open p_priv -> persists last_active_project
+        window.click(format!("project-card-{p_priv}"), cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
+        assert_eq!(app.read(cx).active_project_id(), Some(p_priv.as_str()));
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(p_priv.as_str())
+        );
+        assert_top_bar_at(window, &home_xs, "Home -> Canvas");
+
+        for (tab, surface) in [
+            ("nav-tab-Notebooks", Surface::Notebooks),
+            ("nav-tab-Documents", Surface::Documents),
+            ("nav-tab-Graph", Surface::Graph),
+            ("settings-btn", Surface::Settings),
+        ] {
+            window.click(tab, cx);
+            window.render_frame(cx);
+            assert_eq!(app.read(cx).current_surface(), surface);
+            assert_top_bar_at(window, &home_xs, tab);
+        }
+
+        // Open Share on Canvas, then navigate to Home -> clears active_project_id, share, panes,
+        // reconciles conn, and preserves prefs.last_active_project.
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_some());
+        window.click("brand-home-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Home);
+        assert_eq!(app.read(cx).active_project_id(), None);
+        assert!(app.read(cx).share_state().is_none());
+        assert_eq!(app.read(cx).active_page_id(), None);
+        assert!(app.read(cx).scene().is_none());
+        assert_eq!(app.read(cx).conn_state(), ConnState::Offline);
+        assert_top_bar_at(window, &home_xs, "return to Home");
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(p_priv.as_str()),
+            "navigating to Home must preserve prefs.last_active_project"
+        );
+        assert!(
+            window
+                .try_find(format!("project-last-opened-{p_priv}"))
+                .is_some(),
+            "Last opened badge must show on Home for prefs.last_active_project"
+        );
+
+        // Archiving last_active_project from Home (while active_project_id is None) MUST clear it in prefs.
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-archive-btn", cx);
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project,
+            None,
+            "archiving last_active_project from Home must clear gpui-prefs.json"
+        );
+
+        // Restore -> open -> return Home -> archive -> delete from Home clears last_active_project too.
+        window.click("scope-Archived", cx);
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-restore-btn", cx);
+        window.click("scope-All", cx);
+        window.click(format!("project-card-{p_priv}"), cx);
+        window.click("brand-home-btn", cx);
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(p_priv.as_str())
+        );
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-archive-btn", cx);
+        window.click("modal-confirm-btn", cx);
+        window.click("scope-Archived", cx);
+        window.click(format!("project-settings-{p_priv}"), cx);
+        window.click("project-settings-delete-btn", cx);
+        window.click("modal-input", cx);
+        window.input("Design Alpha", cx);
+        window.click("modal-confirm-btn", cx);
+        assert_eq!(load_prefs(&prefs_path).last_active_project, None);
+
+        // Create and rename lifecycle still works alongside the hub controls.
+        window.click("new-project-btn", cx);
+        window.click("modal-input", cx);
+        window.input("Hub Created", cx);
+        window.click("modal-confirm-btn", cx);
+        let new_id = app
+            .read(cx)
+            .projects()
+            .iter()
+            .find(|p| p.title == "Hub Created")
+            .unwrap()
+            .id
+            .clone();
+        window.click("brand-home-btn", cx);
+        window.click(format!("project-settings-{new_id}"), cx);
+        window.click("modal-input", cx);
+        window.press("ctrl-a", cx);
+        window.input("Hub Renamed", cx);
+        window.click("project-settings-rename-btn", cx);
+        assert!(app
+            .read(cx)
+            .projects()
+            .iter()
+            .any(|p| p.id == new_id && p.title == "Hub Renamed"));
+    });
+}
+
+#[gpui_kit::test]
+fn relay_share_modal_lifecycle_and_shortcut_isolation(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    app.update(cx, |a, _| a.set_session_principal_for_test("u-local"));
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-toggle-frame-hero", cx);
+        window.render_frame(cx);
+        window.click("layer-row-rect-card", cx);
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
+        let before_bounds = app
+            .read(cx)
+            .scene()
+            .unwrap()
+            .get("rect-card")
+            .unwrap()
+            .world
+            .unwrap();
+        let left_open_before = app.read(cx).sidebar_state().left_open;
+
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_some());
+        assert!(window.try_find("share-planned").is_some());
+        assert!(window.try_find("share-relay-url").is_some());
+        assert!(window.try_find("share-relay-create").is_some());
+
+        // HTTP visibility read-only toggle works inside the same modal.
+        let pub_before = app.read(cx).share_state().unwrap().public;
+        window.click("share-visibility-toggle", cx);
+        window.render_frame(cx);
+        assert_ne!(app.read(cx).share_state().unwrap().public, pub_before);
+
+        // There is no web page to link to.
+        assert!(window.try_find("share-copy-link").is_none());
+
+        // Empty relay URL validation -> error state while keeping modal open.
+        window.click("share-relay-url", cx);
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.click("share-relay-create", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().unwrap().relay_error.is_some());
+        assert!(window.try_find("share-relay-error").is_some());
+        assert!(window.try_find("share-dialog").is_some());
+
+        // Invalid URL scheme validation.
+        window.click("share-relay-url", cx);
+        window.input("ftp://not-a-relay", cx);
+        window.click("share-relay-create", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().unwrap().relay_error.is_some());
+
+        // Typing Backspace, arrows, Ctrl+Z, Ctrl+\ inside `share-relay-url` must leave Canvas untouched.
+        window.click("share-relay-url", cx);
+        window.press("ctrl-a", cx);
+        window.input("http://127.0.0.1:19999", cx);
+        window.press("left", cx);
+        window.press("right", cx);
+        window.press("backspace", cx);
+        window.press("ctrl-z", cx);
+        window.press("ctrl-\\", cx);
+        window.render_frame(cx);
+
+        assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
+        assert_eq!(
+            app.read(cx)
+                .scene()
+                .unwrap()
+                .get("rect-card")
+                .unwrap()
+                .world
+                .unwrap(),
+            before_bounds,
+            "editing share-relay-url must not move/delete selected Canvas layer"
+        );
+        assert_eq!(
+            app.read(cx).sidebar_state().left_open,
+            left_open_before,
+            "Ctrl+\\ inside share-relay-url must not toggle sidebars"
+        );
+
+        // Escape closes modal.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+
+        // Backdrop click outside dialog also closes modal.
+        window.click("share-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("share-dialog").is_some());
+        gpui_kit::test::TestWindowExt::click_with_options(
+            window,
+            "share-backdrop",
+            gpui_kit::test::ClickOptions::new().with_offset(point(px(8.0), px(8.0))),
+            cx,
+        );
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn relay_share_live_roundtrip_with_embedded_server_and_relay(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::{api::ApiClient, runtime::EmbeddedServer};
+
+    let relay_dir = tempfile::tempdir().unwrap();
+    let server_dir = tempfile::tempdir().unwrap();
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = prefs_dir.path().join(GPUI_PREFS_FILE);
+
+    let relay = EphemeralRelay::start(relay_dir.path());
+    let mut server = EmbeddedServer::start(server_dir.path(), Some(0)).unwrap();
+    assert_ne!(server.port, 3847, "must use an ephemeral port");
+    cx.executor().allow_parking();
+
+    let api = ApiClient::new(server.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let project_id = rt
+        .block_on(api.create_project("Relay Live Roundtrip", "private"))
+        .unwrap()
+        .id;
+
+    let cfg = LaunchConfig {
+        server_url: server.base_url.clone(),
+        prefs_path: Some(prefs_path.clone()),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    // Wait for project list to load from EmbeddedServer.
+    wait_for_ui(cx, "projects loaded", |cx| {
+        app.read(cx).projects().iter().any(|p| p.id == project_id)
+    });
+
+    // Open project on Canvas.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(format!("project-card-{project_id}"), cx);
+    });
+    wait_for_ui(cx, "project connected", |cx| {
+        app.read(cx).active_project_id() == Some(project_id.as_str())
+            && app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live
+    });
+
+    // Open Share modal and wait for initial sync status (`synced == false`).
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+    });
+    wait_for_ui(cx, "initial sync status loaded", |cx| {
+        app.read(cx)
+            .share_state()
+            .and_then(|s| s.sync.as_ref())
+            .is_some_and(|sync| !sync.synced)
+    });
+
+    // Create relay share link against the ephemeral in-process relay.
+    let relay_url = relay.url.clone();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-relay-url", cx);
+        window.press("ctrl-a", cx);
+        window.input(&relay_url, cx);
+        window.click("share-relay-create", cx);
+    });
+    wait_for_ui(cx, "relay share created", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.sync
+                    .as_ref()
+                    .is_some_and(|sync| sync.synced && sync.invite_uri.is_some())
+        })
+    });
+
+    let (room_1, invite_1) = cx.update(|cx| {
+        let sync = app.read(cx).share_state().unwrap().sync.as_ref().unwrap();
+        assert!(sync.updated_at.as_deref().is_some_and(|s| !s.is_empty()));
+        let room = sync.room_id.clone().expect("room_id returned");
+        let inv = sync.invite_uri.clone().expect("invite_uri returned");
+        assert!(inv.starts_with("cboard://join?"));
+        (room, inv)
+    });
+    assert!(relay.room_exists(&rt, &room_1));
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(!app.read(cx).share_state().unwrap().invite_copied);
+        window.click("share-copy-invite", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().unwrap().invite_copied);
+    });
+
+    // One click on either button only asks; Cancel leaves the link as it was.
+    for button in ["share-relay-regenerate", "share-relay-revoke"] {
+        step(cx, window, |window, cx| {
+            window.click(button, cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).share_state().unwrap().relay_busy, "{button}");
+            assert!(window.try_find("share-relay-confirm").is_some(), "{button}");
+            assert!(window.try_find(button).is_none(), "{button}");
+            window.click("share-relay-cancel", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("share-relay-confirm").is_none(), "{button}");
+            assert!(window.try_find(button).is_some(), "{button}");
+        });
+    }
+    assert!(relay.room_exists(&rt, &room_1));
+
+    // Regenerate -> mints a new room id and removes old room_1 on relay.
+    step(cx, window, |window, cx| {
+        window.click("share-relay-regenerate", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
+    });
+    wait_for_ui(cx, "relay share regenerated", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.sync.as_ref().is_some_and(|sync| {
+                    sync.synced
+                        && sync.room_id.as_deref().is_some_and(|r| r != room_1)
+                        && sync.invite_uri.as_deref().is_some_and(|i| i != invite_1)
+                })
+        })
+    });
+    let room_2 = cx.update(|cx| {
+        app.read(cx)
+            .share_state()
+            .unwrap()
+            .sync
+            .as_ref()
+            .unwrap()
+            .room_id
+            .clone()
+            .unwrap()
+    });
+    assert!(!relay.room_exists(&rt, &room_1));
+    assert!(relay.room_exists(&rt, &room_2));
+
+    // Revoke -> clears sync status and removes room_2 on relay.
+    step(cx, window, |window, cx| {
+        window.click("share-relay-revoke", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
+    });
+    wait_for_ui(cx, "relay share revoked", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.sync
+                    .as_ref()
+                    .is_some_and(|sync| !sync.synced && sync.invite_uri.is_none())
+        })
+    });
+    assert!(!relay.room_exists(&rt, &room_2));
+
+    // Returning to Home disconnects/clears active state and share while keeping last_active_project.
+    step(cx, window, |window, cx| {
+        window.click("brand-home-btn", cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).active_project_id(), None);
+        assert!(app.read(cx).share_state().is_none());
+        assert_eq!(
+            app.read(cx).conn_state(),
+            cboard_desktop_gpui::model::ConnState::Live
+        );
+        assert_eq!(
+            load_prefs(&prefs_path).last_active_project.as_deref(),
+            Some(project_id.as_str())
+        );
+    });
+
+    server.shutdown();
+}
+
+#[gpui_kit::test]
+fn join_project_modal_validation_and_offline_error(cx: &mut TestAppContext) {
+    let (window, app, _project_id) = mount_test_app(cx);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("join-project-btn", cx);
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::JoinProject)
+        ));
+        assert!(window.try_find("modal-dialog").is_some());
+        assert!(window.try_find("modal-input").is_some());
+        assert_eq!(window.find("modal-confirm-btn").disabled(), Some(true));
+
+        // Clicking confirm while input is empty must keep the modal open.
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::JoinProject)
+        ));
+
+        // Submitting an invite while offline surfaces an error without closing the modal.
+        window.click("modal-input", cx);
+        window.input(
+            "cboard://join?relay=http://127.0.0.1:1&room=r1&token=t1",
+            cx,
+        );
+        window.render_frame(cx);
+        assert_ne!(window.find("modal-confirm-btn").disabled(), Some(true));
+        window.click("modal-confirm-btn", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("modal-error").is_some());
+        assert!(matches!(
+            app.read(cx).active_modal(),
+            Some(AppModal::JoinProject)
+        ));
+
+        window.click("modal-cancel-btn", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).active_modal().is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn live_join_project_via_invite_and_partial_revoke_warning(cx: &mut TestAppContext) {
+    use cboard_desktop_gpui::{api::ApiClient, runtime::EmbeddedServer};
+
+    let relay_dir = tempfile::tempdir().unwrap();
+    let server_a_dir = tempfile::tempdir().unwrap();
+    let server_b_dir = tempfile::tempdir().unwrap();
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = prefs_dir.path().join(GPUI_PREFS_FILE);
+
+    let mut relay = Some(EphemeralRelay::start(relay_dir.path()));
+    let mut server_a = EmbeddedServer::start(server_a_dir.path(), Some(0)).unwrap();
+    let mut server_b = EmbeddedServer::start(server_b_dir.path(), Some(0)).unwrap();
+    assert_ne!(server_a.port, 3847, "must use an ephemeral port");
+    assert_ne!(server_b.port, 3847, "must use an ephemeral port");
+    cx.executor().allow_parking();
+
+    let api_a = ApiClient::new(server_a.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let relay_url = relay.as_ref().unwrap().url.clone();
+    let (project_id, invite_uri) = rt.block_on(async {
+        let proj = api_a
+            .create_project("Shared Via Invite", "private")
+            .await
+            .unwrap();
+        let sync = api_a
+            .share_project_relay(&proj.id, &relay_url, None)
+            .await
+            .unwrap();
+        (proj.id, sync.invite_uri.expect("invite_uri from share"))
+    });
+
+    let cfg = LaunchConfig {
+        server_url: server_b.base_url.clone(),
+        prefs_path: Some(prefs_path),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    // Wait for initial empty project list load from server_b.
+    wait_for_ui(cx, "server_b ready", |cx| {
+        app.read(cx).conn_state() == cboard_desktop_gpui::model::ConnState::Live
+    });
+
+    // Join via invite modal on server_b.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("join-project-btn", cx);
+        window.render_frame(cx);
+        window.click("modal-input", cx);
+        window.input(&invite_uri, cx);
+        window.render_frame(cx);
+        window.click("modal-confirm-btn", cx);
+    });
+    wait_for_ui(cx, "joined project opened", |cx| {
+        app.read(cx).active_modal().is_none()
+            && app.read(cx).active_project_id() == Some(project_id.as_str())
+            && app.read(cx).projects().iter().any(|p| p.id == project_id)
+    });
+
+    // Open Share dialog and wait for synced status.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+    });
+    wait_for_ui(cx, "joined sync status loaded", |cx| {
+        app.read(cx)
+            .share_state()
+            .and_then(|s| s.sync.as_ref())
+            .is_some_and(|sync| sync.synced)
+    });
+
+    // Stop the relay so revoke completes locally with `remote_revoked: false, warning: Some(...)`.
+    drop(relay.take());
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-relay-revoke", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
+    });
+    wait_for_ui(cx, "partial revoke warning shown", |cx| {
+        app.read(cx).share_state().is_some_and(|s| {
+            !s.relay_busy
+                && s.relay_warning.is_some()
+                && s.sync.as_ref().is_some_and(|sync| !sync.synced)
+        })
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find("share-relay-warning").is_some(),
+            "share-relay-warning banner must render on partial revoke"
+        );
+    });
+
+    server_b.shutdown();
+    server_a.shutdown();
+}
+
+#[gpui_kit::test]
+fn share_prefills_project_relay_b_over_default_relay_a_and_ignores_stale_sync(
+    cx: &mut TestAppContext,
+) {
+    use cboard_desktop_gpui::{
+        api::{ApiClient, SyncInfo},
+        prefs::{save_prefs, AppPrefs},
+        runtime::EmbeddedServer,
+    };
+
+    let relay_b_dir = tempfile::tempdir().unwrap();
+    let server_dir = tempfile::tempdir().unwrap();
+    let prefs_dir = tempfile::tempdir().unwrap();
+    let prefs_path = prefs_dir.path().join(GPUI_PREFS_FILE);
+
+    let relay_b = EphemeralRelay::start(relay_b_dir.path());
+    let mut server = EmbeddedServer::start(server_dir.path(), Some(0)).unwrap();
+    assert_ne!(server.port, 3847, "must use an ephemeral port");
+    cx.executor().allow_parking();
+
+    // Seed prefs with relay-A as default_relay_url while project is actually shared on relay-B.
+    save_prefs(
+        &prefs_path,
+        &AppPrefs {
+            default_relay_url: Some("http://relay-a.invalid:9999".to_owned()),
+            ..AppPrefs::default()
+        },
+    )
+    .unwrap();
+
+    let api = ApiClient::new(server.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let project_id = rt
+        .block_on(async {
+            let proj = api.create_project("Relay B Project", "private").await?;
+            api.share_project_relay(&proj.id, &relay_b.url, None)
+                .await?;
+            Ok::<_, String>(proj.id)
+        })
+        .unwrap();
+
+    let cfg = LaunchConfig {
+        server_url: server.base_url.clone(),
+        prefs_path: Some(prefs_path),
+        ..LaunchConfig::default()
+    };
+
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+
+    let mut app_entity = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app_entity = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app_entity.unwrap();
+
+    wait_for_ui(cx, "projects loaded", |cx| {
+        app.read(cx).projects().iter().any(|p| p.id == project_id)
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(format!("project-card-{project_id}"), cx);
+    });
+    wait_for_ui(cx, "project connected", |cx| {
+        app.read(cx).active_project_id() == Some(project_id.as_str())
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("share-btn", cx);
+    });
+    wait_for_ui(cx, "sync status loaded with relay-B", |cx| {
+        app.read(cx)
+            .share_state()
+            .and_then(|s| s.sync.as_ref())
+            .is_some_and(|sync| sync.synced)
+    });
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            app.read(cx).share_relay_url_value_for_test(cx),
+            relay_b.url,
+            "Share dialog must prefill project's actual relay-B URL instead of default relay-A"
+        );
+    });
+
+    // Inject a stale ShareSync from an older relay generation and confirm it cannot clobber st.sync or p.synced.
+    let stale_gen = cx.update(|cx| app.read(cx).share_relay_gen_for_test().wrapping_sub(1));
+    cx.update(|cx| {
+        app.read(cx).send_share_sync_for_test(
+            project_id.clone(),
+            stale_gen,
+            Ok(SyncInfo {
+                synced: false,
+                relay_url: Some("http://stale-relay.invalid:1234".to_owned()),
+                ..SyncInfo::default()
+            }),
+        );
+    });
+    // Give the event loop a tick to drain the injected event.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+    });
+    cx.executor().run_until_parked();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let st = app.read(cx).share_state().unwrap();
+        assert!(
+            st.sync.as_ref().is_some_and(|s| s.synced),
+            "stale ShareSync must not overwrite st.sync"
+        );
+        assert_eq!(
+            app.read(cx).share_relay_url_value_for_test(cx),
+            relay_b.url,
+            "stale ShareSync must not overwrite relay URL input"
+        );
+        assert!(
+            app.read(cx)
+                .projects()
+                .iter()
+                .find(|p| p.id == project_id)
+                .unwrap()
+                .synced,
+            "stale ShareSync must not overwrite p.synced"
+        );
+    });
+
+    // Confirm a relay mutation bumps share_relay_gen WITHOUT dropping in-flight
+    // ShareMembers or ShareVisibility replies keyed on share_gen.
+    let (dialog_gen_before, relay_gen_before) = cx.update(|cx| {
+        let a = app.read(cx);
+        (a.share_gen_for_test(), a.share_relay_gen_for_test())
+    });
+    step(cx, window, |window, cx| {
+        window.click("share-relay-regenerate", cx);
+        window.render_frame(cx);
+        window.click("share-relay-confirm", cx);
+    });
+    let (dialog_gen_after, relay_gen_after) = cx.update(|cx| {
+        let a = app.read(cx);
+        (a.share_gen_for_test(), a.share_relay_gen_for_test())
+    });
+    assert_eq!(
+        dialog_gen_after, dialog_gen_before,
+        "relay mutation must not bump dialog share_gen"
+    );
+    assert_ne!(
+        relay_gen_after, relay_gen_before,
+        "relay mutation must bump share_relay_gen"
+    );
+    cx.update(|cx| {
+        let a = app.read(cx);
+        a.send_share_members_for_test(
+            project_id.clone(),
+            dialog_gen_before,
+            Ok((
+                Some("owner".to_owned()),
+                vec![cboard_desktop_gpui::api::Member {
+                    user_id: "u-inflight".to_owned(),
+                    role: "editor".to_owned(),
+                    email: Some("inflight@example.com".to_owned()),
+                    display_name: Some("In-Flight Member".to_owned()),
+                }],
+            )),
+        );
+        a.send_share_visibility_for_test(
+            project_id.clone(),
+            dialog_gen_before,
+            Ok("public".to_owned()),
+        );
+    });
+    wait_for_ui(
+        cx,
+        "in-flight members and visibility applied across relay mutation",
+        |cx| {
+            app.read(cx).share_state().is_some_and(|st| {
+                !st.relay_busy
+                    && st.public
+                    && st
+                        .members
+                        .as_ref()
+                        .is_some_and(|ms| ms.iter().any(|m| m.user_id == "u-inflight"))
+            })
+        },
+    );
+
+    // A failed ShareSync refresh on the CURRENT relay generation must NOT wipe an already-known
+    // synced state.
+    let current_relay_gen = cx.update(|cx| app.read(cx).share_relay_gen_for_test());
+    cx.update(|cx| {
+        app.read(cx).send_share_sync_for_test(
+            project_id.clone(),
+            current_relay_gen,
+            Err("transient refresh timeout".to_owned()),
+        );
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+    });
+    cx.executor().run_until_parked();
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let st = app.read(cx).share_state().unwrap();
+        assert!(
+            st.sync
+                .as_ref()
+                .is_some_and(|s| s.synced && s.invite_uri.is_some()),
+            "ShareSync(Err) must preserve already-known synced state and invite_uri"
+        );
+    });
+
+    server.shutdown();
+}
+
+// ---- Closing the window ------------------------------------------------------------------------
+
+/// Asks the window to close, as its X button does. True when it may close at once.
+fn ask_to_close(cx: &mut TestAppContext, window: WindowHandle<Root>) -> bool {
+    gpui_kit::VisualTestContext::from_window(window.into(), cx).simulate_close()
+}
+
+fn window_is_open(cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| !cx.windows().is_empty())
+}
+
+/// Lets timers and server replies run until `done`. Timers follow real time, so a slow server does
+/// not look like one that gave no answer.
+fn run_until(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    let start = std::time::Instant::now();
+    let mut last = start;
+    loop {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        assert!(start.elapsed() < LIVE_WAIT, "timed out: {what}");
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        let now = std::time::Instant::now();
+        cx.executor().advance_clock(now.duration_since(last));
+        last = now;
+    }
+}
+
+/// Lets timers run until `done`, without waiting in real time: for tests without a server.
+fn run_timers_until(
+    cx: &mut TestAppContext,
+    what: &str,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(50));
+    }
+    panic!("not after ten seconds: {what}");
+}
+
+/// A notebook text box with "!" typed into it and not saved: its writes wait for an answer.
+fn type_in_a_text_box(
+    cx: &mut TestAppContext,
+) -> (
+    WindowHandle<Root>,
+    Entity<cboard_desktop_gpui::notebooks_view::NotebooksView>,
+) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        open_beta(window, cx);
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input("!", cx);
+    });
+    let view = step(cx, window, |_, cx| {
+        app.read(cx).notebooks_view().unwrap().clone()
+    });
+    view.update(cx, |v, _| {
+        assert!(v.is_editing_block());
+        v.hold_writes_for_test();
+    });
+    (window, view)
+}
+
+#[gpui_kit::test]
+fn closing_with_nothing_unsaved_closes_at_once(cx: &mut TestAppContext) {
+    let (window, _app) = mount_notebooks(cx);
+    step(cx, window, open_beta);
+    assert!(ask_to_close(cx, window));
+}
+
+#[gpui_kit::test]
+fn closing_saves_the_text_box_being_typed_in_first(cx: &mut TestAppContext) {
+    let (window, view) = type_in_a_text_box(cx);
+    assert!(!ask_to_close(cx, window), "the text is not saved yet");
+    view.update(cx, |v, cx| {
+        assert_eq!(v.held_writes_for_test(), 1, "closing sent the text");
+        v.answer_write_for_test(Ok(()), cx);
+    });
+    run_timers_until(cx, "the window closes", |cx| !window_is_open(cx));
+    view.read_with(cx, |v, _| {
+        let scene = v.server_scene_for_test();
+        let block = scene.nodes.iter().find(|n| n.id == "7@1").unwrap();
+        assert!(block.text.contains('!'), "got {:?}", block.text);
+    });
+}
+
+#[gpui_kit::test]
+fn closing_asks_when_a_save_gets_no_answer(cx: &mut TestAppContext) {
+    let (window, _view) = type_in_a_text_box(cx);
+    assert!(!ask_to_close(cx, window));
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt(), "it waits before it asks");
+    run_timers_until(cx, "the prompt", |cx| cx.has_pending_prompt());
+    assert!(
+        !ask_to_close(cx, window),
+        "a second X does not skip the prompt"
+    );
+
+    cx.simulate_prompt_answer("Keep open");
+    cx.run_until_parked();
+    assert!(window_is_open(cx));
+
+    assert!(!ask_to_close(cx, window));
+    run_timers_until(cx, "the prompt again", |cx| cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Close anyway");
+    cx.run_until_parked();
+    assert!(!window_is_open(cx));
+}
+
+/// A server with one project, and the app open on it.
+struct Live {
+    server: cboard_desktop_gpui::runtime::EmbeddedServer,
+    api: cboard_desktop_gpui::api::ApiClient,
+    rt: tokio::runtime::Runtime,
+    project: String,
+    window: WindowHandle<Root>,
+    app: Entity<CboardApp>,
+    _dir: tempfile::TempDir,
+}
+
+/// `before` runs against the server before the app opens.
+fn mount_live(
+    cx: &mut TestAppContext,
+    before: impl FnOnce(&cboard_desktop_gpui::api::ApiClient, &tokio::runtime::Runtime, &str),
+) -> Live {
+    use cboard_desktop_gpui::{api::ApiClient, runtime::EmbeddedServer};
+    let dir = tempfile::tempdir().unwrap();
+    let server = EmbeddedServer::start(dir.path(), Some(0)).unwrap();
+    cx.executor().allow_parking();
+    let api = ApiClient::new(server.base_url.clone()).unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let project = rt
+        .block_on(api.create_project("Live", "private"))
+        .unwrap()
+        .id;
+    before(&api, &rt, &project);
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        register_keybindings(cx);
+    });
+    let cfg = LaunchConfig {
+        server_url: server.base_url.clone(),
+        prefs_path: Some(dir.path().join(GPUI_PREFS_FILE)),
+        initial_project: Some(project.clone()),
+        initial_surface: Some(Surface::Canvas),
+        ..LaunchConfig::default()
+    };
+    let mut app = None;
+    let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+        let view = cx.new(|cx| CboardApp::new(cfg, true, window, cx));
+        app = Some(view.clone());
+        Root::new(view, window, cx)
+    });
+    let app = app.unwrap();
+    run_until(cx, "the project connects", |cx| {
+        app.read_with(cx, |a, _| {
+            a.conn_state() == cboard_desktop_gpui::model::ConnState::Live
+        })
+    });
+    Live {
+        server,
+        api,
+        rt,
+        project,
+        window,
+        app,
+        _dir: dir,
+    }
+}
+
+#[gpui_kit::test]
+fn closing_right_after_typing_in_a_document_saves_the_text(cx: &mut TestAppContext) {
+    // Opening it also covers a loop: with a server, My documents used to redraw without end.
+    let mut live = mount_live(cx, |api, rt, project| {
+        rt.block_on(async {
+            let ops = cboard_desktop_gpui::notebooks_model::create_document_ops("Doc");
+            api.write_scene_ops(project, ops).await.unwrap();
+            let scene = api.fetch_notes_scene(project, None).await.unwrap();
+            let doc = scene.nodes.iter().find(|n| n.kind == "NotebookDoc");
+            let scene = api
+                .fetch_notes_scene(project, Some(&doc.unwrap().id))
+                .await
+                .unwrap();
+            let page = scene.nodes.iter().find(|n| n.kind == "SpatialCanvas");
+            let mut ops = cboard_notes::notes::add_block_ops(&page.unwrap().id, Some(0), None);
+            ops[0]["text"] = json!("First");
+            api.write_scene_ops(project, ops).await.unwrap();
+        });
+    });
+    let (window, app) = (live.window, live.app.clone());
+    app.update(cx, |a, cx| a.switch_surface(Surface::Documents, None, cx));
+    let block = |cx: &gpui_kit::App| {
+        let view = app.read(cx).user_docs_view()?.read(cx);
+        let page = view.state().pages.first()?;
+        page.blocks.first().map(|b| b.id.clone())
+    };
+    run_until(cx, "the document opens", |cx| {
+        step(cx, window, |window, cx| window.render_frame(cx));
+        cx.update(|cx| block(cx).is_some())
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(format!("doc-block-{}", block(cx).unwrap()), cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input(" and last words", cx);
+    });
+    assert!(!ask_to_close(cx, window), "the save delay has not passed");
+    run_until(cx, "the window closes", |cx| !window_is_open(cx));
+    let texts: Vec<String> = live
+        .rt
+        .block_on(async {
+            let scene = live
+                .api
+                .fetch_notes_scene(&live.project, None)
+                .await
+                .unwrap();
+            let doc = scene.nodes.iter().find(|n| n.kind == "NotebookDoc");
+            live.api
+                .fetch_notes_scene(&live.project, Some(&doc.unwrap().id))
+                .await
+                .unwrap()
+        })
+        .nodes
+        .into_iter()
+        .map(|n| n.text)
+        .collect();
+    assert!(
+        texts.iter().any(|t| t == "First and last words"),
+        "the server has {texts:?}"
+    );
+    live.server.shutdown();
+}
+
+#[gpui_kit::test]
+fn closing_asks_when_a_save_fails(cx: &mut TestAppContext) {
+    let mut live = mount_live(cx, |_, _, _| {});
+    let (window, app) = (live.window, live.app.clone());
+    app.update(cx, |a, cx| {
+        a.switch_surface(Surface::Notebooks, None, cx);
+    });
+    run_until(cx, "the empty list", |cx| {
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            window.try_find("nb-empty").is_some()
+        })
+    });
+    live.server.shutdown();
+    step(cx, window, |window, cx| window.click("nb-new", cx));
+    assert!(!ask_to_close(cx, window));
+    run_until(cx, "the prompt", |cx| cx.has_pending_prompt());
+    assert!(window_is_open(cx));
+}
+
+#[gpui_kit::test]
+fn a_notebook_created_from_another_surface_waits_for_the_list_to_name_it(cx: &mut TestAppContext) {
+    let mut live = mount_live(cx, |api, rt, project| {
+        let ops = cboard_desktop_gpui::notebooks_model::create_notebook_ops("Notebook 1");
+        rt.block_on(api.write_scene_ops(project, ops)).unwrap();
+    });
+    let (window, app) = (live.window, live.app.clone());
+    app.update(cx, |a, cx| a.create_notes(false, None, cx));
+    step(cx, window, |window, cx| window.render_frame(cx));
+    let titles = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, cx| {
+            let mut t: Vec<String> = a
+                .notebooks_view()
+                .map(|v| {
+                    v.read(cx)
+                        .state()
+                        .list
+                        .iter()
+                        .map(|n| n.title.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            t.sort();
+            t
+        })
+    };
+    run_until(cx, "both notebooks", |cx| titles(cx).len() == 2);
+    assert_eq!(titles(cx), ["Notebook 1", "Notebook 2"]);
+    live.server.shutdown();
+}
+
+fn layer_ids(app: &Entity<CboardApp>, cx: &gpui_kit::App) -> Vec<String> {
+    let scene = app.read(cx).scene().unwrap().clone();
+    scene.layers().iter().map(|l| l.node.id.clone()).collect()
+}
+
+fn world_of(app: &Entity<CboardApp>, cx: &gpui_kit::App, id: &str) -> Aabb {
+    app.read(cx)
+        .scene()
+        .unwrap()
+        .get(id)
+        .unwrap()
+        .world
+        .unwrap()
+}
+
+fn select(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    ids: &[&str],
+) {
+    step(cx, window, |window, cx| {
+        let ids = ids.iter().map(|s| (*s).to_owned()).collect();
+        app.update(cx, |app, cx| app.select_layers(ids, false, cx));
+        window.render_frame(cx);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_select_all_duplicate_copy_and_paste(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+    });
+    let before = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        let before = layer_ids(&app, cx);
+        assert_eq!(app.read(cx).selected_layer_ids(), before.as_slice());
+
+        // A frame and its child both selected: the child goes with the frame, once.
+        window.press("ctrl-d", cx);
+        window.render_frame(cx);
+        let after = layer_ids(&app, cx);
+        assert_eq!(after.len(), before.len() * 2);
+        let copies = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(copies.len(), 1);
+        assert!(!before.contains(&copies[0]));
+        assert_eq!(
+            world_of(&app, cx, &copies[0]),
+            Aabb::from_xywh(56.0, 56.0, 420.0, 280.0)
+        );
+        let scene = app.read(cx).scene().unwrap().clone();
+        let children = scene.descendants(&copies[0]);
+        assert_eq!(children.len(), 3);
+        let shapes: Vec<_> = after
+            .iter()
+            .filter(|id| children.contains(id))
+            .map(|id| scene.get(id).unwrap().node.clone())
+            .collect();
+        for (copy, original) in shapes.iter().zip(&before[1..]) {
+            let original = &scene.get(original).unwrap().node;
+            for (key, value) in original.meta.as_object().unwrap() {
+                assert_eq!(copy.meta.get(key), Some(value), "{key}");
+            }
+            assert_eq!(copy.text, original.text);
+        }
+        before
+    });
+
+    step(cx, window, |window, cx| {
+        // One undo step removes exactly the copies.
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert!(!app.read(cx).can_undo());
+    });
+
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        window.press("cmd-c", cx);
+        // The originals change after the copy: the paste is what was copied.
+        window.press("shift-right", cx);
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), 2);
+
+        window.press("ctrl-v", cx);
+        window.render_frame(cx);
+        let first = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(first.len(), 2);
+        // The frame has not moved, so the copies stay inside it.
+        let scene = app.read(cx).scene().unwrap().clone();
+        assert!(first
+            .iter()
+            .all(|id| scene.get(id).unwrap().parent() == "frame-hero"));
+        assert_eq!(
+            world_of(&app, cx, &first[0]),
+            Aabb::from_xywh(80.0, 80.0, 180.0, 110.0)
+        );
+        assert_eq!(
+            world_of(&app, cx, &first[1]),
+            Aabb::from_xywh(296.0, 88.0, 80.0, 80.0)
+        );
+
+        window.press("cmd-v", cx);
+        window.render_frame(cx);
+        let second = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(
+            world_of(&app, cx, &second[0]),
+            Aabb::from_xywh(96.0, 96.0, 180.0, 110.0)
+        );
+        assert_eq!(layer_ids(&app, cx).len(), 6);
+
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), 4);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_copy_keys_stay_with_text_fields_and_paste_stays_in_its_project(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card"]);
+    step(cx, window, |window, cx| {
+        window.press("ctrl-c", cx);
+        window.render_frame(cx);
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        for key in ["ctrl-a", "ctrl-c", "ctrl-v", "ctrl-d"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert_eq!(app.read(cx).selected_layer_ids(), ["rect-card"]);
+        window.press("escape", cx);
+        window.press("ctrl-k", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).is_palette_open());
+        for key in ["ctrl-a", "ctrl-v", "ctrl-d"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert_eq!(app.read(cx).selected_layer_ids(), ["rect-card"]);
+    });
+
+    // Another project of the same session: nothing is pasted.
+    seed_canvas(cx, window, &app, "019a4000-0000-7000-8000-0000000000aa");
+    step(cx, window, |window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let before = layer_ids(&app, cx);
+        window.press("ctrl-v", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert!(!app.read(cx).can_undo());
+    });
+}
+
+/// The page of a live project as the server has it: `(parent title, kind, title, text, meta)`.
+fn saved_layers(
+    live: &Live,
+    page: &str,
+) -> Vec<(String, String, String, String, serde_json::Value)> {
+    let scene = live
+        .rt
+        .block_on(live.api.fetch_scene(&live.project, Some(page)))
+        .unwrap();
+    let title_of = |id: &Option<String>| {
+        let parent = scene.nodes.iter().find(|n| Some(&n.id) == id.as_ref());
+        parent.map(|n| n.title.clone()).unwrap_or_default()
+    };
+    scene
+        .nodes
+        .iter()
+        .filter(|n| n.id != page)
+        .map(|n| {
+            (
+                title_of(&n.parent),
+                n.kind.clone(),
+                n.title.clone(),
+                n.text.clone(),
+                n.meta.clone(),
+            )
+        })
+        .collect()
+}
+
+#[gpui_kit::test]
+fn the_server_takes_a_duplicated_frame_whole_and_undo_removes_it(cx: &mut TestAppContext) {
+    let page = std::cell::RefCell::new(String::new());
+    let mut live = mount_live(cx, |api, rt, project| {
+        rt.block_on(async {
+            let ops = cboard_desktop_gpui::scene::create_page_ops("Page");
+            let reply = api.write_scene_ops(project, ops).await.unwrap();
+            let id = cboard_desktop_gpui::scene::created_page_id(&reply).unwrap();
+            let ops = json!([
+                {"op": "create", "kind": "Frame", "parent": id, "client_id": "f",
+                 "meta": {"title": "Hero", "x": 40.0, "y": 40.0, "w": 400.0, "h": 280.0, "fill": "#ffffff"}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f", "client_id": "r",
+                 "meta": {"title": "Card", "shape": "rect", "x": 20.0, "y": 20.0, "w": 120.0, "h": 80.0, "fill": "#2563eb"}},
+                {"op": "create", "kind": "TextNode", "parent": "$f", "client_id": "t",
+                 "meta": {"x": 20.0, "y": 120.0, "w": 160.0, "h": 24.0}, "text": "Trail map"},
+            ]);
+            api.write_scene_ops(project, ops).await.unwrap();
+            *page.borrow_mut() = id;
+        });
+    });
+    let page = page.into_inner();
+    let (window, app) = (live.window, live.app.clone());
+    let layers = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| a.scene().map_or(0, |s| s.layers().len()))
+    };
+    run_until(cx, "the page opens", |cx| {
+        step(cx, window, |window, cx| window.render_frame(cx));
+        layers(cx) == 3
+    });
+    let before = saved_layers(&live, &page);
+    assert_eq!(before.len(), 3);
+
+    step(cx, window, |window, cx| {
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-d", cx);
+    });
+    run_until(cx, "the copies are saved", |cx| {
+        layers(cx) == 6 && saved_layers(&live, &page).len() == 6
+    });
+    let mut after = saved_layers(&live, &page);
+    assert_eq!(after.len(), 6);
+    for layer in &before {
+        let at = after.iter().position(|l| l == layer).expect("an original");
+        after.remove(at);
+    }
+    // What is left are the copies: the same layers, the frame 16 px further.
+    let mut expected = before.clone();
+    for layer in expected.iter_mut().filter(|l| l.1 == "Frame") {
+        layer.4["x"] = json!(56.0);
+        layer.4["y"] = json!(56.0);
+    }
+    let sorted = |mut l: Vec<(String, String, String, String, serde_json::Value)>| {
+        l.sort_by(|a, b| a.1.cmp(&b.1));
+        l
+    };
+    assert_eq!(sorted(after), sorted(expected));
+
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    run_until(cx, "the copies are gone", |cx| {
+        layers(cx) == 3 && saved_layers(&live, &page).len() == 3
+    });
+    assert_eq!(saved_layers(&live, &page), before);
+    live.server.shutdown();
+}
+
+/// The window point at the middle of `id`, a little up and left so no handle is under it.
+fn point_on(
+    window: &gpui_kit::Window,
+    app: &Entity<CboardApp>,
+    cx: &gpui_kit::App,
+    id: &str,
+) -> gpui_kit::Point<gpui_kit::Pixels> {
+    let b = world_of(app, cx, id);
+    let middle = Point::new((b.min.x + b.max.x) / 2.0, (b.min.y + b.max.y) / 2.0);
+    let at = world_to_window_pt(window, app, cx, middle);
+    let origin = window.find("canvas-viewport").bounds().origin;
+    point(at.x - origin.x, at.y - origin.y)
+}
+
+#[gpui_kit::test]
+fn canvas_group_and_ungroup_by_keyboard_are_one_undo_step_each(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        let boxes: Vec<_> = before.iter().map(|id| world_of(&app, cx, id)).collect();
+        let places = |cx: &gpui_kit::App| -> Vec<_> {
+            before.iter().map(|id| world_of(&app, cx, id)).collect()
+        };
+
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        let group = app.read(cx).selected_layer_ids().to_vec();
+        assert_eq!(group.len(), 1);
+        let scene = app.read(cx).scene().unwrap().clone();
+        assert_eq!(scene.get(&group[0]).unwrap().node.kind, "Group");
+        assert_eq!(scene.get(&group[0]).unwrap().parent(), "frame-hero");
+        assert_eq!(places(cx), boxes);
+
+        window.press("ctrl-shift-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert_eq!(
+            app.read(cx).selected_layer_ids(),
+            ["rect-card", "ellipse-badge"]
+        );
+        assert_eq!(places(cx), boxes);
+
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        assert!(!app.read(cx).can_undo());
+    });
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        window.press("cmd-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), before.len() + 1);
+        window.press("cmd-shift-g", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+    });
+}
+
+#[gpui_kit::test]
+fn canvas_group_keys_stay_with_text_fields_and_the_palette_groups(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card"]);
+    step(cx, window, |window, cx| {
+        window.click("inspector-w", cx);
+    });
+    step(cx, window, |window, cx| {
+        let before = layer_ids(&app, cx);
+        for key in ["ctrl-g", "ctrl-shift-g"] {
+            window.press(key, cx);
+        }
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), before);
+        window.press("escape", cx);
+    });
+    select(cx, window, &app, &["rect-card"]);
+    // Enter reaches the palette after the step it is pressed in.
+    for (typed, layers) in [("Group selection", 5), ("Ungroup", 4)] {
+        step(cx, window, |window, cx| {
+            window.press("ctrl-k", cx);
+            window.render_frame(cx);
+            window.input(typed, cx);
+            window.render_frame(cx);
+            window.press("enter", cx);
+        });
+        step(cx, window, |window, cx| {
+            window.render_frame(cx);
+            assert_eq!(layer_ids(&app, cx).len(), layers, "{typed}");
+        });
+    }
+    step(cx, window, |_, cx| {
+        assert_eq!(app.read(cx).selected_layer_ids(), ["rect-card"]);
+    });
+}
+
+#[gpui_kit::test]
+fn a_click_takes_the_group_and_a_double_click_goes_in(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    let group = step(cx, window, |window, cx| {
+        window.press("ctrl-g", cx);
+        window.render_frame(cx);
+        app.read(cx).selected_layer_ids()[0].clone()
+    });
+    select(cx, window, &app, &[]);
+
+    let click = |cx: &mut TestAppContext, id: &str, clicks: usize| {
+        let at = step(cx, window, |window, cx| point_on(window, &app, cx, id));
+        let vp = app.read_with(cx, |a, _| a.viewport().clone());
+        step(cx, window, |window, cx| {
+            let origin = window.find("canvas-viewport").bounds().origin;
+            let at = point(origin.x + at.x, origin.y + at.y);
+            vp.update(cx, |vp, cx| {
+                vp.on_mouse_down(
+                    MouseButton::Left,
+                    at,
+                    Modifiers::default(),
+                    clicks,
+                    window,
+                    cx,
+                );
+                vp.handle_mouse_up(MouseButton::Left, at, Modifiers::default(), cx);
+            });
+        });
+        cx.run_until_parked();
+        app.read_with(cx, |a, _| a.selected_layer_ids().to_vec())
+    };
+    assert_eq!(click(cx, "rect-card", 1), std::slice::from_ref(&group));
+    assert_eq!(click(cx, "rect-card", 2), ["rect-card"]);
+    assert_eq!(click(cx, "ellipse-badge", 1), ["ellipse-badge"], "inside");
+
+    // The inspector moves a group with what is in it.
+    select(cx, window, &app, &[group.as_str()]);
+    let card = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let card = world_of(&app, cx, "rect-card");
+        window.click("inspector-x", cx);
+        window.press("ctrl-a", cx);
+        window.input("100", cx);
+        window.press("enter", cx);
+        card
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let moved = world_of(&app, cx, "rect-card");
+        // The group started at 24 in the frame.
+        assert_eq!(moved.min.x, card.min.x + 76.0);
+        assert_eq!(moved.min.y, card.min.y);
+    });
+
+    // Deleting what a group holds takes the group too, in one step.
+    step(cx, window, |window, cx| {
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+    });
+    select(cx, window, &app, &["rect-card", "ellipse-badge"]);
+    step(cx, window, |window, cx| {
+        window.press("delete", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx), ["frame-hero", "text-title"]);
+        window.press("ctrl-z", cx);
+        window.render_frame(cx);
+        assert_eq!(layer_ids(&app, cx).len(), 5);
+    });
+}
+
+#[gpui_kit::test]
+fn the_server_takes_a_group_and_an_ungroup_and_each_undoes_in_one_step(cx: &mut TestAppContext) {
+    let page = std::cell::RefCell::new(String::new());
+    let mut live = mount_live(cx, |api, rt, project| {
+        rt.block_on(async {
+            let ops = cboard_desktop_gpui::scene::create_page_ops("Page");
+            let reply = api.write_scene_ops(project, ops).await.unwrap();
+            let id = cboard_desktop_gpui::scene::created_page_id(&reply).unwrap();
+            let ops = json!([
+                {"op": "create", "kind": "Frame", "parent": id, "client_id": "f",
+                 "meta": {"title": "Hero", "x": 40.0, "y": 40.0, "w": 400.0, "h": 280.0}},
+                {"op": "create", "kind": "VectorPath", "parent": "$f",
+                 "meta": {"title": "Card", "shape": "rect", "x": 20.0, "y": 20.0, "w": 120.0, "h": 80.0}},
+                {"op": "create", "kind": "VectorPath", "parent": id,
+                 "meta": {"title": "Loose", "shape": "rect", "x": 500.0, "y": 60.0, "w": 50.0, "h": 50.0}},
+            ]);
+            api.write_scene_ops(project, ops).await.unwrap();
+            *page.borrow_mut() = id;
+        });
+    });
+    let page = page.into_inner();
+    let (window, app) = (live.window, live.app.clone());
+    let layers = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| a.scene().map_or(0, |s| s.layers().len()))
+    };
+    run_until(cx, "the page opens", |cx| {
+        step(cx, window, |window, cx| window.render_frame(cx));
+        layers(cx) == 3
+    });
+    // The page lists layers by parent and place, so this also compares the order.
+    let before = saved_layers(&live, &page);
+    let idle = |cx: &mut TestAppContext| {
+        app.read_with(cx, |a, _| !a.status_pill_label().contains("queued"))
+    };
+    let settle = |cx: &mut TestAppContext, what: &str, live: &Live, count: usize| {
+        run_until(cx, what, |cx| {
+            idle(cx) && layers(cx) == count && saved_layers(live, &page).len() == count
+        });
+    };
+
+    step(cx, window, |window, cx| {
+        window.click_at("canvas-viewport", point(px(12.0), px(120.0)), cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.press("ctrl-g", cx);
+    });
+    settle(cx, "the group is saved", &live, 4);
+    let grouped = saved_layers(&live, &page);
+    let group = grouped.iter().find(|l| l.1 == "Group").unwrap();
+    for (key, value) in [("x", 40.0), ("y", 40.0), ("w", 510.0), ("h", 280.0)] {
+        assert_eq!(group.4[key], json!(value), "{key}");
+    }
+
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, "the group is undone", &live, 3);
+    assert_eq!(saved_layers(&live, &page), before);
+    step(cx, window, |window, cx| window.press("ctrl-y", cx));
+    settle(cx, "the group is redone", &live, 4);
+    assert_eq!(saved_layers(&live, &page), grouped);
+
+    step(cx, window, |window, cx| {
+        let scene = app.read(cx).scene().unwrap().clone();
+        let group = scene.layers().iter().find(|l| l.node.kind == "Group");
+        let group = group.unwrap().node.id.clone();
+        app.update(cx, |a, cx| a.select_layers(vec![group], false, cx));
+        window.render_frame(cx);
+        window.press("ctrl-shift-g", cx);
+    });
+    settle(cx, "the ungroup is saved", &live, 3);
+    assert_eq!(saved_layers(&live, &page), before);
+    step(cx, window, |window, cx| window.press("ctrl-z", cx));
+    settle(cx, "the ungroup is undone", &live, 4);
+    assert_eq!(saved_layers(&live, &page), grouped);
+    live.server.shutdown();
+}
+
+// ---- Export ------------------------------------------------------------------------------
+
+/// Answers the open save dialog with `choice` and lets the file be written.
+fn answer_save_dialog(cx: &mut TestAppContext, choice: Option<std::path::PathBuf>) {
+    cx.run_until_parked();
+    assert!(cx.did_prompt_for_new_path(), "no save dialog was opened");
+    cx.simulate_new_path_selection(|_| choice);
+    cx.run_until_parked();
+}
+
+fn choose_export(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("doc-export", cx);
+        window.render_frame(cx);
+        window.click(id, cx);
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_is_exported_with_the_text_still_being_typed(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.md");
+    let (window, _app, view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("end", cx);
+        window.input(" today", cx);
+    });
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(path.clone()));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Goals\n\nShip it today\n"
+    );
+    cx.update(|cx| assert_eq!(view.read(cx).last_error(), None));
+}
+
+#[gpui_kit::test]
+fn the_suggested_name_is_the_title_as_typed(cx: &mut TestAppContext) {
+    use cboard_notes::export::ExportFormat;
+    let (window, _app, view) = open_spec_document(cx);
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).export_file_name(ExportFormat::Markdown, cx),
+            "Spec.md"
+        )
+    });
+    step(cx, window, |window, cx| {
+        window.click("nb-header-title", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Q3: plan?", cx);
+    });
+    cx.update(|cx| {
+        assert_eq!(
+            view.read(cx).export_file_name(ExportFormat::Docx, cx),
+            "Q3 plan.docx"
+        )
+    });
+}
+
+#[gpui_kit::test]
+fn the_palette_exports_the_document_from_another_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.docx");
+    let (window, app, _view) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export word", cx);
+        window.press("enter", cx);
+    });
+    // The key's effect runs once the step above ends; the view is created by the next frame.
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+    });
+    answer_save_dialog(cx, Some(path.clone()));
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.starts_with(b"PK"), "not a zip file");
+}
+
+#[gpui_kit::test]
+fn export_works_in_a_read_only_project_and_a_cancelled_dialog_writes_nothing(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("out.md");
+    let (window, _app, view) = open_spec_document(cx);
+    cx.update(|cx| view.update(cx, |v, cx| v.set_editable(false, cx)));
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, None);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    cx.update(|cx| assert_eq!(view.read(cx).last_error(), None));
+
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(path.clone()));
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# Goals\n\nShip it\n"
+    );
+}
+
+#[gpui_kit::test]
+fn a_failed_export_says_why(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let taken = dir.path().join("taken.md");
+    std::fs::create_dir(&taken).unwrap();
+    let (window, _app, view) = open_spec_document(cx);
+    choose_export(cx, window, "doc-export-md");
+    answer_save_dialog(cx, Some(taken));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("nb-notice").is_some());
+    });
+    cx.update(|cx| {
+        let error = view.read(cx).last_error().expect("a reason");
+        assert!(error.starts_with("Could not export taken.md: "), "{error}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_document_that_did_not_load_in_full_is_not_exported_in_part(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    let mut scene = documents_scene();
+    scene.truncated = true;
+    cx.update(|cx| app.update(cx, |app, cx| app.seed_notebooks_for_test(scene, cx)));
+    step(cx, window, |window, cx| {
+        window.click("nav-tab-Documents", cx);
+        window.render_frame(cx);
+        window.click("docs-tab-mine", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+    });
+    choose_export(cx, window, "doc-export-md");
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    cx.update(|cx| {
+        let view = app.read(cx).user_docs_view().unwrap().read(cx);
+        assert_eq!(
+            view.last_error().as_deref(),
+            Some("Could not export: the document is too large to load in full")
+        );
+    });
+}
+
+fn click_export(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    button: &'static str,
+    choice: &'static str,
+) {
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(button, cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click(choice, cx);
+    });
+}
+
+fn files_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn mount_canvas(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let (window, app, project_id) = mount_test_app(cx);
+    seed_canvas(cx, window, &app, &project_id);
+    (window, app)
+}
+
+#[gpui_kit::test]
+fn the_canvas_page_and_one_selected_frame_are_exported(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, _app) = mount_canvas(cx);
+    // The name typed has no extension: it gets the one of the format.
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("page")));
+    let svg = std::fs::read_to_string(dir.path().join("page.svg")).unwrap();
+    assert!(
+        svg.contains(">Native GPU</text>") && svg.contains(">Hero Frame</text>"),
+        "{svg}"
+    );
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("layer-row-frame-hero", cx);
+    });
+    step(cx, window, |_, cx| {
+        assert_eq!(_app.read(cx).selected_layer_id(), Some("frame-hero"));
+    });
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("frame.svg")));
+    let svg = std::fs::read_to_string(dir.path().join("frame.svg")).unwrap();
+    assert!(
+        svg.contains(r#"width="420" height="280" viewBox="40 40 420 280""#),
+        "{svg}"
+    );
+    assert!(!svg.contains("Hero Frame"), "its own title is outside it");
+    assert_eq!(files_in(dir.path()), ["frame.svg", "page.svg"]);
+}
+
+#[gpui_kit::test]
+fn a_file_the_dialog_did_not_ask_about_is_left_alone(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("page.png"), "mine").unwrap();
+    let (window, _app) = mount_canvas(cx);
+    click_export(cx, window, "canvas-export", "canvas-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("page")));
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("page.png")).unwrap(),
+        "mine"
+    );
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-notice").is_some());
+    });
+
+    // Chosen by its full name, the dialog asked: it is replaced.
+    click_export(cx, window, "canvas-export", "canvas-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("page.png")));
+    let png = std::fs::read(dir.path().join("page.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG"));
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("canvas-notice").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn a_read_only_canvas_exports_the_text_still_in_the_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_canvas(cx);
+    let vp = step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        let vp = app.read(cx).viewport().clone();
+        vp.update(cx, |v, cx| {
+            v.request_inline_text_edit("text-title".into(), cx)
+        });
+        vp
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Still typing", cx);
+    });
+    cx.update(|cx| vp.update(cx, |v, cx| v.set_editable(false, cx)));
+    click_export(cx, window, "canvas-export", "canvas-export-svg");
+    answer_save_dialog(cx, Some(dir.path().join("a.svg")));
+    let svg = std::fs::read_to_string(dir.path().join("a.svg")).unwrap();
+    assert!(svg.contains(">Still typing</text>"), "{svg}");
+}
+
+#[gpui_kit::test]
+fn the_palette_exports_the_canvas_from_another_tab(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_canvas(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export canvas pdf", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Canvas);
+    });
+    answer_save_dialog(cx, Some(dir.path().join("c.pdf")));
+    let pdf = std::fs::read(dir.path().join("c.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+}
+
+#[gpui_kit::test]
+fn a_notebook_is_exported_as_pdf_and_its_open_page_as_png(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.click("nb-row-2@1", cx);
+    });
+    step(cx, window, |window, cx| window.render_frame(cx));
+    click_export(cx, window, "doc-export", "nb-export-pdf");
+    answer_save_dialog(cx, Some(dir.path().join("beta")));
+    let pdf = std::fs::read(dir.path().join("beta.pdf")).unwrap();
+    assert!(pdf.starts_with(b"%PDF"));
+    let pages = String::from_utf8_lossy(&pdf);
+    assert!(pages.contains("/Count 2"), "both pages, in one file");
+
+    click_export(cx, window, "doc-export", "nb-export-png");
+    answer_save_dialog(cx, Some(dir.path().join("p.png")));
+    let png = std::fs::read(dir.path().join("p.png")).unwrap();
+    // The IHDR width and height: the page at 2x.
+    assert_eq!(&png[16..24], [0, 0, 6, 0x60, 0, 0, 8, 0x40]);
+    cx.update(|cx| {
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert_eq!(view.last_error(), None);
+    });
+}
+
+#[gpui_kit::test]
+fn a_notebook_export_has_the_box_still_being_typed_and_works_from_the_palette(
+    cx: &mut TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Notebooks", cx);
+        window.render_frame(cx);
+        window.click("nb-row-2@1", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nb-tool-text", cx);
+        window.render_frame(cx);
+        window.click("nb-block-7@1", cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("unsaved words", cx);
+    });
+    let sheets = cx.update(|cx| {
+        let view = app.read(cx).notebooks_view().unwrap().clone();
+        view.read(cx).export_pages(cx)
+    });
+    assert_eq!(sheets.len(), 2);
+    assert!(sheets[0]
+        .blocks
+        .iter()
+        .any(|b| b.spans[0].text == "unsaved words"));
+
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.click("nav-tab-Canvas", cx);
+        window.render_frame(cx);
+        app.update(cx, |app, cx| app.open_palette(window, cx));
+        window.render_frame(cx);
+        window.input("export notebook pdf", cx);
+        window.press("enter", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+    });
+    answer_save_dialog(cx, Some(dir.path().join("n.pdf")));
+    assert!(std::fs::read(dir.path().join("n.pdf"))
+        .unwrap()
+        .starts_with(b"%PDF"));
+}
+
+#[gpui_kit::test]
+fn settings_relay_card_button_opens_the_share_dialog(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    step(cx, window, |window, cx| {
+        window.click("settings-btn", cx);
+        window.render_frame(cx);
+        window.click("settings-nav-Remote / Relay", cx);
+        window.render_frame(cx);
+        window.click("settings-relay-share", cx);
+        window.render_frame(cx);
+        assert!(app.read(cx).share_state().is_some());
+        assert!(window.try_find("share-dialog").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn settings_has_a_button_that_opens_the_log_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let config = LaunchConfig {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..LaunchConfig::default()
+    };
+    let (window, _app) = mount_notebooks_with(cx, config);
+    step(cx, window, |window, cx| {
+        window.click("settings-btn", cx);
+        window.render_frame(cx);
+        window.click("settings-open-logs", cx);
+    });
+    assert!(dir.path().join("logs").is_dir());
+    let url = cx.opened_url().expect("folder opened");
+    assert!(
+        url.starts_with("file://") && url.ends_with("/logs/"),
+        "{url}"
+    );
+}
+
+/// Settings, with a status of the database copies from the embedded server.
+fn settings_with_copies(
+    cx: &mut TestAppContext,
+    copies: &CopyStatus,
+    dir: &std::path::Path,
+) -> (WindowHandle<Root>, Entity<CboardApp>) {
+    let config = LaunchConfig {
+        data_dir: Some(dir.to_path_buf()),
+        copies: Some(copies.clone()),
+        ..LaunchConfig::default()
+    };
+    let (window, app) = mount_notebooks_with(cx, config);
+    step(cx, window, |window, cx| {
+        window.click("settings-btn", cx);
+    });
+    (window, app)
+}
+
+#[gpui_kit::test]
+fn settings_shows_the_last_database_copy_and_opens_its_folder(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let copies = CopyStatus::default();
+    copies.copied(Timestamp::from_unix_ms(1_768_046_400_000));
+    let (window, _app) = settings_with_copies(cx, &copies, dir.path());
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-copies-last").is_some());
+        assert!(window.try_find("settings-copies-error").is_none());
+        window.click("settings-open-copies", cx);
+    });
+    assert!(dir.path().join("backups").is_dir());
+    let url = cx.opened_url().expect("folder opened");
+    assert!(url.ends_with("/backups/"), "{url}");
+}
+
+#[gpui_kit::test]
+fn a_failed_database_copy_is_shown_in_settings_and_told_once(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let copies = CopyStatus::default();
+    let (window, app) = settings_with_copies(cx, &copies, dir.path());
+    let told = |cx: &mut TestAppContext| {
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(10));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            app.read(cx)
+                .toasts()
+                .iter()
+                .filter(|t| t.message.contains("not enough free space"))
+                .count()
+        })
+    };
+    copies.failed("not enough free space".into());
+    assert_eq!(told(cx), 1);
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("settings-copies-error").is_some());
+        assert!(window.try_find("settings-copies-last").is_none());
+    });
+    // The next hour fails too.
+    copies.failed("not enough free space".into());
+    assert_eq!(told(cx), 0);
+}
+
+#[test]
+fn the_database_copies_line_says_when_or_why_not() {
+    let at = Some(Timestamp::from_unix_ms(1_768_046_400_000));
+    assert_eq!(copies_line(at, None), "Last copy: 2026-01-10 12:00 UTC.");
+    assert_eq!(
+        copies_line(None, None),
+        "No copy yet. The first is made a minute after start."
+    );
+    assert_eq!(
+        copies_line(at, Some("not enough free space")),
+        "The last copy failed: not enough free space"
+    );
+}
+
+/// Opens `place` the way a link or a result in another tab does, and lets the views settle.
+fn open_destination(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    app: &Entity<CboardApp>,
+    to: Destination,
+) {
+    step(cx, window, |_, cx| {
+        app.update(cx, |app, cx| app.open_destination(to, cx))
+    });
+    for _ in 0..4 {
+        step(cx, window, |window, cx| window.render_frame(cx));
+    }
+}
+
+fn note(document: bool, id: &str, page: Option<&str>, block: Option<&str>) -> Destination {
+    Destination::Notes {
+        document,
+        id: id.into(),
+        page: page.map(str::to_owned),
+        block: block.map(str::to_owned),
+    }
+}
+
+#[gpui_kit::test]
+fn a_place_in_a_notebook_opens_its_page_and_text_box(cx: &mut TestAppContext) {
+    let (window, app) = mount_notebooks(cx);
+    open_destination(cx, window, &app, note(false, "2@1", Some("6@1"), None));
+    step(cx, window, |_, cx| {
+        assert_eq!(app.read(cx).current_surface(), Surface::Notebooks);
+        let open = (Some("2@1".into()), Some("6@1".into()));
+        assert_eq!(notebook_state(&app, cx), open);
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert!(view.scroll_top() > 500.0, "{}", view.scroll_top());
+    });
+    // The tab is open now: a text box names its page by itself.
+    open_destination(cx, window, &app, note(false, "2@1", None, Some("7@1")));
+    step(cx, window, |_, cx| {
+        assert_eq!(notebook_state(&app, cx).1.as_deref(), Some("5@1"));
+        let view = app.read(cx).notebooks_view().unwrap().read(cx);
+        assert!(view.scroll_top() < 100.0, "{}", view.scroll_top());
+    });
+    // One that is gone says so and leaves the tab usable.
+    open_destination(cx, window, &app, note(false, "99@1", None, None));
+    step(cx, window, |window, cx| {
+        assert!(window.try_find("nb-notice").is_some());
+        assert_eq!(notebook_state(&app, cx).0.as_deref(), Some("1@1"));
+    });
+}
+
+#[gpui_kit::test]
+fn a_place_in_a_document_scrolls_to_its_text(cx: &mut TestAppContext) {
+    let (window, app, project_id) = mount_test_app_with_config(cx, LaunchConfig::default());
+    seed_canvas(cx, window, &app, &project_id);
+    let mut scene = documents_scene();
+    for i in 0..80 {
+        scene.nodes.push(
+            serde_json::from_value(json!({"id": format!("{}@2", i), "kind": "RichBlock",
+                "parent": "5@1", "position": i + 2, "text": format!("Line {i}"),
+                "meta": {"block": "paragraph"}}))
+            .unwrap(),
+        );
+    }
+    step(cx, window, |_, cx| {
+        app.update(cx, |app, cx| app.seed_notebooks_for_test(scene, cx))
+    });
+    open_destination(
+        cx,
+        window,
+        &app,
+        note(true, "3@1", Some("5@1"), Some("70@2")),
+    );
+    step(cx, window, |window, cx| {
+        assert_eq!(app.read(cx).current_surface(), Surface::Documents);
+        assert!(app.read(cx).docs_mine());
+        let top = f32::from(window.find("doc-block-70@2").bounds().top());
+        assert!((0.0..600.0).contains(&top), "{top}");
+    });
+}
+
+#[gpui_kit::test]
+fn a_place_on_the_canvas_selects_its_layer(cx: &mut TestAppContext) {
+    let (window, app) = mount_canvas(cx);
+    step(cx, window, |window, cx| window.click("nav-tab-Graph", cx));
+    let place = |page: &str, layer: &str| Destination::Canvas {
+        page: page.into(),
+        layer: Some(layer.into()),
+    };
+    open_destination(cx, window, &app, place("page-1", "rect-card"));
+    step(cx, window, |_, cx| {
+        let app = app.read(cx);
+        assert_eq!(app.current_surface(), Surface::Canvas);
+        assert_eq!(app.selected_layer_id(), Some("rect-card"));
+    });
+    open_destination(cx, window, &app, place("page-1", "deleted"));
+    step(cx, window, |_, cx| {
+        let toasts = app.read(cx).toasts();
+        assert_eq!(toasts[0].message, "That layer is no longer here.");
+        let id = toasts[0].id;
+        app.update(cx, |a, cx| a.dismiss_toast(id, cx));
+    });
+    open_destination(cx, window, &app, place("gone", "x"));
+    step(cx, window, |_, cx| {
+        assert_eq!(app.read(cx).selected_layer_id(), Some("rect-card"));
+        let toasts = app.read(cx).toasts();
+        assert_eq!(toasts[0].message, "That page is no longer here.");
+    });
+}
+
+#[gpui_kit::test]
+fn leaving_my_documents_for_the_pages_from_agents_stops_its_editor(cx: &mut TestAppContext) {
+    let (window, app, _) = open_spec_document(cx);
+    step(cx, window, |window, cx| {
+        window.click("doc-block-7@1", cx);
+        window.render_frame(cx);
+        assert!(app
+            .read(cx)
+            .user_docs_view()
+            .unwrap()
+            .read(cx)
+            .is_editing_block());
+        window.click("docs-tab-agents", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        window.press("ctrl-k", cx);
+    });
+    step(cx, window, |window, cx| {
+        window.render_frame(cx);
+        assert!(app.read(cx).is_palette_open());
+        assert!(app.read(cx).user_docs_view().is_none());
     });
 }

@@ -1,5 +1,7 @@
 //! Local-first Loro CRDT sync engine for cboard projects.
 
+mod assets;
+pub mod chunk;
 pub mod client;
 pub mod doc;
 pub mod hub;
@@ -10,7 +12,7 @@ pub mod scene_store;
 
 pub use client::{BoardChangedFn, InviteUri, SceneRoomInvite};
 pub use hub::{SceneHub, SceneHubs};
-pub use manager::{join_project, share_project, SyncManager};
+pub use manager::{join_project, share_project, RegenerateOutcome, RevokeOutcome, SyncManager};
 
 use cboard_storage::{Db, DbError};
 use rusqlite::OptionalExtension;
@@ -34,6 +36,10 @@ pub enum SyncError {
     NotFound(String),
     #[error("protocol error: {0}")]
     Protocol(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(String),
 }
 
 #[derive(Debug, Clone)]
@@ -119,4 +125,19 @@ pub fn get_project_sync(db: &Db, project_id: &str) -> Result<Option<RoomRecord>,
             },
         )
         .optional()?)
+}
+
+pub fn delete_project_sync(db: &Db, project_id: &str) -> Result<(), SyncError> {
+    let project_id = project_id.to_ascii_lowercase();
+    db.write(|conn| -> Result<(), SyncError> {
+        conn.execute(
+            "DELETE FROM project_sync_rooms WHERE project_id = ?1",
+            [&project_id],
+        )?;
+        conn.execute(
+            "DELETE FROM project_scene_rooms WHERE project_id = ?1",
+            [&project_id],
+        )?;
+        Ok(())
+    })
 }

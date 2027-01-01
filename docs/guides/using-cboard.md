@@ -1,383 +1,523 @@
 # Using cboard
 
-How to use a cboard project from your own repository and from Claude Code or another agent.
-Contributors to cboard itself: see [development.md](../development.md). Operators: see
-[the hosting runbook](../runbooks/hosting.md). The command-line package is described in
-[packages/code-context/README.md](../../packages/code-context/README.md).
+How to use a cboard project from your own repository, with Claude Code or another agent.
+Contributors to cboard itself: see [development.md](../development.md).
+
+cboard runs on your computer. Your projects are in one local SQLite database, and there is no
+account, login or token.
 
 ## Quick start
 
-Install Node 20 or newer. From the root of any Git repository, follow these steps.
+1. Install the desktop app. To get the `cboard` command, turn on **Settings > General > Keep the cboard
+   command up to date** in it. Without the app, the command is a separate download (see the
+   [README](../../README.md#quick-start)).
+2. Start it: open the desktop app, or run `cboard serve`. Both listen on `http://127.0.0.1:3847`.
+   `cboard serve` has no web page; people work in the desktop app.
+3. Once per computer, run `cboard setup`. Add `--dry-run` first to see what it will change.
+4. Once per repository, run `cboard init` in it. It uses the project named after the repository, or
+   creates one, and writes `.cboard.json`.
+5. Run `cboard check`. It should print `CONNECTED`.
+6. Run `cboard sync` to add your committed code to the graph.
 
-1. Run `npx @codyn06/cboard connect`. Open the printed device-login link, sign in, confirm the
-   displayed code and choose or create a project. The device page lists the scopes as checkboxes
-   (`graph:read`, `graph:contribute`, `graph:context`, `board:read`, `board:write`), all checked
-   by default for members; viewers are offered only the read scopes. Uncheck any you do not want
-   the agent to have. The CLI saves its token to `.cboard/token`.
-2. Run `npx @codyn06/cboard check` to confirm that the token is accepted and the project is visible.
-3. Run `npx @codyn06/cboard sync` to send committed code to the graph. Commit the source you want
-   included first. For a research-only project, continue without code sync.
-4. Open Claude Code in the repository and approve the `cboard` MCP server and its headers helper.
-   Check `/mcp`, then ask the agent to query the project graph before it works.
+Then open your agent in the repository and ask it to query the project graph before it works.
 
-`connect` installs the project configuration, local kit and agent guidance. Rerunning it updates
-the kit. The token stays in an ignored file. The hosted service may take up to a minute to wake.
+### What `setup` and `init` change
 
-### Manual token setup
+`cboard setup` edits your user-level agent settings and keeps everything else in those files:
 
-For unattended setup, create a token with **Agent tokens** in the web app and note the project ID.
-Run `npx @codyn06/cboard connect --project <id> --no-login`, save the token to `.cboard/token`, then
-run `npx @codyn06/cboard check`. An existing usable token also lets you connect with `--project <id>`.
+| Agent | MCP server | `cboard-graph` skill | Session brief |
+| --- | --- | --- | --- |
+| Claude Code | yes | yes | yes |
+| Antigravity | yes | yes | yes |
+| Codex | yes | yes | no: tell Codex in `~/.codex/AGENTS.md` to call `whoami` and `query_graph` first |
+| Claude Desktop | yes | no | no |
 
-## The token
+Claude Desktop is set up when its config folder exists. `setup` adds the server to
+`claude_desktop_config.json` there:
 
-Create a token with the **Agent tokens** button in the project header. A project member picks the
-scopes: `graph:read`, `graph:contribute` and `graph:context` for the graph (code sync needs
-`graph:read` and `graph:context`), and `board:read` and `board:write` for the whiteboards.
-`board:read` lets the agent list, read and render boards; `board:write` lets it create AI boards
-and edit them. No scope lets an agent change the human board or elements a person created. Viewers
-are read-only: they can only create a token with `graph:read` and `board:read`. A token lasts
-at most 90 days; the owner creates a new one when it expires or is revoked. Save it to the token
-file named in `.cboard.json` (default `.cboard/token`) or export `CBOARD_PAT`. The repository's token
-file takes precedence over `CBOARD_PAT`. Never commit a token. It is sent only to the default cboard
-server or to a server you list in `CBOARD_TRUSTED_SERVERS`.
+- Windows: `%APPDATA%\Claude`, or
+  `%LOCALAPPDATA%\Packages\Claude_…\LocalCache\Roaming\Claude` for the packaged app
+- macOS: `~/Library/Application Support/Claude`
+- Linux: `~/.config/Claude`
 
-### Connecting without a token (OAuth)
+The entry holds the full path of the `cboard` command, because desktop apps may not see your `PATH`. Run
+`setup` again if you move the command. Claude Desktop has no repository folder, so it uses the project
+open in the cboard app. Its project tools fail while the app is closed or no project is open. Restart
+Claude Desktop after setup: quit it fully, then open it again.
 
-The hosted service also accepts MCP clients that sign in with OAuth, so a client needs only the
-`/mcp` URL. In Claude Code:
+`cboard init` writes `.cboard.json` and adds two cache files to `.gitignore`. Useful options:
 
-```sh
-claude mcp add --transport http cboard https://cboard.example.com/mcp
+- `--name <title>` or `--project <uuid>` picks the project.
+- `--sync-hook` also installs a Git hook that syncs code in the background after each commit.
+
+### Other agents
+
+Cursor, VS Code and other MCP clients can run the same stdio server:
+
+```json
+{
+  "mcpServers": {
+    "cboard": { "command": "cboard", "args": ["mcp"] }
+  }
+}
 ```
 
-Then run `/mcp`, pick `cboard` and choose **Authenticate**. The browser opens the cboard consent
-page, where you pick one project and the scopes. It offers the same five scopes as a token
-(`graph:read` is always included), with the same rules: viewers get read-only scopes, and your
-rights are the smaller of what you grant there and your role in the project. A connection lasts
-90 days. Connected apps and their scopes are listed beside **Agent tokens**, where you can revoke
-them. The session hooks and `cboard sync` still use
-the token file; OAuth only replaces the token for the MCP client. For other agents, use the
-project URL `/mcp/p/<project-id>` instead: see [Connect any agent](#connect-any-agent).
+`cboard mcp` uses the project in the repository's `.cboard.json`. It forwards to the running app, and
+reads the database directly when the app is not running. An HTTP client can use
+`http://127.0.0.1:3847/mcp/p/<project-id>`.
 
 ## Fill the graph
 
-After `connect` and `sync`, three optional commands make a new project useful straight away. Each can
-be rerun: an unchanged rerun sends nothing.
+You can rerun each command. A rerun with no changes sends nothing.
 
-- `npx @codyn06/cboard connect --goal "<one line>"` creates one `requirement` node for the project's
-  purpose (a different text revises it). Agents link their first decisions to it with `answers`.
-  Rerunning `connect` without `--goal` leaves the goal alone.
-- `npx @codyn06/cboard issues sync` mirrors the repository's GitHub issues (not pull requests) as
-  `open_issue` nodes. It reads through the `gh` login, or `GITHUB_TOKEN`. Run `sync` first, because the
-  issues link to the repository node. `--state open` or `--limit N` mirrors a partial list and does not
-  mark issues it did not see as closed; run a full `--state all` pass to catch up.
-- `npx @codyn06/cboard docs sync` imports `README.md`, `docs/**/*.md` and ADR folders (`docs/adr`,
-  `adr`, `docs/decisions`) as `source`, `excerpt`, `decision` and `plan` nodes, with no AI involved.
-  Run `sync` first: docs link to the repository node that `sync` creates, and docs sync stops with an
-  error when it is missing.
-  Set `"docs": {"include": [...], "exclude": [...]}` in `.cboard.json` to change the paths.
+- `cboard sync` adds files, symbols and imports from your last commit. Run it first, because the
+  other two link to the repository node it creates.
+- `cboard docs sync` imports committed Markdown: `README.md`, `docs/**/*.md` and ADR folders. Set
+  `"docs": {"include": [...], "exclude": [...]}` in `.cboard.json` to change the paths.
+- `cboard issues sync` mirrors GitHub issues, not pull requests. It reads them with the `gh` login or
+  `GITHUB_TOKEN`. A partial run (`--state open` or `--limit N`) does not mark missing issues as closed.
 
-## Research-only project (no repository)
+### Research without a repository
 
-Use this when you want to collect sources and findings, not code.
-
-1. Create the project in the web app.
-2. Make a plain folder and open a terminal in it. Do not run `git init`: a folder with no `.git` at or
-   above it is research-only.
-3. Run `npx @codyn06/cboard connect --goal "<your research question>"` and sign in.
-4. Run `npx @codyn06/cboard check`. It adds "research-only mode" to its output.
-5. Open Claude Code in the folder and approve the `cboard` MCP server.
-
-The goal becomes a `question` node (status open), not a `requirement`. The `AGENTS.md` block and the
-session brief say that code sync and docs sync are not used, so you never run `sync` or `docs sync`.
-
-The agent records `source` nodes (a link each) and `excerpt` nodes for the passages it quotes. It
-records `claim` and `hypothesis` nodes that support or contradict each other or answer your question,
-and `idea` nodes for loose leads. When findings settle, it writes a document page that cites those nodes.
+Run `cboard init` in a plain folder that has no `.git` in it or above it. `cboard check` then reports
+research-only mode. Skip the sync commands and ask the agent to record questions, sources, excerpts
+and claims.
 
 ## Daily use
 
-At the start of each session the brief shows the current status node, recent activity, the project
-goal and a graph health line. Read the status node first. Ask the agent to record decisions and a
-status update before it ends the session.
+At the start of a session the brief shows the current status, recent activity and graph gaps. Before
+the session ends, ask the agent to record its decisions and a status update.
 
-Nodes sit in layers:
+Graph nodes sit in layers:
 
-- Research: `question`, `source`, `excerpt`, `claim`, `hypothesis`, `idea`.
-- Planning: `requirement`, `acceptance_criterion`, `decision`, `plan`, `milestone`, `task`, `risk`,
+- **Research:** `question`, `source`, `excerpt`, `claim`, `hypothesis`, `idea`.
+- **Planning:** `requirement`, `acceptance_criterion`, `decision`, `plan`, `milestone`, `task`, `risk`,
   `open_issue`.
-- Handoff: `status_update`, `handoff_note`.
-- Code: files and symbols from `sync`.
-- Documents: pages written for people.
+- **Handoff:** `status_update`, `handoff_note`.
+- **Code:** files and symbols from `cboard sync`.
+- **Documents:** pages written for people.
 
-Statuses are short words per type. For example, a `question` is `open` or `answered`, a `claim` is
-`recorded`, `disputed` or `retracted`, a `hypothesis` is `open`, `supported` or `refuted`, and a
-`task` is `todo`, `doing` or `done`. The agent revises a node when its status changes. Ask it to run
-`graph_guide` for the full list.
+Agents can call `graph_guide` for the full list of types, statuses and relations.
 
-When to rerun the sync commands (each is safe to repeat):
+You read the graph, and only agents write it. Notebooks, canvases and documents are shared: you and
+your agents edit the same content, and an agent can change or delete something you made.
 
-- `npx @codyn06/cboard sync` after you commit code changes you want in the graph.
-- `npx @codyn06/cboard docs sync` after you commit changes to Markdown files (run `sync` at least
-  once before, because docs link to its repository node). It reads committed
-  files only, so uncommitted edits do not appear. It links a Markdown link between two files as a
-  `mentions` edge, and a `#N` issue reference as a `mentions` edge to that issue.
-- `npx @codyn06/cboard issues sync` after issues change on GitHub. Closed issues become `wontfix`,
-  `moot` or `resolved`, depending on their labels and close reason.
+**Changes** in the Graph tab lists what agents changed in the graph, newest first, with who did it and
+the reason given for a change. A number on the button and **New** marks show what arrived since you
+last looked; click a node, or press Enter on it, to open it.
 
-Common errors:
+To find something in the open project, press Ctrl+K and type at least two characters. Below the matching
+commands, the palette lists text in notebooks, documents, canvases and graph nodes (not code or
+handwriting); press Enter or click a result to open that place.
 
-- Token expired or rejected: rerun `npx @codyn06/cboard connect` (see Renewing tokens).
-- First call is slow: the hosted service wakes up on demand and can take up to a minute. Retry.
-- Read-only token: the agent can read but its contributions are refused. Create a new token with
-  `graph:contribute` (viewers cannot, ask a member).
+### Pages your agents write
 
-## Journal
+Open **Documents** and choose **From agents** to read the PRD, Research, Plan, Handoff and other pages
+agents have written from the graph. If there are none, ask a connected agent to write the project
+documents. Pages are for reading only; to change one, ask an agent.
 
-Each project has a human journal and an AI journal, like a lab notebook.
+- The list on the left holds each document's pages, with subpages indented. Up and Down move through
+  it, and each page ends with links to the previous and next one.
+- A number such as [1] is a citation. Click it, or the matching line under **Cited here**, to open
+  that node in the graph. A node that is gone is shown in grey.
+- **Out of date** means something the page cites has changed since it was written. The note at the top
+  names what changed. Ask an agent to refresh the page.
 
-- **People:** open **Journal** in the app navigation to note what you did (`did`), what you want to do (`plan`), ideas and other notes. Tick a plan when it is done.
-- **Agents:** read both journals with `list_journal_entries`, and write their own entries with `add_journal_entry` and `update_journal_entry`.
-- **Access:** only project members see journals, even on public projects.
+## Pictures in documents
 
-## Reading results in the web app
+In **Documents**, choose **Insert picture** beside the document's title, paste a picture or copied
+picture files, or drop files on the document. PNG, JPEG and WebP work, up to 20 MB, 8192 pixels on a
+side and 40 million pixels in all. Animated WebP and other files are refused.
 
-Open the project in the web app. The graph view shows nodes and relations, and you can select a node
-to read its text and where it came from. The documents view lists the pages agents wrote, with
-numbered citations back to the nodes. Press Ctrl+/ (or Cmd+/) to open the command palette and jump
-to a view, document or node by name.
+A picture is shown as wide as the page at most and is never enlarged. Click it to select it:
+**Alt text and caption** describes it, Backspace or Delete removes it, Enter starts a line below it,
+and Ctrl+Z brings it back. Cut, copy and paste keep pictures within the documents of a project; other
+apps get only the text. Location and other metadata is removed from a photo before it is stored; a
+photo that was taken sideways is saved upright, which re-encodes it.
 
-## Claude Code first run
+In a shared project the picture is sent to the other computers too. Until it arrives, they show a
+notice in its place.
 
-The first time Claude Code opens a connected repository it asks you to approve the project's
-`cboard` MCP server and its `headersHelper` (the script that reads your token). Approve both and
-run `/mcp` to confirm that `cboard` is connected. Reconnect or restart Claude Code if the server
-remains pending approval. A reference named `platform` appears separately as `cboard-ref-platform`.
-After connection, ask Claude Code to call `list_projects` and `query_graph` for the project in
-`.cboard.json`. The hosted service sleeps when idle, so the first call can take up to a minute.
+## Canvas
 
-## Inviting teammates
+**Device sizes.** Choose the frame tool (`F`) to list common phone, tablet and desktop sizes; picking
+one places a named frame of that size in view. A selected frame has the same list in the inspector
+under **Device**, with **Swap W / H**.
 
-Open **Share project** in the web app and invite a teammate by email. No email is sent: share the
-project URL with them yourself. They sign in with GitHub or Google using the invited address.
-Viewers can read boards, the graph and generated documents but cannot change anything; members
-can also create tokens for agents. Public projects are readable without signing in. Removing a
-member takes effect on their next request.
+**Hide and lock.** Use the eye and lock on a row of the layer list, the row's right-click menu, or
+`Ctrl+Shift+H` and `Ctrl+Shift+L`. On a frame or group they cover everything inside. A hidden layer is
+not drawn or exported, and nothing snaps to it. A locked layer is drawn, but the canvas does not
+select, move, resize or delete it. Both stay in the layer list, where you can select them, undo the
+setting, or delete them from the right-click menu. Deleting or moving a frame or group takes its
+locked contents with it.
 
-On a public project, people without membership see only the graph nodes marked **public**.
-Hand-written nodes start as members-only; an editor, admin or owner marks a node public from its
-details panel, and an agent can ask for it with `public: true` in `submit_contribution`. Code
-nodes are never public.
+**Equal spacing.** While you move or resize, a layer snaps to the gap its neighbours already have, and
+marks show the equal gaps. Hold `Alt` to place it freely.
+
+**Measuring.** With a layer selected, hold `Alt` and point at another one to see the distances
+between the two in page units; where they overlap or one holds the other, you see the space between
+their matching sides. Point at the frame around the selection, or at empty space in it, to see the
+distances to its four edges. Several selected layers are measured as one box.
+
+**Grids.** A selected frame has a **Grid** section in the inspector: show it, and set its size and
+colour. It is drawn under the frame's contents and layers in the frame snap to it. Zoomed out until
+the cells are too small to read, it is neither drawn nor snapped to.
+
+**Columns.** In the same section, **Show columns** adds columns across the frame: set their
+**Count**, the **Margin** at both sides and the **Gutter** between them. They show as light bands under
+the frame's contents, and moving or resizing a layer in the frame snaps to their edges. When the
+margins and gutters leave no room, or the columns are too narrow to read, none are drawn.
+
+**Auto layout.** Select a frame and, under **Layout** in the inspector, choose **Row** or **Column**.
+Its layers line up in the order they stood in. Set the gap, the padding, where they align and how they
+are spaced, and **Fit width** or **Fit height** to size the frame to them. `Shift+A` puts the selection
+in a new row or column that fits it. A layer in a row or column can be **Fixed**, **Fit** (text and
+nested rows and columns) or **Fill** the space. Drag it to another place (a line shows where), drag it
+out to free it, or drag a layer in. The arrow keys move it one place. Resizing it by hand makes that
+side **Fixed**. Hidden layers take no room. The positions are saved, so exports and older versions of
+cboard show the same page. Text set to **Fit** gets a box a little wider than its letters.
+
+**Prototypes.** Select a layer and, under **Prototype** in the inspector, choose the frame it opens.
+The frames on offer are those of the page that are shown and not inside another frame. While a linked
+layer, or the frame or group around it, is selected, an arrow points to its frame; a red mark means
+the link is broken because that frame is gone, hidden or elsewhere. **Go to frame** takes you there,
+and **Remove link** takes the link off. A copy of a linked layer, or of a whole frame, still opens the
+same frame.
+
+**Present.** Use **Present** in the canvas toolbar, the command palette or `Ctrl+Alt+Enter` to show
+one frame at a time, starting at the selected frame. Click a linked layer to open its frame; clicking
+elsewhere outlines the linked layers for a moment. `Left` or `Backspace` goes back, `Right` forward,
+`Home` to the first frame you saw, and `Esc` leaves. Presenting changes nothing, so it also works in a
+read-only project.
+
+**Styles.** A style is a named colour or text size saved in the project. Under fill, stroke and text
+size in the inspector, the **Style** button lists them: choose one to apply it, or type a name and
+choose **New style from this** to save the layer's current value. With a linked layer selected you can
+**Rename** the style, change it with **Save value**, **Detach** the layer, or **Delete style**. Changing
+a style changes every layer that uses it, on every page. Changing a layer's colour or size yourself
+detaches it. Deleting a style leaves its layers as they look. Copies stay linked. Undo takes back a
+style change from the page you made it on. Agents find styles with `get_design_tokens`.
+
+**Copy as CSS.** With one layer selected, use **Copy as CSS** in the inspector or the command palette.
+It copies the layer's size, fill, border, corners and opacity, the text settings of a text, and a row
+or column as flexbox; the position only when no row or column places the layer. Colours from styles
+come as their values, and colours left to the theme are not written.
+
+**Components.** Select layers and press `Ctrl+Alt+K`, or choose **Create component** from a row of the
+layer list or from the inspector, to make them a main component. A component can sit on the page or in
+a frame, not in a group or in another component. Open **Components** at the foot of the left rail to
+place a copy: click a name to put one in view, or drag it onto the canvas. The same list holds a UI kit
+(buttons, fields, cards, navigation, dialogs and more). Type in the box above it to search.
+
+Changing the main component changes every copy. A copy can be moved and resized; resizing scales its
+contents as resizing a group does, and **Reset size** takes it back. Double-click a copy to select a
+layer inside it, where you can change its text, its colours and whether it is hidden. These changes
+belong to that copy only, and **Reset overrides** removes them. **Go to main** shows the main component;
+a UI kit component is first put on the open page. **Detach** turns a copy into ordinary layers.
+
+A component made from a row or column fits what is in it, so a copy grows when its text does, and the row
+or column it stands in moves along. Resizing such a copy lays its contents out again instead of scaling
+them.
+
+A copy can hold copies of other components, but no component can contain itself. Deleting a main
+component takes it off the page and its copies keep working; undo brings it back, and so does
+**Go to main** on one of its copies. A copy whose component is gone shows as **Missing component**.
+Older versions of cboard do not draw copies.
+
+**A picture for agents.** An agent that reads a frame with `inspect_ui_frame` can ask for a picture of
+it as well (`picture: true`). It shows what the app draws and exports: pictures, copies of components,
+shared styles, design tokens in the mode asked for, and no hidden layers. The longest side is at most
+1568 pixels. One thing differs: the canvas and its exports do not know design tokens yet, and draw a
+layer whose colour is a token in the default colour. When there is no picture, because the node is hidden, empty or too large, the reply says
+why.
+
+**Icons.** The **UI kit** list under **Components** also holds about 140 icons from
+[Lucide](https://lucide.dev) (ISC licence). Search by name or by what it shows, then click one to put
+it in view or drag it onto the canvas. With an icon selected, the inspector changes which icon it is,
+its colour and its line width (2 is Lucide's own, on a box of 24). An icon put on the page itself, not
+in a frame, has no colour of its own and follows the theme. An icon keeps its shape square in
+the middle of its box, and its lines grow with it. **Copy as CSS** gives the box, colour and line
+width, and names the icon; CSS itself cannot draw it. An older version of cboard shows a box in
+place of each icon and keeps the icon when it saves.
+
+Agents write an icon with `write_scene_ops` as a `VectorPath` whose meta has `shape: "icon"` and
+`icon: "<Lucide name>"`. A name cboard does not have is refused.
+
+## Narrow windows
+
+The window can be made as small as 360 by 360. Below 960 wide, the side panels (layers and
+inspector, notebook list, page thumbnails, graph panels) stay closed and open over the page. Open one
+with its button in the top bar (the thumbnails with their own arrow, or `Ctrl+\` for the panel), and
+close it with `Escape`, a click beside it or the same button. A wider window brings your own layout
+back; a narrow one changes no saved setting.
+
+Below 600 wide, or below 960 wide and 480 high, the window has the layout of a phone. Canvas, Notebooks,
+Documents and Graph are at the bottom, or at the left when the window is low. The menu button at the top
+right opens a sheet with all projects, Share, Settings, the theme, the connection and, when there is one,
+a new version. Pull its handle up or click it for the full height; pull it down, click beside it or press
+`Escape` to close it. Some screens, such as Settings and the notebook toolbar, are still made for a wider
+window.
+
+## Touch and pen
+
+This has not been tried on a touch screen or with a pen.
+
+Windows, macOS and Linux pass a touch or a pen to cboard as a mouse, so both draw and click like one.
+There is no pen pressure, no palm rejection and no two-finger gesture on a touch screen. Touchpad pinch
+and scroll work as before.
+
+## Export
+
+Export works in a read-only project and includes text you are still typing. If you type a file name
+without its extension, cboard adds it; if a file with that longer name already exists, cboard does not
+replace it and says so.
+
+### The graph
+
+With cboard running, run `cboard graph export --out graph.json` in the repository to write the graph's
+nodes and relations as JSON. Without `--out` it goes to the terminal. A file that is already there is
+replaced, but only once the export is complete.
+
+- `--layers research,planning` writes only those layers. Without it, every layer is written.
+- `--lifecycles superseded,withdrawn` writes nodes in those lifecycles instead of the active ones.
+- `--skeleton` leaves out bodies and sources, for a much smaller file.
+
+Only active relations between two nodes in the file are written. A body too long to read in one piece is
+cut and marked `bodyTruncated`, and the command says how many were.
+
+### Clean up
+
+With cboard running, run `cboard clean` in the repository to see how many items each graph check found.
+It changes nothing.
+
+- `cboard clean --check orphans` lists every item of one check.
+- `--format json` prints the result as one JSON object.
+
+Ask your agent to clean up what you find. Treat `missingFiles` as a list to review, not to delete.
+
+### A document
+
+In **Documents**, open a document and choose **Export** beside its title, or run **Export Document as
+Word** or **Export Document as Markdown** from the command palette (Ctrl+K). The save dialog suggests
+the title as the file name.
+
+- **Word (`.docx`)** keeps headings, paragraphs, quotes, lists, code, dividers, text styles and
+  colours, fonts, sizes, alignment, indents, links and pictures with their alt text and captions.
+  Open it in Word, LibreOffice or Google Docs.
+- **Markdown (`.md`)** keeps headings, quotes, lists, task boxes, code, dividers, bold, italic,
+  strikethrough and links. Markdown has no underline, colour, highlight, font, size, alignment or
+  indent outside lists, so that text is written plain. Pictures are kept inside the file as data
+  links at its end, so the one file can be moved or sent; some sites, GitHub among them, do not show
+  them.
+
+Ink drawn on a document is not exported.
+
+A link whose address is not a valid URI is written to Word as plain text.
+
+### A canvas
+
+Choose **Export** in the canvas toolbar, or run **Export Canvas as SVG**, **PNG** or **PDF** from the
+command palette. With one frame selected you get that frame and what is in it, at exactly its size.
+Otherwise you get the open page, cropped to its content with a margin. Colours are those of the light
+theme; selection, guides and the grid are left out.
+
+- **PNG** is twice the size on screen. A very large page is refused: export it as SVG or PDF.
+- **PDF** keeps text you can select and search, with its fonts embedded.
+- **SVG** keeps text as text and names the fonts without embedding them, so it can look different on a
+  computer without those fonts.
+
+### A notebook
+
+Choose **Export** beside the notebook's title, or run **Export Notebook as PDF** (every page, in order)
+or **Export Notebook Page as PNG** (the open page) from the command palette. Pages keep their paper,
+ink, highlighter and text boxes, and pages of an imported PDF are exported as pictures.
+
+## PDF files
+
+In Notebooks, choose **Import PDF**, or drop a `.pdf` file on the notebook. The pages join the open
+notebook, or a new one named after the file when none is open. A file may be up to 50 MB and 498
+pages.
+
+Draw, highlight, erase, lasso and add text boxes on a PDF page as on any other page. Deleting one of
+its pages from the page list removes the whole PDF and what was written on it, and cannot be undone.
+
+In a shared project the PDF file is sent to the other computers too. Until it arrives, they show a
+notice in place of its pages, with the ink and text on them.
+
+## Move or back up one project
+
+A project can be saved as one `.cboard` file and imported again, on this computer or another.
+
+- **Export:** in the project's settings, choose **Export…**. Only the owner can. Archived projects
+  can be exported too.
+- **Import:** on Home, choose **Import project…**. The imported project is private and yours. If the
+  project is already there, you get a second, separate one; nothing is overwritten.
+
+```sh
+cboard project export "My project" --out my-project.cboard   # never replaces a file
+cboard project import my-project.cboard
+```
+
+Both work while the app runs.
+
+**The file is not encrypted.** It holds the canvases, documents and notebooks, the knowledge graph
+with its history, older whiteboards and journals, and every stored file, including pictures and
+PDFs you no longer use. It does not hold access tokens, invite links, members, names or email
+addresses of users, or folder paths. Text and layers you deleted are removed from it; text you
+deleted can still be in the rows of older whiteboards and journals.
+
+The file is a normal zip with readable text inside. Its format is described in
+[the format document](../adr/0005-project-export-file.md), and later versions of cboard keep reading
+it.
+
+## Share a project
+
+Sharing connects computers through a relay. Anyone can run one: see
+[the relay setup](../../deploy/oracle-relay/).
+
+```sh
+cboard sync share <project-id> --relay https://relay.example.com   # prints an invite link
+cboard sync join "cboard://join?..."                               # on the other computer
+cboard sync status
+```
+
+Everyone with the invite link can read and edit the project, so send it privately. The relay stores
+the project's content unencrypted, so use one you trust.
+
+### Who else is here
+
+While a shared project is open, the top bar shows the other people in it. There are no accounts, so
+each app gets a new anonymous name, such as "Anonymous Otter", every time it starts. Hover over a
+circle to read the name. On the canvas you see the cursors and selections of people who are on the
+same page as you.
+
+Click a person to follow their page, pan and zoom. Following stops when you pan, zoom or change page
+yourself, press Escape, they leave, or they start to follow you. Someone who closes the app or loses the connection disappears
+after a few seconds. These messages are sent only for shared projects and are never stored.
 
 ## Settings
 
-Open **Settings** at the bottom of the sidebar (or from the command palette).
+Open **Settings** in the app to change the theme and your display name, and to rename, archive,
+restore or delete a project.
 
-- **Theme:** Light, Dark or Match system. The choice is saved in this browser only.
-- **Display name:** the name other members see. Signed-in people only.
-- **This project:** the owner or an admin can rename it. The owner can switch it between private
-  and public; making it public asks for confirmation, and outsiders still see only nodes marked
-  public. Archive, restore and permanent delete stay owner-only. Links open **Share project** and
-  **Agent tokens**. An archived project's name and visibility are locked until it is restored.
+### Closing the window
 
-## Renewing tokens
+Closing the window leaves cboard running in the system tray, so your agents stay connected. Click the
+tray icon, or start cboard again, to bring the window back. The tray menu also has **Copy MCP URL** and
+**Quit**. `Ctrl+Q` (`Cmd+Q` on macOS) quits too.
 
-When a token expires or is revoked, the server rejects it and `cboard check` fails. Run
-`npx @codyn06/cboard connect` without `--project` to log in again. For manual setup, create a new
-token with **Agent tokens**, overwrite `.cboard/token` (or update `CBOARD_PAT`) and run
-`npx @codyn06/cboard check`.
+Turn off **Keep running in the tray** in Settings to make closing the window quit. Some Linux desktops
+show no tray icons; there, closing the window always quits.
 
-To renew a token that still works (for example when the session brief warns that it expires
-soon), run `npx @codyn06/cboard@latest connect --renew`. Plain `connect` keeps a usable token and
-says which one it used (the token file, `$CBOARD_PAT` or a custom token variable). `--renew` logs in
-through the browser anyway, checks that the server accepts the new token for the same project, and
-only then replaces the token file; on any failure the old token stays. It cannot be combined with
-`--project` or `--no-login`. The token file beats `$CBOARD_PAT`, but a custom token variable (`tokenEnv`
-in `.cboard.json`) beats the file: update or unset it. Then run `npx @codyn06/cboard check`.
+### Updates
 
-Rerunning `connect` keeps SessionStart hooks that already run `connect-check`/`graph-up` and
-`brief`/`graph-brief`, and keeps `node scripts/graph-up.js --headers` while `scripts/graph-up.js`
-exists, so a repository that replaced the kit hooks is left as it is.
+cboard asks GitHub for the latest release when it starts and once a day while it runs. When there is a
+newer one, an **Update** button with its version appears in the top bar. In the layout of a phone it is
+in the menu, and the menu button has a mark. Pre-releases are not offered. If GitHub cannot be reached,
+nothing is shown.
+
+Press **Update** to download the new version; press the button again to cancel. When it has finished,
+**Restart to update** closes cboard (asking about unsaved changes, as always), installs the new version
+and opens it. Nothing is downloaded or installed without a click. cboard only installs a download that
+carries the signature of the release key.
+
+| Your copy | What Update does |
+|---|---|
+| Windows `.msi` | Downloads and installs. Windows asks for administrator approval. |
+| macOS app | Replaces the app, if its folder can be written to. Move it out of the disk image first, to Applications. |
+| Linux `.AppImage` | Replaces the `.AppImage` file, if its folder can be written to. |
+| Anything else (`.deb`, a build of your own) | Opens the [download page](https://codyn06.github.io/cboard/). A `.deb` belongs to the package manager: install the new one yourself. |
+
+The button also opens the download page for a release that has no signed update file. If an update
+fails, the version you have keeps working: the button says **Retry update**, its tooltip and
+**Settings > General** say why, and the button beside it opens the download page.
+
+**Settings > General** shows the installed version and links to the release notes. **Check now** asks
+right away. Turn off **Check for updates automatically** to stop the automatic requests; **Check now**
+still works.
+
+### The `cboard` command
+
+The app comes with the `cboard` command of its own version. **Settings > General > Keep the cboard command
+up to date** is off at first, and shows which copy a terminal finds. Turn it on to:
+
+- **replace that copy** with the app's, if it is older. It stays where it is, for example in
+  `~/.cargo/bin`.
+- **install one**, if there is none: in `%LOCALAPPDATA%\Programs\cboard\bin` on Windows, which is added to
+  your `PATH`, and in `~/.cboard/bin` on macOS and Linux, where Settings shows the line to add to your
+  shell's settings.
+
+From then on the app replaces an older copy each time it starts, so **Restart to update** updates both. It
+needs no administrator approval. Agent sessions that are running keep the old version until they restart.
+
+cboard never replaces a newer copy, a link, or one in a protected folder. If you delete the copy, it does
+not come back by itself. Other copies are listed, and left alone. A copy you built yourself is replaced too
+once it is older, by the one from the release.
+
+Uninstalling the app leaves the command there. Delete it yourself if you do not want it.
+
+The app writes errors and crashes to `logs/cboard.log` in its data folder; the file stays on your
+computer. **Settings > General > Open log folder** opens the folder.
+
+### Database copies
+
+cboard copies the database into `backups` in the data folder, once a day while the app or `cboard serve`
+runs, before an update changes its layout and before a restore. It keeps the last 7 daily, 2 update and
+2 restore copies, at most 5 GB together. A copy on the same disk does not protect you against a failed
+disk.
+
+**Restoring a copy** replaces the whole database, so every project, with that copy. In the app, open
+**Settings > General**, press **Restore a copy…** beside **Database copies**, choose one and confirm.
+cboard closes (asking about unsaved changes, as always), starts again and restores it. From a terminal:
+
+```
+cboard db copies
+cboard db restore <NAME>
+```
+
+`cboard db restore` asks first; `--yes` skips the question. Both commands take `--data-dir PATH`. There is
+no HTTP or MCP way to restore, so agents cannot do it.
+
+- **Nothing else may have the database open.** Quit the app (for the command), stop `cboard serve` and
+  close agents that use `cboard mcp`. Otherwise the restore is refused.
+- **The database is copied first**, so restoring that copy undoes a restore. A restore also needs free
+  disk space for one more copy.
+- **A restore happens completely or not at all.** A damaged copy, a file that is not a cboard database,
+  a copy from a newer version of cboard, a full disk or a crash leaves your database as it was.
+- **When your database is damaged**, it cannot become a copy to go back to. cboard says so and asks again.
+  If you agree, it keeps the damaged files, as they are, in a `damaged-…` folder in `backups`, and restores
+  the copy. It never deletes that folder; delete it yourself when you no longer need it. If the app cannot
+  start because of the damage, it offers the newest copy.
+- **Shared projects** then catch up with what the relay has, so changes others received come back.
+  A project shared after the copy was made is no longer shared, and one you stopped sharing since then
+  is linked to its old room again.
+
+## Moving from v0.3.0
+
+- The browser app is gone, and so are `cboard serve --open`, `--web-dir` and `--web-dist`.
+  `CBOARD_WEB_DIST` is ignored. Use the desktop app.
+- Your data stays. Whiteboards are copied into the project's canvases. Agents can read the journals
+  through MCP, but the app has no screen for them.
+- PDF files can be imported into notebooks again: see [PDF files](#pdf-files).
+- v0.3.0 does not offer the new version as an update. Download the installer and run it.
+
+## Moving from the npm package or the hosted service
+
+Hosted mode and the `@codyn06/cboard` npm package are retired. To switch a repository:
+
+1. Remove `server`, `projectId`, `tokenFile` and `tokenEnv` from `.cboard.json`.
+2. Remove the old `cboard` entry from `.mcp.json`, and any hook that runs `npx @codyn06/cboard`.
+3. Run `cboard setup`, then `cboard init`.
+
+`cboard connect` still exists. Its browser login, tokens, `--renew` and `--reference` work only with an
+older hosted server.
 
 ## Troubleshooting
 
-- Run `npx @codyn06/cboard check`: it tells you whether the token is accepted and the project is visible.
-- Tools missing in Claude Code: run `/mcp`, approve the server if asked and reconnect or restart.
-- Slow first response: the hosted service may be waking up; wait up to a minute and retry.
-- Token rejected: see Renewing tokens above, and check that the token file path in `.cboard.json`
-  is the one you saved to.
-- Rerun `connect` after upgrading the package to refresh the generated kit.
-- Project unavailable with `--project` on the current source version means the token cannot see it.
-  Ask its owner for membership or rerun without `--project` and choose an accessible project.
-  npm 0.3.0 needs an explicit `check` after changing the project ID. Its connect command
-  does not yet reject inaccessible project IDs, as recorded in [#156](https://github.com/codyn06/cboard/issues/156).
-
-## Reading other projects
-
-A repository can read other cboard projects (a shared platform, a docs project) without being able
-to write to them. Ask the owner of the other project to add you as a member (the server lets an
-agent read a project only when the token's owner is a member), create a `graph:read` token there
-with **Agent tokens**, then connect it as a reference:
-
-```sh
-npx @codyn06/cboard connect --reference <other-project-uuid> --name platform
-# repeat the pair for more: --reference <uuid> --name docs
-# save the read-only token to .cboard/ref-platform.token
-```
-
-This records `references: [{ "name", "projectId", "tokenFile" }]` in `.cboard.json` (default token
-file `.cboard/ref-<name>.token`, added to `.gitignore`), adds an MCP server `cboard-ref-<name>`
-whose header helper sends that reference's own token (never the main token or `$CBOARD_PAT`), and
-adds read-only rules to the `AGENTS.md` block and the `cboard-graph` skill. Agents query the
-reference with the `cboard-ref-<name>` tools and never contribute there. `connect` enables the
-reference server in Claude Code's project settings, and Claude Code may ask you to approve it.
-The writable project remains the `cboard` server. Rerunning is idempotent;
-`--remove-reference <name>` removes the config and the MCP entry and leaves the token file.
-
-`cboard check` and the session check test each reference: a missing token, "not visible to this token:
-the project owner must add you as a member", and a token that can write (it warns to use a
-`graph:read` token). The session brief lists each reference with its project title and read-only
-state.
-
-## Connect another repository
-
-Any repository can use a cboard project the way this one does (MCP registration, session
-hooks that show the graph brief, graph-first agent guidance, code sync). Create the
-project in the web app, then run this in the target repository (no cboard checkout needed):
-
-```sh
-npx @codyn06/cboard connect
-# for a custom server, add --server <https-origin>
-# options: --repo <path> --no-hooks --no-agents --no-skill --no-login --renew --strict
-# other agents: --client gemini|agy|codex|cursor|vscode (repeatable; --codex = --client codex)
-```
-
-`--project` requires a usable token in the repository's token file (normally `.cboard/token`)
-or `$CBOARD_PAT`. If the token is missing or rejected by the server, the command fails without
-opening a browser. Omit `--project` to log in in the browser and choose a project there, or pass
-`--no-login` to write the configuration only before saving a token.
-
-Or install the command once (`npm i -g @codyn06/cboard`) and use `cboard connect --project <project-uuid>`,
-`cboard sync` and `cboard check` directly. From a cboard checkout (development) the old form still
-works: `node <cboard-checkout>/scripts/cboard-connect.js --project <project-uuid>`.
-
-The server defaults to the hosted service; it is named in one place
-(`scripts/cboard-kit/config.js`). The command:
-
-- writes `.cboard.json` (`server`, `projectId`, `tokenFile`, `tokenEnv`; no secrets), keeping
-  other keys. `CBOARD_GRAPH_URL` and `CBOARD_PROJECT_ID` override it at run time. The token is the
-  `tokenEnv` variable when that is not `CBOARD_PAT`, else the repo `tokenFile`, else `$CBOARD_PAT`;
-- copies the dependency-free kit into `.cboard/` (generated files, do not edit; rerun to update);
-- sets only `mcpServers.cboard` in `.mcp.json` and adds `cboard` plus two SessionStart hooks
-  (connection check and brief) to `.claude/settings.json`; other servers, hooks and keys are
-  untouched. If you edited the cboard entry yourself, `url` and `headersHelper` are kept (and
-  reported) unless they look generated or you pass `--server` (for `url`);
-- inserts a `<!-- cboard:start -->` block in `AGENTS.md`: short rules for any agent (orient with
-  ranked `query_graph`; link every new node with a specific relation such as `answers`,
-  `implements`, `tests`, `supports`; supersede the previous status node; real commit SHAs; read the
-  `warnings` of `submit_contribution`; `graph_guide`, `graph_health` and the `/mcp__cboard__orient` and
-  `/mcp__cboard__record` prompts) plus how to sync. Text outside the markers is never touched. Other
-  agents (Codex, Cursor) rely on this block;
-- installs the Claude Code skill `cboard-graph` at `.claude/skills/cboard-graph/SKILL.md`: the
-  orient, contribute, check-warnings, health-check workflow with a relation cheat-sheet and worked
-  `submit_contribution` examples. It carries a generated-file note with a content hash. Reruns
-  refresh a copy that is still unmodified; a copy you edited is kept and reported. `--no-skill`
-  skips it;
-- writes a marked `# cboard:start` ... `# cboard:end` block to `.gitattributes` that keeps the
-  generated files (`.cboard/**`, `.cboard.json`, `.mcp.json`, the skill) on LF, so Windows
-  `core.autocrlf` does not warn on `git add`. Lines outside the markers are never touched;
-- adds the token file to `.gitignore` and warns (exit 1 with `--strict`) if Git tracks it. It
-  never prints the token.
-
-`.cboard.json` is tracked, so it cannot send your token just anywhere: `tokenFile` must be a
-relative path inside the repository, `tokenEnv` must look like `CBOARD_*`, and a server other
-than the default hosted one is refused unless you trust it outside the repository by exporting
-`CBOARD_TRUSTED_SERVERS=<origin>[,<origin>]` (or `CBOARD_GRAPH_URL`). Non-local servers must use
-https. Note that `CBOARD_GRAPH_URL` is global: exporting it for local cboard development
-repoints the `.mcp.json` URL of every connected repository.
-
-The SessionStart brief ends its header with a one-line graph health summary when the server's
-`graph_health` tool reports gaps, for example `graph health: 12 unlinked knowledge nodes, 3 open
-items unchanged 7+ days; run graph_health for examples`. It is silent when nothing needs attention,
-when the server is too old to have the tool, and on any failure (short timeout; the hook never fails).
-
-Rerunning updates the kit (the new package version is recorded in `.cboard/package.json`) and
-changes nothing else when nothing changed. If a `CLAUDE.md` exists without an `@AGENTS.md` import,
-connect prints a one-line suggestion; it never edits `CLAUDE.md`. Browser login saves the token
-automatically. Manual tokens use the same file (see [The token](#the-token)).
-Code nodes sync with the same package, which reads `.cboard.json` and the repo token file itself:
-
-```sh
-npx @codyn06/cboard sync
-```
-
-Against a local development graph add the address: `npx @codyn06/cboard sync --server
-http://127.0.0.1:5394` (the token comes from `.local/cboard.pat`). This repository's `.cboard.json`
-names `.local/cboard-hosted.pat`, so the plain command syncs to the hosted graph here too.
-
-## Connect any agent
-
-Every agent other than Claude Code connects the same way: one URL per project, signed in with
-OAuth in the browser. No token file, no environment variable, no header.
-
-```text
-https://cboard.example.com/mcp/p/<project-id>
-```
-
-Run this in the repository to register the agents you use:
-
-```sh
-npx @codyn06/cboard connect --client gemini --client codex
-# values: gemini, agy, codex, cursor, vscode (repeat --client for several)
-```
-
-`connect` edits the agent configuration for you, including the global files in your home folder,
-and writes no token into any of them. At the end it checks each registration and prints one line
-per agent: `registered, signed in`, `registered, sign in: <step>` or `not registered: <reason>`.
-
-| Agent | What `connect` does | Your step |
-| --- | --- | --- |
-| Gemini CLI | Writes `.gemini/settings.json` (also makes Gemini read `AGENTS.md`) | In the repo run `gemini`, then type `/mcp auth cboard` |
-| Codex | Writes `.codex/config.toml` between `# cboard:begin` and `# cboard:end`, adds a marked trust block to `~/.codex/config.toml`, and runs `codex mcp login cboard` | Click the sign-in link; nothing else. Without a terminal, or with `--no-login`, it prints the command |
-| Cursor | Writes `.cursor/mcp.json` | Open the MCP list and sign in to cboard |
-| VS Code | Writes `.vscode/mcp.json` | Open the MCP list and sign in to cboard |
-| Antigravity | Runs `agy mcp add` (or edits `~/.gemini/config/mcp_config.json` when `agy` is not on PATH) | Run `agy`, open MCP Servers, select the server, choose Authenticate |
-
-On first use the agent asks you to sign in: it opens a link or prints one. A project URL does not
-answer without a sign-in. Pick the project the URL names and the scopes on the cboard consent page.
-These project files hold no secret, so you can commit them and teammates get the same setup. Each
-person still signs in once.
-
-Each project has its own URL, so one agent can work in several repositories on different
-projects. A sign-in for one project does not reach another; the server answers
-`401` on a project the app has not been approved for, and the agent asks you to sign in again.
-
-Codex reads `.codex/config.toml` only in trusted projects, so `connect` trusts the repository in
-`~/.codex/config.toml` (a block between `# cboard:begin trust` and `# cboard:end trust`; other content is
-never touched). An older global `[mcp_servers.cboard]` entry with `bearer_token_env_var` is no
-longer needed; the project entry wins and you can remove it.
-
-Antigravity keeps one global list: `connect` names the entry `cboard`, or `cboard-<repo folder>` when
-`cboard` already belongs to another project.
-
-If `.codex/config.toml` already has a `[mcp_servers.cboard]` table outside the cboard markers,
-delete it: TOML refuses a table defined twice.
-
-Troubleshooting:
-
-- The first call after the service has been idle can take up to a minute. The written configs
-  allow 90 seconds.
-- Wrong project: revoke the app under **Connected apps** beside **Agent tokens**, then sign in again.
-- Second project from the same app: if the consent page says the app is already approved, choose
-  to remove the earlier approvals, then start the sign-in again from the agent and pick the new
-  project. Your approvals for other projects stay in cboard, but the app may ask you to sign in
-  again for them; pick the same project as before.
-- The plain `/mcp` URL follows the app's newest approval, whichever project that was. Use the
-  project URL so each repository stays on its own project.
-- Session hooks and `cboard sync` still use the token file. OAuth only replaces the token for the
-  agent's MCP connection.
-
-This repository is connected the same way (`.cboard.json` also sets `releaseBranch` and
-`statusNodeFile`, which enable the release-lag line and a pinned status node in the brief).
-
+- **`graph unreachable`:** cboard is not running. Open it, or run `cboard serve`.
+- **Port 3847 is in use:** another cboard is already running, perhaps in the tray. Use that one, or run
+  `cboard serve --port <n>` and set `server` in `.cboard.json` to match.
+- **The agent has no cboard tools:** rerun `cboard setup`, then restart the agent. In Claude Code,
+  check `/mcp`.
+- **Wrong project:** check `projectId` in `.cboard.json`.
+- **`docs sync` or `issues sync` says the repository node is missing:** run `cboard sync` first.

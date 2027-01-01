@@ -1,21 +1,32 @@
+mod export;
+
+use crate::runtime::{copies, CopyStatus};
 use crate::{
+    agent_docs_view::AgentDocsView,
     api::{is_loopback_base_url, ApiClient, SessionInfo, WsEvent},
     canvas_view::{
         render_canvas_surface, CanvasViewportEvent, CanvasViewportView, LeftRailEvent,
         LeftRailView, ZoomBenchState,
     },
+    cli_tool::{self, keeper::Keeper},
     color_picker::{ColorPickerEvent, ColorPickerView},
+    device::device,
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
-    graph_view::{GraphView, OpenWorkspaceDoc, StartGraphSidebarResize},
+    graph_view::{
+        GraphDisplayChanged, GraphSeen, GraphView, OpenBoardElement, OpenWorkspaceDoc,
+        SavedGraphState, StartGraphSidebarResize,
+    },
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
+    lifecycle::{self, Place},
     modal_view::{new_modal_input, render_modal, AppModal},
     model::{
-        build_commands, filter_commands, is_refused_error, push_toast, remaining_spin_duration,
-        status_pill, step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
+        filter_commands, is_refused_error, push_toast, remaining_spin_duration, status_pill,
+        step_selection, CommandKind, ConnState, PillTone, ProjectEntry, ProjectScope,
         SettingsSection, SidebarState, Surface, Toast, ToastKind, REFRESH_SPIN_PERIOD, TOAST_SECS,
     },
-    notebooks_model::NotebookSelection,
+    narrow::SizeClass,
+    notebooks_model::{InkPresets, NotebookSelection},
     notebooks_view::{
         AlignCenter, AlignJustify, AlignLeft, AlignRight, DocBackspace, DocBottom, DocCopy, DocCut,
         DocDelete, DocDown, DocEnd, DocEnter, DocHome, DocLeft, DocPageDown, DocPageUp, DocPaste,
@@ -23,26 +34,33 @@ use crate::{
         DocSelectHome, DocSelectLeft, DocSelectPageDown, DocSelectPageUp, DocSelectRight,
         DocSelectTop, DocSelectUp, DocSelectWordLeft, DocSelectWordRight, DocShiftTab, DocTab,
         DocTop, DocUndo, DocUp, DocWordBackspace, DocWordDelete, DocWordLeft, DocWordRight,
-        FindInDoc, NotebookSelectionChanged, NotebooksView, OpenCiteTarget, ReplaceInDoc,
-        StartNotebooksSidebarResize, ToggleBold, ToggleCode, ToggleItalic, ToggleStats,
-        ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT, DOC_FIELD_CONTEXT,
+        FindInDoc, InkPresetsChanged, InkSession, InkSessionChanged, NotebookSelectionChanged,
+        NotebooksView, OpenCiteTarget, ReplaceInDoc, StartNotebooksSidebarResize, ToggleBold,
+        ToggleCode, ToggleItalic, ToggleStats, ToggleStrike, ToggleUnderline, DOCS_VIEW_CONTEXT,
+        DOC_FIELD_CONTEXT,
     },
     palette_view::{new_palette_input, render_palette},
     prefs::{save_prefs, AppPrefs, ThemePreference},
     scene::{
         color_meta_ops, create_node_ops, create_page_ops, created_nodes_from_reply,
-        created_page_id, delete_page_ops, field_ops, next_page_after_delete, next_page_title,
-        parse_paint_str, rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops,
-        CanvasTool, DesignPage, DesignScene, SceneOpsReply, SceneResponse,
+        created_page_id, delete_page_ops, next_page_after_delete, next_page_title, parse_paint_str,
+        rename_layer_ops, rename_page_ops, root_created_ids, text_edit_ops, CanvasTool, DesignPage,
+        DesignScene, GroupRefusal, SceneClip, SceneOpsReply, SceneResponse,
     },
     settings_view::{new_workspace_input, render_settings, SettingsViewProps},
-    share_view::{render_share, ShareState},
+    share_view::{
+        new_share_relay_admin_input, new_share_relay_url_input, render_share, validate_relay_url,
+        RelayAction, ShareState,
+    },
     theme::{apply_theme, hex, palette, AppThemeMode},
+    update::{CheckStatus, SelfUpdate, Updater},
 };
 use cboard_canvas::design::to_local;
 use cboard_canvas::{Aabb, Camera};
+use cboard_core::time::Timestamp;
 use cboard_core::{
-    scene::SceneOp,
+    component::is_virtual,
+    scene::{SceneOp, MAX_OPS_PER_CALL},
     undo::{CreatedNode, Pending, Replay, UndoHistory},
 };
 use gpui_kit::{
@@ -56,23 +74,28 @@ use gpui_kit::{
     },
     div,
     prelude::FluentBuilder as _,
-    px, quad, size, AnyElement, App, AppContext as _, BorderStyle, Bounds, Context, Entity,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent,
-    KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder, PathPromptOptions,
-    Pixels, Render, ScrollHandle, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window,
+    px, quad, size, AnyElement, AnyWindowHandle, App, AppContext as _, BorderStyle, Bounds,
+    Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
+    KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, ParentElement as _, PathBuilder,
+    PathPromptOptions, Pixels, PromptButton, PromptLevel, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _,
+    WeakEntity, Window,
 };
 use gpui_kit::{canvas, fill, point};
 use serde_json::{json, Value};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, VecDeque},
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::sync::mpsc;
+
+mod narrow_glue;
+mod phone;
+mod presence_glue;
 
 actions!(
     cboard_desktop_gpui,
@@ -84,6 +107,8 @@ actions!(
         ZoomOut,
         ZoomReset,
         ZoomFit,
+        PaletteNext,
+        PalettePrev,
         Undo,
         Redo,
         DeleteSelection,
@@ -94,16 +119,59 @@ actions!(
         NudgeLeftBig,
         NudgeRightBig,
         NudgeUpBig,
-        NudgeDownBig
+        NudgeDownBig,
+        CanvasSelectAll,
+        CanvasCopy,
+        CanvasPaste,
+        CanvasDuplicate,
+        CanvasGroup,
+        CanvasUngroup,
+        CanvasCreateComponent,
+        CanvasWrapStack,
+        CanvasToggleHidden,
+        CanvasToggleLocked,
+        PresentFrames,
+        Quit
     ]
 );
 
+mod archive;
+pub(crate) use archive::{export_row, import_button};
+mod canvas_features;
+mod components;
+mod css;
+mod docs_tabs;
+use docs_tabs::DocsTab;
+mod layout_glue;
+mod open;
+mod search;
+pub use open::Destination;
+mod present;
+mod restore;
+pub use present::Presented;
+mod styles;
+
+/// How far each paste or duplicate lands from what it was copied from.
+const PASTE_OFFSET: f64 = 16.0;
+
+/// Shapes copied on the canvas. They stay in the app: the system clipboard never sees them.
+struct CanvasClipboard {
+    project_id: String,
+    clip: SceneClip,
+    pastes: u32,
+}
+
 pub fn register_keybindings(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.defer(lifecycle::quit));
     cx.bind_keys([
+        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("ctrl-k", TogglePalette, None),
         KeyBinding::new("cmd-k", TogglePalette, None),
         KeyBinding::new("ctrl-\\", ToggleSidebars, None),
         KeyBinding::new("cmd-\\", ToggleSidebars, None),
+        KeyBinding::new("tab", PaletteNext, Some("CommandPalette")),
+        KeyBinding::new("shift-tab", PalettePrev, Some("CommandPalette")),
         KeyBinding::new("escape", CloseOverlay, None),
         KeyBinding::new("ctrl-=", ZoomIn, Some("CanvasWorkspace")),
         KeyBinding::new("ctrl-+", ZoomIn, Some("CanvasWorkspace")),
@@ -221,6 +289,27 @@ pub fn register_keybindings(cx: &mut App) {
         KeyBinding::new("cmd-shift-r", AlignRight, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("ctrl-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
         KeyBinding::new("cmd-shift-j", AlignJustify, Some(DOCS_VIEW_CONTEXT)),
+        KeyBinding::new("ctrl-a", CanvasSelectAll, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-a", CanvasSelectAll, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-c", CanvasCopy, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-c", CanvasCopy, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-v", CanvasPaste, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-v", CanvasPaste, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-d", CanvasDuplicate, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-d", CanvasDuplicate, Some("CanvasWorkspace")),
+        KeyBinding::new("shift-a", CanvasWrapStack, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-g", CanvasGroup, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-g", CanvasGroup, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-g", CanvasUngroup, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-alt-k", CanvasCreateComponent, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-alt-k", CanvasCreateComponent, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-h", CanvasToggleHidden, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-shift-l", CanvasToggleLocked, Some("CanvasWorkspace")),
+        KeyBinding::new("ctrl-alt-enter", PresentFrames, Some("CanvasWorkspace")),
+        KeyBinding::new("cmd-alt-enter", PresentFrames, Some("CanvasWorkspace")),
         KeyBinding::new("delete", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("backspace", DeleteSelection, Some("CanvasWorkspace")),
         KeyBinding::new("left", NudgeLeft, Some("CanvasWorkspace")),
@@ -243,9 +332,21 @@ pub struct LaunchConfig {
     pub initial_prefs: AppPrefs,
     pub initial_project: Option<String>,
     pub initial_surface: Option<Surface>,
+    /// The surface to show once the last active project is open again.
+    pub restore_surface: Option<Surface>,
     pub initial_theme_override: Option<ThemePreference>,
     pub bench_zoom_steps: Option<usize>,
     pub bench_out: Option<PathBuf>,
+    /// Where to ask for the latest release; None never asks.
+    pub update_url: Option<String>,
+    /// Set when this copy can replace itself; else the Update button opens the download page.
+    pub self_update: Option<SelfUpdate>,
+    /// The `cboard` command this app came with, and where to install it.
+    pub cli_tool: Option<cli_tool::Places>,
+    /// How the daily database copy of the embedded server is doing.
+    pub copies: Option<CopyStatus>,
+    /// Said when the window opens after a copy of the database was restored.
+    pub restored: Option<String>,
 }
 
 impl Default for LaunchConfig {
@@ -258,9 +359,15 @@ impl Default for LaunchConfig {
             initial_prefs: AppPrefs::default(),
             initial_project: None,
             initial_surface: None,
+            restore_surface: None,
             initial_theme_override: None,
             bench_zoom_steps: None,
             bench_out: None,
+            update_url: None,
+            self_update: None,
+            cli_tool: None,
+            copies: None,
+            restored: None,
         }
     }
 }
@@ -308,16 +415,30 @@ enum AppEvent {
     },
     ShareMembers {
         project_id: String,
+        gen: u64,
         result: Result<(Option<String>, Vec<crate::api::Member>), String>,
     },
     ShareVisibility {
         project_id: String,
+        gen: u64,
         result: Result<String, String>,
     },
     ShareSync {
         project_id: String,
+        gen: u64,
         result: Result<crate::api::SyncInfo, String>,
     },
+    ShareRelayUpdated {
+        project_id: String,
+        gen: u64,
+        result: Result<crate::api::SyncInfo, String>,
+    },
+    ShareRelayRevoked {
+        project_id: String,
+        gen: u64,
+        result: Result<crate::api::RevokeReply, String>,
+    },
+    ProjectJoined(Result<String, String>),
     ProjectArchived {
         id: String,
         archived: bool,
@@ -369,19 +490,46 @@ struct QueuedSceneWrite {
     ops: Vec<SceneOp>,
     kind: WriteKind,
     optimistically_applied: bool,
+    built: Option<BuiltScene>,
+}
+
+/// An optimistic scene with the one it was built from. When the latter is still the confirmed
+/// scene at the reply, the former is the new one: such a write creates nothing.
+type BuiltScene = (Arc<DesignScene>, Arc<DesignScene>);
+
+/// How long a closing window waits for its last writes before it asks.
+const CLOSE_WAIT: Duration = Duration::from_secs(5);
+const COPIES_POLL: Duration = Duration::from_secs(10);
+const CLOSE_POLL: Duration = Duration::from_millis(25);
+/// How long writes may take when the system ends the app; Windows allows it about five seconds.
+const EXIT_WAIT: Duration = Duration::from_secs(1);
+
+/// Where a switch that would drop typed text goes.
+enum LeaveTo {
+    Project(String),
+    Home,
+    Page(String),
 }
 
 pub struct CboardApp {
     focus_handle: FocusHandle,
     connect_live: bool,
     prefs: AppPrefs,
+    /// The custom ink of Notebooks and of Annotate.
+    ink_session: InkSession,
+    annotate_ink_session: InkSession,
     prefs_path: Option<PathBuf>,
+    updater: Entity<Updater>,
+    cli_keeper: Option<Entity<Keeper>>,
     theme_pref: ThemePreference,
     theme_mode: AppThemeMode,
     surface: Surface,
     server_url: String,
     embedded_server: bool,
     data_dir: Option<PathBuf>,
+    copies: Option<CopyStatus>,
+    /// The last copy and error last drawn.
+    copies_seen: (Option<Timestamp>, Option<String>),
     api: Option<Arc<ApiClient>>,
     event_tx: mpsc::UnboundedSender<AppEvent>,
 
@@ -389,6 +537,8 @@ pub struct CboardApp {
     projects_loading: bool,
     projects_spin_started: Option<Instant>,
     projects_spin_gen: u64,
+    /// A project file is being imported.
+    importing: bool,
     projects_spin_stop_task: Option<Task<()>>,
     projects_error: Option<String>,
     project_scope: ProjectScope,
@@ -397,20 +547,25 @@ pub struct CboardApp {
     notebooks: Option<Entity<NotebooksView>>,
     /// The Documents tab's own typed documents ("My documents"), next to the workspace files.
     user_docs: Option<Entity<NotebooksView>>,
-    /// Whether the Documents tab shows "My documents" rather than workspace files.
-    docs_mine: bool,
+    /// Document views that were left with a write still running.
+    leaving_docs: Vec<WeakEntity<NotebooksView>>,
+    /// The list the Documents tab shows.
+    docs_tab: DocsTab,
+    agent_docs: Option<Entity<AgentDocsView>>,
     /// A notebook (false) or document (true) to create once its view exists.
     pending_create: Option<bool>,
+    /// An export chosen in the palette, for its tab once that can read what is exported.
+    pending_export: Option<CommandKind>,
     user_doc_selection: NotebookSelection,
     /// The open notebook and page, kept here so they survive leaving the Notebooks surface.
     notebook_selection: NotebookSelection,
     /// A scene every new Notebooks view starts from when there is no server (tests).
-    notebooks_seed: Option<cboard_web::model::SceneResponse>,
+    notebooks_seed: Option<cboard_notes::model::SceneResponse>,
     jump: Option<String>,
     open_doc_path: Option<String>,
     search_input: Entity<InputState>,
-    search_query: String,
     pending_restore_project: Option<String>,
+    restore_surface: Option<Surface>,
 
     active_project_id: Option<String>,
     active_page_id: Option<String>,
@@ -430,22 +585,55 @@ pub struct CboardApp {
     next_nudge_group_id: u64,
     write_queue: VecDeque<QueuedSceneWrite>,
     in_flight_write: Option<u64>,
+    in_flight_write_target: Option<(String, String)>,
+    /// Whether the write in flight creates layers. Those are not on the canvas until it is saved.
+    in_flight_creates: bool,
+    /// Whether it also puts existing layers in a new one, which changes what their x and y mean.
+    in_flight_regroups: bool,
+    in_flight_built: Option<BuiltScene>,
     next_write_id: u64,
     pending_ws_refetch: bool,
+    /// The newest revision a change message named that `seen` may not cover (#453).
+    pending_changed: Option<u64>,
+    /// The scene's revision that `confirmed_scene` covers, when known.
+    seen: Option<u64>,
+    /// A main component to select once the page it is on has loaded.
+    pending_main: Option<String>,
+    /// A page and layer asked for that the scene, not read yet, may bring.
+    pending_place: Option<(String, Option<String>)>,
+    /// The note to open once its view exists (the next render).
+    pending_note: Option<Destination>,
     next_client_seq: u64,
+    canvas_clipboard: Option<CanvasClipboard>,
     conn: ConnState,
     ws_generation: u64,
     scene_generation: u64,
+    /// Generation of the scene read in flight. A change that arrives during it waits for it.
+    scene_read: Option<u64>,
+    /// Scene reads started.
+    #[cfg(test)]
+    scene_reads: usize,
 
     sidebar: SidebarState,
     sidebar_drag: Option<SidebarDrag>,
+    presenting: Option<present::Presentation>,
+    narrow: crate::narrow::Panels,
+    sheet: Option<crate::sheet::Sheet<phone::PhoneSheet>>,
+    /// Where Settings goes back to.
+    before_settings: Surface,
+    #[cfg(any(test, feature = "test-seams"))]
+    insets_for_test: Option<gpui_kit::WindowInsets>,
 
     palette_open: bool,
     palette_input: Entity<InputState>,
+    palette_scroll: ScrollHandle,
     palette_query: String,
     palette_index: usize,
+    palette_search: search::PaletteSearch,
+    saved_graph_state: Option<SavedGraphState>,
 
     modal: Option<AppModal>,
+    restore_dialog: Option<restore::RestoreDialog>,
     modal_input: Entity<InputState>,
     modal_busy: bool,
     modal_error: Option<String>,
@@ -465,6 +653,13 @@ pub struct CboardApp {
     mcp_copied: bool,
     toasts: Vec<Toast>,
     share: Option<ShareState>,
+    share_gen: u64,
+    share_relay_gen: u64,
+    share_auto_relay_url: Option<String>,
+    share_relay_url_input: Entity<InputState>,
+    share_relay_admin_input: Entity<InputState>,
+    pending_share_relay_url_init: Option<String>,
+    pending_share_relay_admin_clear: bool,
     next_toast_id: u64,
     /// The session's principal id; Home's Owned and Shared filters compare it with project owners.
     session_principal: String,
@@ -473,12 +668,36 @@ pub struct CboardApp {
 
     left_rail_renders: Rc<Cell<usize>>,
 
+    presence: presence_glue::PresenceState,
+
+    /// The window was asked to close and waits for the last writes, or for the user's answer.
+    closing: bool,
+    window: AnyWindowHandle,
+    /// The user is being asked whether to leave a project that does not take what they typed.
+    asking_to_leave: bool,
+    /// How many failed writes the UI has dealt with; a closing window asks about any after these.
+    failures_seen: usize,
+
     _subscriptions: Vec<Subscription>,
 }
 
 impl Focusable for CboardApp {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+/// Whether a write puts existing layers in one that it creates.
+fn regroups(ops: &[SceneOp]) -> bool {
+    ops.iter().any(|op| matches!(op, SceneOp::Create { .. }))
+        && ops.iter().any(|op| matches!(op, SceneOp::Move { .. }))
+}
+
+fn places_layers(op: &SceneOp) -> bool {
+    match op {
+        SceneOp::Move { .. } => true,
+        SceneOp::SetMeta { key, .. } => ["x", "y", "w", "h"].contains(&key.as_str()),
+        _ => false,
     }
 }
 
@@ -498,10 +717,11 @@ impl CboardApp {
         let palette_input = new_palette_input(window, cx);
         let modal_input = new_modal_input(window, cx);
         let workspace_input = new_workspace_input(window, cx);
+        let share_relay_url_input = new_share_relay_url_input(window, cx);
+        let share_relay_admin_input = new_share_relay_admin_input(window, cx);
 
-        let sub_search = cx.subscribe(&search_input, |this, input, event: &InputEvent, cx| {
+        let sub_search = cx.subscribe(&search_input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                this.search_query = input.read(cx).value().to_string();
                 cx.notify();
             }
         });
@@ -512,6 +732,8 @@ impl CboardApp {
                     InputEvent::Change => {
                         this.palette_query = input.read(cx).value().to_string();
                         this.palette_index = 0;
+                        this.palette_scroll.scroll_to_item(0);
+                        this.search_palette(cx);
                         cx.notify();
                     }
                     InputEvent::PressEnter { .. } if this.palette_open => {
@@ -543,10 +765,39 @@ impl CboardApp {
                 this.submit_workspace_edit(None, cx);
             }
         });
+        let sub_share_url =
+            cx.subscribe(&share_relay_url_input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(st) = this.share.as_mut() {
+                        if st.relay_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                }
+            });
+        let sub_share_admin = cx.subscribe(
+            &share_relay_admin_input,
+            |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    if let Some(st) = this.share.as_mut() {
+                        if st.relay_error.take().is_some() {
+                            cx.notify();
+                        }
+                    }
+                }
+            },
+        );
 
         let sub_appearance = cx.observe_window_appearance(window, |this, window, cx| {
             if this.theme_pref == ThemePreference::System {
                 this.apply_resolved_theme(Some(window), cx);
+            }
+        });
+
+        // Alt let go in another window is never reported here.
+        let sub_active = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.viewport.update(cx, |vp, cx| vp.set_alt(false, cx));
             }
         });
 
@@ -564,6 +815,24 @@ impl CboardApp {
                 }
             }
         });
+
+        let updater = Updater::shared(
+            config.update_url.clone(),
+            config.self_update.clone(),
+            prefs.check_for_updates,
+            cx,
+        );
+        let sub_updater = cx.observe(&updater, |_, _, cx| cx.notify());
+
+        let cli_keeper = Keeper::shared(config.cli_tool.clone(), prefs.cli_tool.clone(), cx);
+        let sub_keeper = cli_keeper.as_ref().map(|keeper| {
+            cx.observe(keeper, |this, _, cx| {
+                this.remember_cli_tool(cx);
+                cx.notify();
+            })
+        });
+
+        crate::touch_input::set_draw_with_finger(cx, prefs.draw_with_finger);
 
         let (event_tx, mut event_rx) = mpsc::unbounded_channel();
         let api = if connect_live {
@@ -655,8 +924,47 @@ impl CboardApp {
             InspectorEvent::ClearColor { node_id, target } => {
                 this.clear_layer_color(node_id, *target, cx);
             }
+            InspectorEvent::ToggleHidden { node_id } => {
+                let ids = [node_id.clone()];
+                this.toggle_layer_flag(&ids, crate::scene::Flag::Hidden, cx);
+            }
+            InspectorEvent::Component(action) => {
+                this.run_component_action(action.clone(), cx);
+            }
+            InspectorEvent::CopyCss => {
+                this.copy_layer_css(cx);
+            }
+            InspectorEvent::ToggleColumns { node_id } => {
+                this.toggle_frame_columns(node_id, cx);
+            }
+            InspectorEvent::ToggleGrid { node_id } => {
+                this.toggle_frame_grid(node_id, cx);
+            }
+            InspectorEvent::SetFrameSize { node_id, w, h } => {
+                this.set_frame_size(node_id, *w, *h, cx);
+            }
+            InspectorEvent::Style {
+                node_id,
+                slot,
+                action,
+            } => {
+                this.commit_style(node_id, *slot, action, cx);
+            }
             InspectorEvent::DeleteSelection => {
                 this.delete_selected_layers(cx);
+            }
+            InspectorEvent::SetLink { node_id, target } => {
+                this.set_layer_link(node_id, target.as_deref(), cx);
+            }
+            InspectorEvent::SetLayout {
+                node_id,
+                key,
+                value,
+            } => {
+                this.set_layer_layout(node_id, key, value.clone(), cx);
+            }
+            InspectorEvent::ShowFrame { id } => {
+                this.zoom_to_layer_from_rail(id, cx);
             }
         });
 
@@ -664,25 +972,40 @@ impl CboardApp {
             this.handle_color_picker_event(ev, cx);
         });
 
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |app, cx| app.request_close(window, cx))
+                .unwrap_or(true)
+        });
+
         let sidebar = prefs.sidebar_state();
+        let presence = presence_glue::PresenceState::new(&viewport, theme_mode, cx);
 
         let mut app = Self {
+            presence,
             focus_handle,
             connect_live,
             prefs,
+            ink_session: InkSession::default(),
+            annotate_ink_session: InkSession::default(),
             prefs_path: config.prefs_path,
+            updater,
+            cli_keeper,
             theme_pref,
             theme_mode,
             surface: initial_surface,
             server_url: config.server_url,
             embedded_server: config.embedded_server,
             data_dir: config.data_dir,
+            copies: config.copies,
+            copies_seen: (None, None),
             api,
             event_tx,
             projects: Vec::new(),
             projects_loading: false,
             projects_spin_started: None,
             projects_spin_gen: 0,
+            importing: false,
             projects_spin_stop_task: None,
             projects_error: None,
             project_scope: ProjectScope::All,
@@ -690,17 +1013,20 @@ impl CboardApp {
             docs: None,
             notebooks: None,
             user_docs: None,
+            leaving_docs: Vec::new(),
             // Documents opens on the user's own documents; the Workspace tab is one click away.
-            docs_mine: true,
+            docs_tab: DocsTab::Mine,
+            agent_docs: None,
             pending_create: None,
+            pending_export: None,
             user_doc_selection: NotebookSelection::default(),
             notebook_selection: NotebookSelection::default(),
             notebooks_seed: None,
             jump: None,
             open_doc_path: None,
             search_input,
-            search_query: String::new(),
             pending_restore_project,
+            restore_surface: config.restore_surface,
             active_project_id: initial_project.clone(),
             active_page_id: None,
             pages: Vec::new(),
@@ -719,9 +1045,19 @@ impl CboardApp {
             next_nudge_group_id: 0,
             write_queue: VecDeque::new(),
             in_flight_write: None,
+            in_flight_write_target: None,
+            in_flight_creates: false,
+            in_flight_regroups: false,
+            in_flight_built: None,
             next_write_id: 0,
             pending_ws_refetch: false,
+            pending_changed: None,
+            seen: None,
+            pending_main: None,
+            pending_place: None,
+            pending_note: None,
             next_client_seq: 0,
+            canvas_clipboard: None,
             conn: if connect_live {
                 ConnState::Connecting
             } else {
@@ -729,13 +1065,26 @@ impl CboardApp {
             },
             ws_generation: 0,
             scene_generation: 0,
+            scene_read: None,
+            #[cfg(test)]
+            scene_reads: 0,
             sidebar,
             sidebar_drag: None,
+            presenting: None,
+            narrow: Default::default(),
+            sheet: None,
+            before_settings: Surface::Home,
+            #[cfg(any(test, feature = "test-seams"))]
+            insets_for_test: None,
             palette_open: false,
             palette_input,
+            palette_scroll: ScrollHandle::new(),
             palette_query: String::new(),
             palette_index: 0,
+            palette_search: Default::default(),
+            saved_graph_state: None,
             modal: None,
+            restore_dialog: None,
             modal_input,
             modal_busy: false,
             modal_error: None,
@@ -754,23 +1103,45 @@ impl CboardApp {
             mcp_copied: false,
             toasts: Vec::new(),
             share: None,
+            share_gen: 0,
+            share_relay_gen: 0,
+            share_auto_relay_url: None,
+            share_relay_url_input,
+            share_relay_admin_input,
+            pending_share_relay_url_init: None,
+            pending_share_relay_admin_clear: false,
             next_toast_id: 0,
             session_principal: String::new(),
             edit_refused: false,
             left_rail_renders,
+            closing: false,
+            window: window.window_handle(),
+            asking_to_leave: false,
+            failures_seen: 0,
             _subscriptions: vec![
                 sub_search,
                 sub_palette,
                 sub_modal,
                 sub_ws,
+                sub_share_url,
+                sub_share_admin,
                 sub_appearance,
                 sub_bounds,
+                sub_active,
                 sub_rail,
                 sub_viewport,
                 sub_inspector,
                 sub_picker,
+                sub_updater,
             ],
         };
+        app._subscriptions.extend(sub_keeper);
+        // It may have finished while there was no window.
+        app.remember_cli_tool(cx);
+        app.watch_copies(cx);
+        if let Some(message) = config.restored {
+            app.toast(ToastKind::Success, message, cx);
+        }
 
         if connect_live {
             if app.api.is_none() {
@@ -783,6 +1154,7 @@ impl CboardApp {
                     let target_surface = initial_surface;
                     app.open_project(pid, Some(window), cx);
                     app.surface = target_surface;
+                    app.maybe_flush_ws_refetch(cx);
                 }
             }
         }
@@ -813,12 +1185,14 @@ impl CboardApp {
     /// Writes what My documents has not saved yet, before its view goes away.
     /// A write still in flight keeps the view alive until it lands, so edits made meanwhile are
     /// sent by its follow-up write.
-    fn flush_user_docs(&self, cx: &mut Context<Self>) {
+    fn flush_user_docs(&mut self, cx: &mut Context<Self>) {
         let Some(view) = self.user_docs.clone() else {
             return;
         };
-        view.update(cx, |v, cx| v.ed_flush(cx));
+        view.update(cx, |v, cx| v.commit_all(cx));
         if view.read(cx).unsaved() {
+            self.leaving_docs.retain(|v| v.upgrade().is_some());
+            self.leaving_docs.push(view.downgrade());
             cx.spawn(async move |_, cx| {
                 // shortcut: gives up after a minute; a server that never answers loses the edits.
                 for _ in 0..300 {
@@ -834,10 +1208,241 @@ impl CboardApp {
         }
     }
 
+    /// Whether the window may close now. If something is not saved yet, saves it and closes the
+    /// window when that is done; asks the user when a save fails or takes too long.
+    pub fn request_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        self.note_failures(cx);
+        self.commit_unsaved(cx);
+        // In this order: a write counts as failed before it stops counting as in flight.
+        if !self.unsaved(cx) && !self.lost_work(cx) {
+            return true;
+        }
+        self.closing = true;
+        cx.spawn_in(window, async move |this, cx| {
+            let mut waited = Duration::ZERO;
+            let saved = loop {
+                cx.background_executor().timer(CLOSE_POLL).await;
+                waited += CLOSE_POLL;
+                let Ok((busy, lost)) = this.update(cx, |app, cx| {
+                    if !app.unsaved(cx) {
+                        // Typed while the earlier edits were being written.
+                        app.commit_unsaved(cx);
+                    }
+                    (app.unsaved(cx), app.lost_work(cx))
+                }) else {
+                    return;
+                };
+                if lost || waited >= CLOSE_WAIT {
+                    break false;
+                }
+                if !busy {
+                    break true;
+                }
+            };
+            let close = saved || {
+                let Ok(answer) = cx.update(|window, cx| {
+                    window.prompt(
+                        PromptLevel::Warning,
+                        "Some changes are not saved",
+                        Some("cboard could not save your last changes. If you close now, they may be lost."),
+                        &[
+                            PromptButton::cancel("Keep open"),
+                            PromptButton::new("Close anyway"),
+                        ],
+                        cx,
+                    )
+                }) else {
+                    return;
+                };
+                answer.await == Ok(1)
+            };
+            let _ = this.update_in(cx, |app, window, cx| {
+                app.closing = false;
+                if close {
+                    window.remove_window();
+                } else {
+                    lifecycle::quit_cancelled(cx);
+                }
+            });
+        })
+        .detach();
+        false
+    }
+
+    /// Sends what is typed and not saved yet, on every surface.
+    fn commit_unsaved(&mut self, cx: &mut Context<Self>) {
+        for view in [self.notebooks.clone(), self.user_docs.clone()]
+            .into_iter()
+            .flatten()
+        {
+            view.update(cx, |v, cx| v.commit_all(cx));
+        }
+        self.flush_pending_canvas_edits(cx);
+    }
+
+    /// The system ends the app now: sends what is typed and gives the server a moment to take it.
+    pub fn save_before_exit(&mut self, cx: &mut Context<Self>) {
+        self.commit_unsaved(cx);
+        for view in self.notes_views().collect::<Vec<_>>() {
+            view.update(cx, |v, cx| v.save_before_exit(cx));
+        }
+        let deadline = Instant::now() + EXIT_WAIT;
+        while self.api.as_ref().is_some_and(|a| a.writes_in_flight() > 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// The window was asked to close and is still saving or asking.
+    pub fn is_closing(&self) -> bool {
+        self.closing
+    }
+
+    /// Where a window opened later should start.
+    pub fn place(&self) -> Place {
+        Place {
+            prefs: self.prefs.clone(),
+            project: self.active_project_id.clone(),
+            surface: self.surface,
+        }
+    }
+
+    pub(crate) fn set_check_for_updates(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.check_for_updates = on;
+        self.persist_prefs();
+        self.updater.update(cx, |u, cx| u.set_auto(on, cx));
+        cx.notify();
+    }
+
+    /// Saves which `cboard` command to keep up to date, as the keeper has it.
+    fn remember_cli_tool(&mut self, cx: &App) {
+        if let Some(keeper) = &self.cli_keeper {
+            let kept = keeper.read(cx).kept();
+            if self.prefs.cli_tool.as_deref() != kept {
+                self.prefs.cli_tool = kept.map(Path::to_owned);
+                self.persist_prefs();
+            }
+        }
+    }
+
+    pub(crate) fn set_cli_tool(&mut self, on: bool, cx: &mut Context<Self>) {
+        if let Some(keeper) = &self.cli_keeper {
+            keeper.update(cx, |k, cx| k.set_on(on, cx));
+            self.remember_cli_tool(cx);
+        }
+    }
+
+    pub fn set_draw_with_finger(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.draw_with_finger = on;
+        crate::touch_input::set_draw_with_finger(cx, on);
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    pub fn set_close_to_tray(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.prefs.close_to_tray = on;
+        self.persist_prefs();
+        cx.notify();
+    }
+
+    /// Stops a switch that would drop text the project does not take now, and asks the user about
+    /// it. The switch happens after that if they want it.
+    fn ask_before_leaving(&mut self, refused: bool, to: LeaveTo, cx: &mut Context<Self>) -> bool {
+        if !refused || self.active_project_id.is_none() {
+            return false;
+        }
+        if self.asking_to_leave {
+            return true;
+        }
+        self.asking_to_leave = true;
+        let window = self.window;
+        cx.spawn(async move |this, cx| {
+            let answer = window.update(cx, |_, window, cx| {
+                window.prompt(
+                    PromptLevel::Warning,
+                    "Some changes are not saved",
+                    Some("This project takes no changes right now, so cboard cannot save what you typed. If you switch, it will be lost."),
+                    &[
+                        PromptButton::cancel("Stay"),
+                        PromptButton::new("Switch anyway"),
+                    ],
+                    cx,
+                )
+            });
+            let leave = match answer {
+                Ok(answer) => answer.await == Ok(1),
+                Err(_) => false,
+            };
+            let _ = this.update(cx, |app, cx| {
+                app.asking_to_leave = false;
+                if leave {
+                    match to {
+                        LeaveTo::Project(id) => app.open_project_now(id, None, cx),
+                        LeaveTo::Home => app.switch_surface_now(Surface::Home, None, cx),
+                        LeaveTo::Page(id) => app.switch_page_now(id, cx),
+                    }
+                } else {
+                    app.pending_main = None;
+                }
+            });
+        })
+        .detach();
+        true
+    }
+
+    /// Typed on the canvas or in the inspector, in a project that does not take edits now.
+    fn canvas_edits_refused(&self, cx: &App) -> bool {
+        !self.is_canvas_editable()
+            && (self.viewport.read(cx).has_unsaved_text(cx)
+                || self.inspector.read(cx).has_unsaved_fields())
+    }
+
+    /// The same, on any surface.
+    fn edits_refused(&self, cx: &App) -> bool {
+        self.canvas_edits_refused(cx) || self.notes_views().any(|v| v.read(cx).edits_refused(cx))
+    }
+
+    /// Notebooks, My documents, and documents left while a write was on its way.
+    fn notes_views(&self) -> impl Iterator<Item = Entity<NotebooksView>> + '_ {
+        [&self.notebooks, &self.user_docs]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(self.leaving_docs.iter().filter_map(|v| v.upgrade()))
+    }
+
+    /// Something will not be saved by waiting for it.
+    fn lost_work(&self, cx: &App) -> bool {
+        self.failed_writes() != self.failures_seen || self.edits_refused(cx)
+    }
+
+    /// With nothing pending, every failure so far has reached the UI. While something is, the
+    /// newest one may not have: the network thread counts it first.
+    fn note_failures(&mut self, cx: &App) {
+        if !self.closing && !self.unsaved(cx) {
+            self.failures_seen = self.failed_writes();
+        }
+    }
+
+    fn unsaved(&self, cx: &App) -> bool {
+        self.is_write_pending()
+            || self.edits_refused(cx)
+            || self.api.as_ref().is_some_and(|a| a.writes_in_flight() > 0)
+            || self.notes_views().any(|v| v.read(cx).unsaved())
+    }
+
+    fn failed_writes(&self) -> usize {
+        self.api.as_ref().map_or(0, |a| a.failed_writes())
+    }
+
     /// Starts the next Notebooks view from `scene` instead of a server read (tests).
     pub fn seed_notebooks_for_test(
         &mut self,
-        scene: cboard_web::model::SceneResponse,
+        scene: cboard_notes::model::SceneResponse,
         cx: &mut Context<Self>,
     ) {
         self.notebooks = None;
@@ -893,7 +1498,7 @@ impl CboardApp {
     /// Whether the Documents tab shows the user's own documents (the default) and not the
     /// workspace files.
     pub fn docs_mine(&self) -> bool {
-        self.docs_mine
+        self.docs_tab == DocsTab::Mine
     }
 
     pub fn user_docs_view(&self) -> Option<&Entity<NotebooksView>> {
@@ -1006,12 +1611,41 @@ impl CboardApp {
         self.workspace_editing
     }
 
+    /// Gives a new notebooks view the saved ink sizes and saves the ones changed in it. Once per
+    /// view: on every render it would overwrite a slider being dragged.
+    /// `sizes` picks the prefs this view owns: Notebooks and Annotate each have their own.
+    fn give_ink_presets(
+        &mut self,
+        view: &Entity<NotebooksView>,
+        sizes: fn(&mut AppPrefs) -> &mut InkPresets,
+        session: fn(&mut Self) -> &mut InkSession,
+        cx: &mut Context<Self>,
+    ) {
+        let left = session(self).clone();
+        view.update(cx, |v, cx| v.set_ink_session(left, cx));
+        cx.subscribe(view, move |this, _, ev: &InkSessionChanged, _| {
+            *session(this) = ev.0.clone();
+        })
+        .detach();
+        let saved = *sizes(&mut self.prefs);
+        view.update(cx, |v, cx| v.set_ink_presets(saved, cx));
+        cx.subscribe(view, move |this, _, ev: &InkPresetsChanged, _| {
+            *sizes(&mut this.prefs) = ev.0;
+            this.persist_prefs();
+        })
+        .detach();
+    }
+
+    pub fn updater(&self) -> &Entity<Updater> {
+        &self.updater
+    }
+
     fn persist_prefs(&self) {
         let Some(path) = &self.prefs_path else {
             return;
         };
         if let Err(e) = save_prefs(path, &self.prefs) {
-            eprintln!("cboard-desktop-gpui: failed to save prefs: {e}");
+            cboard_core::log_error!("cboard-desktop-gpui: failed to save prefs: {e}");
         }
     }
 
@@ -1084,6 +1718,9 @@ impl CboardApp {
                         .any(|p| p.id == restore_id && !p.archived)
                     {
                         self.open_project(restore_id, None, cx);
+                        if let Some(surface) = self.restore_surface.take() {
+                            self.switch_surface(surface, None, cx);
+                        }
                     } else {
                         self.prefs.last_active_project = None;
                         self.persist_prefs();
@@ -1104,13 +1741,23 @@ impl CboardApp {
                 requested_root,
                 result,
             } => {
+                if self.scene_read == Some(gen) {
+                    self.scene_read = None;
+                }
                 if gen != self.scene_generation
                     || self.active_project_id.as_deref() != Some(project_id.as_str())
                 {
+                    self.maybe_flush_ws_refetch(cx);
                     return;
                 }
                 let had_scene = self.scene.is_some();
-                if had_scene && (self.is_write_pending() || self.viewport.read(cx).is_dragging()) {
+                let pending_for_target = self.has_pending_write_for(
+                    &project_id,
+                    requested_root.as_deref().or(self.active_page_id.as_deref()),
+                );
+                if (had_scene && (self.is_write_pending() || self.viewport.read(cx).is_dragging()))
+                    || pending_for_target
+                {
                     self.pending_ws_refetch = true;
                     return;
                 }
@@ -1125,11 +1772,18 @@ impl CboardApp {
                         );
                     }
                     Err(err) => {
+                        self.pending_main = None;
+                        self.pending_place = None;
                         self.viewport.update(cx, |vp, cx| {
                             vp.set_loading(false, cx);
                             vp.set_error(Some(err), cx);
                         });
                     }
+                }
+                self.maybe_flush_ws_refetch(cx);
+                // It parks itself again if its target is still unknown and a read is coming.
+                if let Some((page, layer)) = self.pending_place.take() {
+                    self.open_canvas_place(page, layer, cx);
                 }
             }
             AppEvent::Ws(gen, ws_ev) => {
@@ -1148,27 +1802,33 @@ impl CboardApp {
                                 graph.update(cx, |g, cx| g.refresh(cx));
                             }
                             if let Some(notebooks) = &self.notebooks {
-                                notebooks.update(cx, |n, cx| n.refresh(cx));
+                                notebooks.update(cx, |n, cx| n.reconnected(cx));
                             }
+                            // The server may have started again.
+                            self.seen = None;
                             self.pending_ws_refetch = true;
                             self.maybe_flush_ws_refetch(cx);
                         }
+                    }
+                    // Cursors move often: only what they change is drawn again.
+                    WsEvent::Presence(msg) => {
+                        self.receive_presence(msg, cx);
+                        return;
                     }
                     WsEvent::GraphChanged => {
                         if let Some(graph) = &self.graph {
                             graph.update(cx, |g, cx| g.refresh(cx));
                         }
                     }
-                    WsEvent::SceneChanged => {
+                    WsEvent::SceneChanged(revision) => {
                         if let Some(notebooks) = &self.notebooks {
-                            notebooks.update(cx, |n, cx| n.refresh(cx));
+                            notebooks.update(cx, |n, cx| n.changed(revision, cx));
                         }
-                        if self.is_write_pending() || self.viewport.read(cx).is_dragging() {
-                            self.pending_ws_refetch = true;
-                        } else if let Some(pid) = self.active_project_id.clone() {
-                            let root = self.active_page_id.clone();
-                            self.fetch_scene_for(&pid, root, false, cx);
+                        match revision {
+                            Some(r) => self.pending_changed = self.pending_changed.max(Some(r)),
+                            None => self.pending_ws_refetch = true,
                         }
+                        self.maybe_flush_ws_refetch(cx);
                     }
                 }
             }
@@ -1238,7 +1898,29 @@ impl CboardApp {
                     }
                 }
             }
-            AppEvent::ShareMembers { project_id, result } => {
+            AppEvent::ProjectJoined(res) => {
+                self.modal_busy = false;
+                match res {
+                    Ok(pid) => {
+                        self.modal = None;
+                        self.modal_error = None;
+                        self.pending_root_focus = true;
+                        self.refresh_projects(cx);
+                        self.open_project(pid, None, cx);
+                    }
+                    Err(e) => {
+                        self.modal_error = Some(e);
+                    }
+                }
+            }
+            AppEvent::ShareMembers {
+                project_id,
+                gen,
+                result,
+            } => {
+                if gen != self.share_gen {
+                    return;
+                }
                 if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
                     match result {
                         Ok((role, members)) => {
@@ -1253,27 +1935,187 @@ impl CboardApp {
                     cx.notify();
                 }
             }
-            AppEvent::ShareSync { project_id, result } => {
-                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
-                    // A failed read says nothing is shared rather than leaving "Checking…".
-                    st.sync = Some(result.unwrap_or_default());
-                    cx.notify();
+            AppEvent::ShareSync {
+                project_id,
+                gen,
+                result,
+            } => {
+                if gen != self.share_relay_gen {
+                    return;
+                }
+                match result {
+                    Ok(sync_info) => {
+                        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                            p.synced = sync_info.synced;
+                        }
+                        let current_input = self.share_relay_url_input.read(cx).value().to_string();
+                        let untouched = self.pending_share_relay_url_init.is_some()
+                            || self.share_auto_relay_url.as_deref() == Some(current_input.as_str());
+                        if let Some(st) =
+                            self.share.as_mut().filter(|st| st.project_id == project_id)
+                        {
+                            if sync_info.synced {
+                                if let Some(url) = sync_info
+                                    .relay_url
+                                    .as_ref()
+                                    .filter(|u| !u.trim().is_empty())
+                                {
+                                    if untouched {
+                                        self.share_auto_relay_url = Some(url.clone());
+                                        self.pending_share_relay_url_init = Some(url.clone());
+                                    }
+                                }
+                            }
+                            st.sync = Some(sync_info);
+                            cx.notify();
+                        }
+                    }
+                    Err(_) => {
+                        if let Some(st) =
+                            self.share.as_mut().filter(|st| st.project_id == project_id)
+                        {
+                            // A failed initial read says nothing is shared rather than leaving
+                            // "Checking…", but a failed refresh must not clear an already-known
+                            // synced state.
+                            if st.sync.is_none() {
+                                st.sync = Some(crate::api::SyncInfo::default());
+                                cx.notify();
+                            }
+                        }
+                    }
                 }
             }
-            AppEvent::ShareVisibility { project_id, result } => {
+            AppEvent::ShareRelayUpdated {
+                project_id,
+                gen,
+                result,
+            } => {
+                match result {
+                    Ok(sync_info) => {
+                        let relay_url = sync_info
+                            .relay_url
+                            .as_ref()
+                            .filter(|u| !u.trim().is_empty())
+                            .cloned();
+                        if let Some(url) = &relay_url {
+                            self.prefs.default_relay_url = Some(url.clone());
+                            self.persist_prefs();
+                        }
+                        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                            p.synced = sync_info.synced;
+                        }
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                if st.relay_busy {
+                                    if let Some(url) = relay_url {
+                                        self.share_auto_relay_url = Some(url.clone());
+                                        self.pending_share_relay_url_init = Some(url);
+                                    }
+                                }
+                                st.relay_busy = false;
+                                st.relay_error = None;
+                                st.relay_warning = sync_info.warning.clone();
+                                st.invite_copied = false;
+                                st.sync = Some(sync_info);
+                            }
+                        }
+                        self.refresh_projects(cx);
+                    }
+                    Err(e) => {
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                st.relay_busy = false;
+                                st.relay_error = Some(e);
+                            }
+                            if let Some(api) = self.api.clone() {
+                                let tx = self.event_tx.clone();
+                                let refresh_gen = self.share_relay_gen;
+                                api.clone().spawn_future(async move {
+                                    let result = api.fetch_sync_status(&project_id).await;
+                                    let _ = tx.send(AppEvent::ShareSync {
+                                        project_id,
+                                        gen: refresh_gen,
+                                        result,
+                                    });
+                                });
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::ShareRelayRevoked {
+                project_id,
+                gen,
+                result,
+            } => {
+                match result {
+                    Ok(reply) => {
+                        if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
+                            p.synced = false;
+                        }
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                st.relay_busy = false;
+                                st.relay_error = None;
+                                st.relay_warning = reply.warning;
+                                st.invite_copied = false;
+                                st.sync = Some(crate::api::SyncInfo::default());
+                            }
+                        }
+                        self.refresh_projects(cx);
+                    }
+                    Err(e) => {
+                        if gen == self.share_relay_gen {
+                            if let Some(st) =
+                                self.share.as_mut().filter(|st| st.project_id == project_id)
+                            {
+                                st.relay_busy = false;
+                                st.relay_error = Some(e);
+                            }
+                            if let Some(api) = self.api.clone() {
+                                let tx = self.event_tx.clone();
+                                let refresh_gen = self.share_relay_gen;
+                                api.clone().spawn_future(async move {
+                                    let result = api.fetch_sync_status(&project_id).await;
+                                    let _ = tx.send(AppEvent::ShareSync {
+                                        project_id,
+                                        gen: refresh_gen,
+                                        result,
+                                    });
+                                });
+                            }
+                        }
+                    }
+                }
+                cx.notify();
+            }
+            AppEvent::ShareVisibility {
+                project_id,
+                gen,
+                result,
+            } => {
                 if let Ok(v) = &result {
                     if let Some(p) = self.projects.iter_mut().find(|p| p.id == project_id) {
                         p.visibility = v.clone();
                     }
                 }
-                if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
-                    st.busy = false;
-                    match result {
-                        Ok(v) => {
-                            st.public = v == "public";
-                            st.error = None;
+                if gen == self.share_gen {
+                    if let Some(st) = self.share.as_mut().filter(|st| st.project_id == project_id) {
+                        st.busy = false;
+                        match result {
+                            Ok(v) => {
+                                st.public = v == "public";
+                                st.error = None;
+                            }
+                            Err(e) => st.error = Some(e),
                         }
-                        Err(e) => st.error = Some(e),
                     }
                 }
                 cx.notify();
@@ -1322,8 +2164,14 @@ impl CboardApp {
                             self.modal_error = None;
                             self.pending_root_focus = true;
                         }
-                        if archived && self.active_project_id.as_deref() == Some(id.as_str()) {
-                            self.clear_active_project_state(cx);
+                        if archived {
+                            if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                                self.prefs.last_active_project = None;
+                                self.persist_prefs();
+                            }
+                            if self.active_project_id.as_deref() == Some(id.as_str()) {
+                                self.clear_active_project_state(cx);
+                            }
                         }
                         self.toast(
                             ToastKind::Success,
@@ -1354,6 +2202,10 @@ impl CboardApp {
                         self.modal = None;
                         self.modal_error = None;
                         self.pending_root_focus = true;
+                        if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                            self.prefs.last_active_project = None;
+                            self.persist_prefs();
+                        }
                         if self.active_project_id.as_deref() == Some(id.as_str()) {
                             self.clear_active_project_state(cx);
                         }
@@ -1432,15 +2284,40 @@ impl CboardApp {
                     return;
                 }
                 self.in_flight_write = None;
+                self.in_flight_write_target = None;
+                let ready = self.in_flight_built.take();
                 let same_context = self.active_project_id.as_deref() == Some(project_id.as_str())
                     && self.active_page_id.as_deref() == Some(page_id.as_str());
+                // Nobody else wrote since what is shown, and the server did no more with these
+                // ops than `apply_ops` does: this write's revision is then seen too.
+                let built = result.as_ref().ok().and_then(|reply| {
+                    let proven = same_context
+                        && reply.previous_revision.is_some()
+                        && reply.previous_revision == self.seen
+                        && self
+                            .confirmed_scene
+                            .as_ref()
+                            .is_some_and(|c| !c.needs_read_back(&ops));
+                    reply.revision.filter(|_| proven)
+                });
+                if built.is_some() {
+                    self.seen = built;
+                }
+                // A read started before this write was answered may not have it: read again.
+                if same_context && self.scene_read.take().is_some() {
+                    self.scene_generation = self.scene_generation.wrapping_add(1);
+                    self.pending_ws_refetch = true;
+                }
                 match result {
                     Ok(reply) => {
                         let created = created_nodes_from_reply(&reply);
                         if same_context {
                             if let Some(conf) = self.confirmed_scene.clone() {
-                                self.confirmed_scene =
-                                    Some(Arc::new(conf.apply_ops(&ops, &created)));
+                                let ready = ready.filter(|(base, _)| Arc::ptr_eq(base, &conf));
+                                self.confirmed_scene = Some(match ready {
+                                    Some((_, built)) => built,
+                                    None => Arc::new(conf.apply_ops(&ops, &created)),
+                                });
                             }
                         }
                         self.handle_write_success(
@@ -1473,17 +2350,28 @@ impl CboardApp {
                 }
             }
         }
+        self.update_presence(cx);
         cx.notify();
     }
 
     fn reset_project_workspace_state(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.notebooks.clone() {
+            view.update(cx, |v, cx| v.commit_all(cx));
+        }
         self.flush_user_docs(cx);
         self.edit_refused = false;
+        self.flush_pending_canvas_edits(cx);
         self.pending_create = None;
+        self.pending_export = None;
+        self.pending_main = None;
+        self.pending_place = None;
+        self.pending_note = None;
         self.graph = None;
+        self.saved_graph_state = None;
         self.docs = None;
         self.notebooks = None;
         self.user_docs = None;
+        self.agent_docs = None;
         self.user_doc_selection = NotebookSelection::default();
         self.notebook_selection = NotebookSelection::default();
         self.notebooks_seed = None;
@@ -1492,9 +2380,15 @@ impl CboardApp {
         self.close_nudge_group();
         self.close_open_undo_group();
         self.undo_histories.clear();
-        self.write_queue.clear();
-        self.in_flight_write = None;
+        if self.api.is_none() {
+            self.write_queue.clear();
+            self.in_flight_write = None;
+            self.in_flight_write_target = None;
+        }
         self.pending_ws_refetch = false;
+        self.pending_changed = None;
+        self.seen = None;
+        self.scene_read = None;
         self.color_picker_target = None;
         self.active_page_id = None;
         self.pages.clear();
@@ -1505,9 +2399,12 @@ impl CboardApp {
         self.workspace_root = None;
         self.workspace_error = None;
         self.workspace_editing = false;
+        self.share_gen = self.share_gen.wrapping_add(1);
+        self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+        self.share_auto_relay_url = None;
     }
 
-    fn clear_active_project_state(&mut self, cx: &mut Context<Self>) {
+    fn leave_active_project(&mut self, clear_last_active: bool, cx: &mut Context<Self>) {
         if let Some(api) = &self.api {
             api.stop_scene_ws();
             let api_call = Arc::clone(api);
@@ -1516,15 +2413,33 @@ impl CboardApp {
             });
         }
         self.reset_project_workspace_state(cx);
+        self.share = None;
+        self.pending_share_relay_url_init = None;
+        self.pending_share_relay_admin_clear = false;
         self.ws_generation = self.ws_generation.wrapping_add(1);
         self.scene_generation = self.scene_generation.wrapping_add(1);
         self.active_project_id = None;
-        self.prefs.last_active_project = None;
-        self.persist_prefs();
+        if clear_last_active {
+            self.prefs.last_active_project = None;
+            self.persist_prefs();
+        }
         self.clear_workspace_panes(true, false, false, None, None, cx);
+        self.update_presence(cx);
+        self.conn = if self.api.is_none()
+            || self.projects_error.is_some()
+            || self.server_healthy == Some(false)
+        {
+            ConnState::Offline
+        } else {
+            ConnState::Live
+        };
         if self.surface != Surface::Settings {
             self.surface = Surface::Home;
         }
+    }
+
+    fn clear_active_project_state(&mut self, cx: &mut Context<Self>) {
+        self.leave_active_project(true, cx);
     }
 
     fn apply_scene_response(
@@ -1564,13 +2479,22 @@ impl CboardApp {
             }
         }
         let active_page = self.active_page_id.clone();
+        self.seen = resp.revision;
         if let Some(root_id) = root {
             let scene_arc = Arc::new(DesignScene::new(&resp, &root_id));
             self.confirmed_scene = Some(Arc::clone(&scene_arc));
             self.left_rail.update(cx, |rail, cx| {
                 rail.set_pages(resp.design_pages, active_page, cx);
             });
-            self.apply_scene_arc(scene_arc, pending_fit, cx);
+            self.apply_scene_arc(Arc::clone(&scene_arc), pending_fit, cx);
+            if let Some(main) = self.pending_main.take() {
+                if scene_arc.get(&main).is_some() {
+                    self.select_layers(vec![main.clone()], true, cx);
+                    self.zoom_to_layer_from_rail(&main, cx);
+                } else {
+                    self.toast(ToastKind::Info, open::LAYER_GONE, cx);
+                }
+            }
         } else {
             self.scene = None;
             self.confirmed_scene = None;
@@ -1634,8 +2558,116 @@ impl CboardApp {
         self.session_principal = principal.to_owned();
     }
 
+    pub fn conn_state(&self) -> ConnState {
+        self.conn
+    }
+
     pub fn share_state(&self) -> Option<&ShareState> {
         self.share.as_ref()
+    }
+
+    pub fn share_gen_for_test(&self) -> u64 {
+        self.share_gen
+    }
+
+    pub fn share_relay_gen_for_test(&self) -> u64 {
+        self.share_relay_gen
+    }
+
+    pub fn share_relay_url_value_for_test(&self, cx: &gpui_kit::App) -> String {
+        self.share_relay_url_input.read(cx).value().to_string()
+    }
+
+    pub fn send_share_sync_for_test(
+        &self,
+        project_id: String,
+        gen: u64,
+        result: Result<crate::api::SyncInfo, String>,
+    ) {
+        let _ = self.event_tx.send(AppEvent::ShareSync {
+            project_id,
+            gen,
+            result,
+        });
+    }
+
+    pub fn send_share_members_for_test(
+        &self,
+        project_id: String,
+        gen: u64,
+        result: Result<(Option<String>, Vec<crate::api::Member>), String>,
+    ) {
+        let _ = self.event_tx.send(AppEvent::ShareMembers {
+            project_id,
+            gen,
+            result,
+        });
+    }
+
+    pub fn send_share_visibility_for_test(
+        &self,
+        project_id: String,
+        gen: u64,
+        result: Result<String, String>,
+    ) {
+        let _ = self.event_tx.send(AppEvent::ShareVisibility {
+            project_id,
+            gen,
+            result,
+        });
+    }
+
+    /// Draws what the daily database copy reports, and tells of a failure with one toast.
+    fn watch_copies(&mut self, cx: &mut Context<Self>) {
+        if self.copies.is_none() {
+            return;
+        }
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(COPIES_POLL).await;
+            if this.update(cx, |app, cx| app.check_copies(cx)).is_err() {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn check_copies(&mut self, cx: &mut Context<Self>) {
+        let Some(copies) = self.copies.clone() else {
+            return;
+        };
+        if let Some(why) = copies.take_new_failure() {
+            let message = format!("The database copy failed: {why}");
+            self.toast(ToastKind::Error, message, cx);
+        }
+        let seen = (copies.last_copy(), copies.error());
+        if seen != self.copies_seen {
+            self.copies_seen = seen;
+            cx.notify();
+        }
+    }
+
+    /// Creates the folder first: nothing may have been logged yet.
+    pub fn open_log_folder(&mut self, cx: &mut Context<Self>) {
+        self.open_data_folder("logs", "Could not open the log folder.", cx);
+    }
+
+    pub fn open_copies_folder(&mut self, cx: &mut Context<Self>) {
+        let failure = "Could not open the folder of the copies.";
+        self.open_data_folder(copies::DIR_NAME, failure, cx);
+    }
+
+    fn open_data_folder(&mut self, name: &str, failure: &'static str, cx: &mut Context<Self>) {
+        let Some(dir) = self.data_dir.as_ref().map(|d| d.join(name)) else {
+            return;
+        };
+        let url = std::fs::create_dir_all(&dir)
+            .and_then(|()| std::path::absolute(&dir))
+            .ok()
+            .and_then(|dir| reqwest::Url::from_directory_path(dir).ok());
+        match url {
+            Some(url) => cx.open_url(url.as_str()),
+            None => self.toast(ToastKind::Error, failure, cx),
+        }
     }
 
     /// Opens the Share dialog for the open project and loads who has access.
@@ -1643,6 +2675,10 @@ impl CboardApp {
         let Some(pid) = self.active_project_id.clone() else {
             return;
         };
+        self.share_gen = self.share_gen.wrapping_add(1);
+        self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+        let open_gen = self.share_gen;
+        let open_relay_gen = self.share_relay_gen;
         let (title, public) = self
             .projects
             .iter()
@@ -1663,21 +2699,31 @@ impl CboardApp {
             can_change: owner,
             busy: false,
             error: None,
-            copied: false,
+            invite_copied: false,
+            relay_busy: false,
+            relay_confirm: None,
+            relay_error: None,
+            relay_warning: None,
             sync: None,
         });
+        let init = self.prefs.default_relay_url.clone().unwrap_or_default();
+        self.share_auto_relay_url = Some(init.clone());
+        self.pending_share_relay_url_init = Some(init);
+        self.pending_share_relay_admin_clear = true;
         if let Some(api) = self.api.clone() {
             let tx = self.event_tx.clone();
             api.clone().spawn_future(async move {
-                let result = api.fetch_members(&pid).await;
+                let (members_res, sync_res) =
+                    tokio::join!(api.fetch_members(&pid), api.fetch_sync_status(&pid));
                 let _ = tx.send(AppEvent::ShareMembers {
                     project_id: pid.clone(),
-                    result,
+                    gen: open_gen,
+                    result: members_res,
                 });
-                let result = api.fetch_sync_status(&pid).await;
                 let _ = tx.send(AppEvent::ShareSync {
                     project_id: pid,
-                    result,
+                    gen: open_relay_gen,
+                    result: sync_res,
                 });
             });
         } else if let Some(st) = self.share.as_mut() {
@@ -1688,6 +2734,12 @@ impl CboardApp {
 
     pub fn close_share(&mut self, cx: &mut Context<Self>) {
         if self.share.take().is_some() {
+            self.share_gen = self.share_gen.wrapping_add(1);
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            self.share_auto_relay_url = None;
+            self.pending_share_relay_url_init = None;
+            self.pending_share_relay_admin_clear = false;
+            self.pending_root_focus = true;
             cx.notify();
         }
     }
@@ -1697,6 +2749,7 @@ impl CboardApp {
             return;
         };
         let pid = st.project_id.clone();
+        let vis_gen = self.share_gen;
         if let Some(api) = self.api.clone() {
             st.busy = true;
             st.error = None;
@@ -1705,6 +2758,7 @@ impl CboardApp {
                 let result = api.set_project_visibility(&pid, visibility).await;
                 let _ = tx.send(AppEvent::ShareVisibility {
                     project_id: pid,
+                    gen: vis_gen,
                     result,
                 });
             });
@@ -1717,10 +2771,147 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn copy_share_link(&mut self, link: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(link));
+    pub fn copy_share_invite(&mut self, invite: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(invite));
         if let Some(st) = self.share.as_mut() {
-            st.copied = true;
+            st.invite_copied = true;
+        }
+        cx.notify();
+    }
+
+    pub fn create_share_relay(&mut self, cx: &mut Context<Self>) {
+        let raw_url = self.share_relay_url_input.read(cx).value().to_string();
+        let raw_admin = self.share_relay_admin_input.read(cx).value().to_string();
+        let Some(st) = self
+            .share
+            .as_mut()
+            .filter(|st| st.can_change && !st.relay_busy)
+        else {
+            return;
+        };
+        let clean_url = match validate_relay_url(&raw_url) {
+            Ok(u) => u,
+            Err(err) => {
+                st.relay_error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        let pid = st.project_id.clone();
+        st.relay_error = None;
+        st.relay_warning = None;
+        if let Some(api) = self.api.clone() {
+            st.relay_busy = true;
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            let op_gen = self.share_relay_gen;
+            let tx = self.event_tx.clone();
+            let admin_opt = (!raw_admin.trim().is_empty()).then(|| raw_admin.trim().to_owned());
+            api.clone().spawn_future(async move {
+                let result = api
+                    .share_project_relay(&pid, &clean_url, admin_opt.as_deref())
+                    .await;
+                let _ = tx.send(AppEvent::ShareRelayUpdated {
+                    project_id: pid,
+                    gen: op_gen,
+                    result,
+                });
+            });
+        } else {
+            st.relay_error = Some("Relay sharing requires a live server connection.".to_owned());
+        }
+        cx.notify();
+    }
+
+    /// Asks before replacing or revoking the relay link; `None` takes the question back.
+    pub fn ask_share_relay(&mut self, action: Option<RelayAction>, cx: &mut Context<Self>) {
+        if let Some(st) = self.share.as_mut().filter(|st| !st.relay_busy) {
+            st.relay_confirm = action.filter(|_| st.can_change);
+            cx.notify();
+        }
+    }
+
+    /// The yes to [`Self::ask_share_relay`].
+    pub fn confirm_share_relay(&mut self, cx: &mut Context<Self>) {
+        match self.share.as_mut().and_then(|st| st.relay_confirm.take()) {
+            Some(RelayAction::Regenerate) => self.regenerate_share_relay(cx),
+            Some(RelayAction::Revoke) => self.revoke_share_relay(cx),
+            None => {}
+        }
+    }
+
+    fn regenerate_share_relay(&mut self, cx: &mut Context<Self>) {
+        let raw_url = self.share_relay_url_input.read(cx).value().to_string();
+        let raw_admin = self.share_relay_admin_input.read(cx).value().to_string();
+        let Some(st) = self
+            .share
+            .as_mut()
+            .filter(|st| st.can_change && !st.relay_busy)
+        else {
+            return;
+        };
+        let url_opt = if raw_url.trim().is_empty() {
+            None
+        } else {
+            match validate_relay_url(&raw_url) {
+                Ok(u) => Some(u),
+                Err(err) => {
+                    st.relay_error = Some(err);
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let pid = st.project_id.clone();
+        st.relay_error = None;
+        st.relay_warning = None;
+        if let Some(api) = self.api.clone() {
+            st.relay_busy = true;
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            let op_gen = self.share_relay_gen;
+            let tx = self.event_tx.clone();
+            let admin_opt = (!raw_admin.trim().is_empty()).then(|| raw_admin.trim().to_owned());
+            api.clone().spawn_future(async move {
+                let result = api
+                    .regenerate_project_relay(&pid, url_opt.as_deref(), admin_opt.as_deref())
+                    .await;
+                let _ = tx.send(AppEvent::ShareRelayUpdated {
+                    project_id: pid,
+                    gen: op_gen,
+                    result,
+                });
+            });
+        } else {
+            st.relay_error = Some("Relay sharing requires a live server connection.".to_owned());
+        }
+        cx.notify();
+    }
+
+    fn revoke_share_relay(&mut self, cx: &mut Context<Self>) {
+        let Some(st) = self
+            .share
+            .as_mut()
+            .filter(|st| st.can_change && !st.relay_busy)
+        else {
+            return;
+        };
+        let pid = st.project_id.clone();
+        st.relay_error = None;
+        st.relay_warning = None;
+        if let Some(api) = self.api.clone() {
+            st.relay_busy = true;
+            self.share_relay_gen = self.share_relay_gen.wrapping_add(1);
+            let op_gen = self.share_relay_gen;
+            let tx = self.event_tx.clone();
+            api.clone().spawn_future(async move {
+                let result = api.revoke_project_relay(&pid).await;
+                let _ = tx.send(AppEvent::ShareRelayRevoked {
+                    project_id: pid,
+                    gen: op_gen,
+                    result,
+                });
+            });
+        } else {
+            st.relay_error = Some("Relay sharing requires a live server connection.".to_owned());
         }
         cx.notify();
     }
@@ -1830,6 +3021,18 @@ impl CboardApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
+        let refused = self.edits_refused(cx);
+        if !self.ask_before_leaving(refused, LeaveTo::Project(project_id.clone()), cx) {
+            self.open_project_now(project_id, window, cx);
+        }
+    }
+
+    fn open_project_now(
+        &mut self,
+        project_id: String,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(w) = window {
             self.focus_handle.focus(w, cx);
         } else if self.modal.is_none() && !self.palette_open {
@@ -1837,6 +3040,7 @@ impl CboardApp {
         }
         self.reset_project_workspace_state(cx);
         self.pending_restore_project = None;
+        self.project_scope = ProjectScope::All;
         self.active_project_id = Some(project_id.clone());
         self.prefs.last_active_project = Some(project_id.clone());
         self.persist_prefs();
@@ -1885,27 +3089,64 @@ impl CboardApp {
         }
         self.scene_generation = self.scene_generation.wrapping_add(1);
         let gen = self.scene_generation;
+        self.scene_read = Some(gen);
+        #[cfg(test)]
+        {
+            self.scene_reads += 1;
+        }
         let pid = project_id.to_owned();
-        let req_root = root.clone();
+        let wanted = self.active_page_id.clone();
         let tx = self.event_tx.clone();
         let api_call = Arc::clone(&api);
         api.spawn_future(async move {
-            let res = api_call.fetch_scene(&pid, req_root.as_deref()).await;
+            // Only the shown page is read. The event names the root that was loaded, so no
+            // page is built from a reply that did not read its rows.
+            let res = match &root {
+                Some(id) => api_call
+                    .fetch_scene(&pid, Some(id))
+                    .await
+                    .map(|resp| (root.clone(), resp)),
+                None => api_call.fetch_open_scene(&pid, wanted.as_deref()).await,
+            };
+            let (requested_root, result) = match res {
+                Ok((loaded, resp)) => (loaded, Ok(resp)),
+                Err(err) => (root, Err(err)),
+            };
             let _ = tx.send(AppEvent::SceneLoaded {
                 gen,
                 project_id: pid,
-                requested_root: req_root,
-                result: res,
+                requested_root,
+                result,
             });
         });
     }
 
+    /// Whether a newer scene than the one held is coming.
+    fn awaits_scene(&self) -> bool {
+        self.scene_read.is_some() || self.read_wanted()
+    }
+
+    /// Whether something was stored that what is shown may not have.
+    fn read_wanted(&self) -> bool {
+        self.pending_ws_refetch
+            || self
+                .pending_changed
+                .is_some_and(|r| self.seen.is_none_or(|seen| r > seen))
+    }
+
+    /// Reads the scene a change asked for, once the canvas is shown and nothing holds it up.
+    ///
+    /// INV: a visible canvas ends up showing the newest stored scene. Whatever postpones the read
+    /// (hidden canvas, write, drag, read in flight) calls this again when it ends.
     fn maybe_flush_ws_refetch(&mut self, cx: &mut Context<Self>) {
-        if self.pending_ws_refetch
+        if self.read_wanted()
+            && self.surface == Surface::Canvas
+            && self.scene_read.is_none()
             && !self.is_write_pending()
             && !self.viewport.read(cx).is_dragging()
         {
             self.pending_ws_refetch = false;
+            self.pending_changed = None;
             if let Some(pid) = self.active_project_id.clone() {
                 let root = self.active_page_id.clone();
                 self.fetch_scene_for(&pid, root, false, cx);
@@ -1955,13 +3196,17 @@ impl CboardApp {
     }
 
     fn reset_active_page_for_fetch(&mut self, next_page: Option<String>, cx: &mut Context<Self>) {
+        self.flush_pending_canvas_edits(cx);
         self.close_nudge_group();
         if !self.is_write_pending() {
             self.close_open_undo_group();
         }
         self.close_color_picker(None, cx);
-        self.write_queue.clear();
         self.pending_ws_refetch = false;
+        self.pending_changed = None;
+        self.seen = None;
+        self.scene_read = None;
+        self.pending_place = None;
         self.active_page_id = next_page.clone();
         self.scene = None;
         self.confirmed_scene = None;
@@ -1971,9 +3216,18 @@ impl CboardApp {
     }
 
     pub fn switch_page_from_rail(&mut self, page_id: String, cx: &mut Context<Self>) {
+        self.pending_place = None;
         if self.active_page_id.as_deref() == Some(page_id.as_str()) {
             return;
         }
+        // Notebooks and documents stay as they are when the canvas page changes.
+        let refused = self.canvas_edits_refused(cx);
+        if !self.ask_before_leaving(refused, LeaveTo::Page(page_id.clone()), cx) {
+            self.switch_page_now(page_id, cx);
+        }
+    }
+
+    fn switch_page_now(&mut self, page_id: String, cx: &mut Context<Self>) {
         self.reset_active_page_for_fetch(Some(page_id.clone()), cx);
         if let Some(pid) = self.active_project_id.clone() {
             self.fetch_scene_for(&pid, Some(page_id), true, cx);
@@ -1987,7 +3241,44 @@ impl CboardApp {
         window: Option<&mut Window>,
         cx: &mut Context<Self>,
     ) {
-        if !matches!(surface, Surface::Home | Surface::Settings) && self.active_project_id.is_none()
+        // Home closes the project; the other surfaces keep it open.
+        let refused = surface == Surface::Home && self.edits_refused(cx);
+        if !self.ask_before_leaving(refused, LeaveTo::Home, cx) {
+            self.switch_surface_now(surface, window, cx);
+        }
+    }
+
+    fn switch_surface_now(
+        &mut self,
+        surface: Surface,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if surface != self.surface {
+            self.narrow.close();
+            self.sheet = None;
+            if surface == Surface::Settings {
+                self.before_settings = self.surface;
+            }
+        }
+        if self.surface == Surface::Canvas && surface != Surface::Canvas {
+            self.flush_pending_canvas_edits(cx);
+        }
+        if surface == Surface::Home {
+            if self.active_project_id.is_some() || self.share.is_some() {
+                self.leave_active_project(false, cx);
+            } else {
+                self.conn = if self.api.is_none()
+                    || self.projects_error.is_some()
+                    || self.server_healthy == Some(false)
+                {
+                    ConnState::Offline
+                } else {
+                    ConnState::Live
+                };
+            }
+        } else if !matches!(surface, Surface::Home | Surface::Settings)
+            && self.active_project_id.is_none()
         {
             if let Some(first) = self.projects.iter().find(|p| !p.archived) {
                 let id = first.id.clone();
@@ -1999,15 +3290,19 @@ impl CboardApp {
         }
         if let Some(w) = window {
             self.focus_handle.focus(w, cx);
+        } else if self.modal.is_none() && !self.palette_open {
+            self.pending_root_focus = true;
         }
         self.surface = surface;
         if surface == Surface::Settings {
             self.mcp_copied = false;
             self.refresh_session_and_health(cx);
+            self.refresh_projects(cx);
         } else {
             self.workspace_editing = false;
             self.workspace_error = None;
         }
+        self.maybe_flush_ws_refetch(cx);
         cx.notify();
     }
 
@@ -2023,7 +3318,7 @@ impl CboardApp {
         }
         // A new document shows in My documents; a new notebook leaves the Documents tab alone.
         if document {
-            self.docs_mine = true;
+            self.docs_tab = DocsTab::Mine;
         }
         self.pending_create = Some(document);
         self.switch_surface(
@@ -2042,12 +3337,27 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_sidebars(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_sidebars(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.toggle_narrow_panels(window.as_deref_mut(), cx) {
+            return;
+        }
         match self.surface {
             Surface::Canvas => self.sidebar.toggle_both(),
             Surface::Notebooks | Surface::Documents => self.sidebar.toggle_left(),
             Surface::Graph => self.sidebar.toggle_right(),
             _ => return,
+        }
+        if !self.sidebar.left_open || !self.sidebar.right_open {
+            if self.surface == Surface::Canvas && !self.sidebar.right_open {
+                self.flush_pending_canvas_edits(cx);
+            }
+            if self.modal.is_none() && !self.palette_open {
+                if let Some(w) = window {
+                    self.focus_handle.focus(w, cx);
+                } else {
+                    self.pending_root_focus = true;
+                }
+            }
         }
         self.sync_sidebar_entities(cx);
         self.prefs.apply_sidebar(self.sidebar);
@@ -2055,16 +3365,45 @@ impl CboardApp {
         cx.notify();
     }
 
-    pub fn toggle_left_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_left_sidebar(&mut self, mut window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if self.toggle_narrow_panel(ResizeSide::Left, window.as_deref_mut(), cx) {
+            return;
+        }
         self.sidebar.toggle_left();
+        if !self.sidebar.left_open && self.modal.is_none() && !self.palette_open {
+            if let Some(w) = window {
+                self.focus_handle.focus(w, cx);
+            } else {
+                self.pending_root_focus = true;
+            }
+        }
         self.sync_sidebar_entities(cx);
         self.prefs.apply_sidebar(self.sidebar);
         self.persist_prefs();
         cx.notify();
     }
 
-    pub fn toggle_right_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub fn toggle_right_sidebar(
+        &mut self,
+        mut window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.toggle_narrow_panel(ResizeSide::Right, window.as_deref_mut(), cx) {
+            return;
+        }
         self.sidebar.toggle_right();
+        if !self.sidebar.right_open {
+            if self.surface == Surface::Canvas {
+                self.flush_pending_canvas_edits(cx);
+            }
+            if self.modal.is_none() && !self.palette_open {
+                if let Some(w) = window {
+                    self.focus_handle.focus(w, cx);
+                } else {
+                    self.pending_root_focus = true;
+                }
+            }
+        }
         self.sync_sidebar_entities(cx);
         self.prefs.apply_sidebar(self.sidebar);
         self.persist_prefs();
@@ -2072,24 +3411,25 @@ impl CboardApp {
     }
 
     fn sync_sidebar_entities(&self, cx: &mut Context<Self>) {
+        let shown = self.shown_sidebar();
         if let Some(notebooks) = &self.notebooks {
             notebooks.update(cx, |n, cx| {
-                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                n.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(docs) = &self.docs {
             docs.update(cx, |d, cx| {
-                d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                d.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(mine) = &self.user_docs {
             mine.update(cx, |n, cx| {
-                n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                n.set_sidebar(shown.left_open, shown.left_width, cx);
             });
         }
         if let Some(graph) = &self.graph {
             graph.update(cx, |g, cx| {
-                g.set_inspector_sidebar(self.sidebar.right_open, self.sidebar.right_width, cx);
+                g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
             });
         }
     }
@@ -2107,6 +3447,9 @@ impl CboardApp {
         sync_viewport: bool,
         cx: &mut Context<Self>,
     ) {
+        if self.selected_layers != ids {
+            self.flush_pending_canvas_edits(cx);
+        }
         self.close_nudge_group();
         if self
             .color_picker_target
@@ -2159,6 +3502,35 @@ impl CboardApp {
             .update(cx, |vp, cx| vp.set_editable(editable, cx));
         self.inspector
             .update(cx, |insp, cx| insp.set_editable(editable, cx));
+        for view in [self.notebooks.clone(), self.user_docs.clone()]
+            .into_iter()
+            .flatten()
+        {
+            view.update(cx, |v, cx| v.set_editable(editable, cx));
+        }
+        self.update_presence(cx);
+    }
+
+    /// Lets go of the Notebooks view when another surface shows, unless it holds text the project
+    /// does not take now. That is saved once the project takes edits again.
+    fn leave_notebooks(&mut self, cx: &mut Context<Self>) {
+        let Some(view) = self.notebooks.clone() else {
+            return;
+        };
+        view.update(cx, |v, cx| v.commit_all(cx));
+        if !view.read(cx).edits_refused(cx) {
+            self.notebooks = None;
+        }
+    }
+
+    /// The same for My documents.
+    fn leave_user_docs(&mut self, cx: &mut Context<Self>) {
+        let refused = |v: &Entity<NotebooksView>| v.read(cx).edits_refused(cx);
+        if self.user_docs.as_ref().is_some_and(refused) {
+            return;
+        }
+        self.flush_user_docs(cx);
+        self.user_docs = None;
     }
 
     fn undo_redo_flags(&self) -> (bool, bool) {
@@ -2198,7 +3570,7 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let ops = scene.move_selection_ops(ids, dx, dy);
+        let ops = scene.move_selection_ops(&scene.pickable(ids), dx, dy);
         if !ops.is_empty() {
             self.submit_scene_ops(ops, false, false, false, cx);
         }
@@ -2208,7 +3580,7 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let Some(origin) = scene.parent_origin(id) else {
+        let Some(origin) = scene.parent_origin(id).filter(|_| scene.is_pickable(id)) else {
             return;
         };
         let new_local = to_local(new_world, origin);
@@ -2226,8 +3598,12 @@ impl CboardApp {
         }
         let (parent, origin) = scene.parent_at(world_box.min);
         let local = to_local(world_box, origin);
+        let at = scene.insert_index(&parent, world_box.min);
         let cid = self.next_client_id();
-        if let Some(ops) = create_node_ops(tool, &parent, &local, &cid) {
+        if let Some(mut ops) = create_node_ops(tool, &parent, &local, &cid) {
+            if let Some(SceneOp::Create { index, .. }) = ops.first_mut() {
+                *index = at;
+            }
             let enter_inline = tool == CanvasTool::Text;
             self.submit_scene_ops(ops, false, true, enter_inline, cx);
         }
@@ -2242,6 +3618,55 @@ impl CboardApp {
     ) {
         if let Some(ops) = text_edit_ops(id, old_text, new_text) {
             self.submit_scene_ops(ops, false, false, false, cx);
+        }
+    }
+
+    fn is_create_pending(&self) -> bool {
+        (self.in_flight_write.is_some() && self.in_flight_creates)
+            || self.write_queue.iter().any(|w| !w.optimistically_applied)
+    }
+
+    fn is_regroup_pending(&self) -> bool {
+        (self.in_flight_write.is_some() && self.in_flight_regroups)
+            || self.write_queue.iter().any(|w| regroups(&w.ops))
+    }
+
+    fn has_pending_write_for(&self, project_id: &str, page_id: Option<&str>) -> bool {
+        let matches =
+            |p: &str, pg: &str| p == project_id && page_id.is_none_or(|target| target == pg);
+        if self
+            .in_flight_write_target
+            .as_ref()
+            .is_some_and(|(p, pg)| matches(p, pg))
+        {
+            return true;
+        }
+        self.write_queue
+            .iter()
+            .any(|item| matches(&item.project_id, &item.page_id))
+    }
+
+    /// Submits what is typed on the canvas and in the inspector. Text the project does not take
+    /// now stays in its field: submitting would drop it.
+    fn flush_pending_canvas_edits(&mut self, cx: &mut Context<Self>) {
+        if self.canvas_edits_refused(cx) {
+            return;
+        }
+        let events = self.viewport.update(cx, |vp, cx| {
+            if vp.is_editing_text() {
+                vp.finish_inline_text_edit(None, false, cx)
+            } else {
+                Vec::new()
+            }
+        });
+        for ev in events {
+            self.handle_viewport_event(ev, cx);
+        }
+        let dirty_fields = self
+            .inspector
+            .update(cx, |insp, cx| insp.take_dirty_fields(cx));
+        for (node_id, field, raw) in dirty_fields {
+            self.commit_inspector_field(&node_id, field, &raw, cx);
         }
     }
 
@@ -2260,12 +3685,19 @@ impl CboardApp {
         };
         let ops = match field {
             InspectorField::TextContent => text_edit_ops(node_id, &layer.node.text, raw),
-            _ => field_ops(layer, field.meta_key(), raw),
+            _ => scene.field_ops(layer, field.meta_key(), raw).filter(|ops| {
+                !ops.iter().all(|op| match op {
+                    SceneOp::SetMeta { key, value, .. } => {
+                        inspector_meta_unchanged(layer, key, value)
+                    }
+                    _ => false,
+                })
+            }),
         };
         if let Some(ops) = ops {
             self.submit_scene_ops(ops, false, false, false, cx);
         } else {
-            // Invalid input: restore inspector fields from current scene state.
+            // Invalid or no-op input: restore inspector fields from current scene state.
             let sel = self.selected_layers.clone();
             self.inspector.update(cx, |insp, cx| {
                 insp.set_state(self.scene.clone(), sel, cx);
@@ -2424,13 +3856,156 @@ impl CboardApp {
         let Some(scene) = self.scene.as_ref() else {
             return;
         };
-        let ops = scene.delete_selection_ops(&self.selected_layers);
+        let going = scene.pickable(&self.selected_layers);
+        let ops = scene.delete_selection_ops(&going);
         if ops.is_empty() {
+            let inside_copy = self.selected_layers.iter().all(|id| is_virtual(id));
+            self.toast(
+                ToastKind::Warn,
+                if inside_copy {
+                    "Layers inside a copy are not deleted. Hide them or detach the copy."
+                } else {
+                    "Hidden and locked layers are not deleted here. Use the layer list."
+                },
+                cx,
+            );
             return;
         }
-        self.selected_layers.clear();
+        self.selected_layers.retain(|id| !going.contains(id));
         self.close_color_picker(None, cx);
         self.submit_scene_ops(ops, false, false, false, cx);
+    }
+
+    /// Everything a marquee around the whole page would take.
+    fn canvas_select_all(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let ids = scene
+            .layers()
+            .iter()
+            .filter(|l| l.world.is_some() && !l.hidden && !l.locked)
+            .map(|l| l.node.id.clone())
+            .collect();
+        let ids = scene.at_selection_level(ids, &[]);
+        self.select_layers(ids, false, cx);
+    }
+
+    fn canvas_copy(&mut self, cx: &mut Context<Self>) {
+        let (Some(project_id), Some(scene)) = (self.active_project_id.clone(), self.scene.as_ref())
+        else {
+            return;
+        };
+        let clip = scene.copy_layers(&self.selected_layers);
+        if !clip.is_empty() {
+            self.canvas_clipboard = Some(CanvasClipboard {
+                project_id,
+                clip,
+                pastes: 0,
+            });
+            cx.notify();
+        }
+    }
+
+    fn canvas_paste(&mut self, cx: &mut Context<Self>) {
+        let Some(board) = self.canvas_clipboard.as_ref() else {
+            return;
+        };
+        // Another project may not have what the copies refer to.
+        if self.active_project_id.as_deref() != Some(board.project_id.as_str()) {
+            return;
+        }
+        let (clip, nth) = (board.clip.clone(), board.pastes + 1);
+        if self.create_copies(&clip, PASTE_OFFSET * f64::from(nth), cx) {
+            if let Some(board) = self.canvas_clipboard.as_mut() {
+                board.pastes = nth;
+            }
+        }
+    }
+
+    fn canvas_duplicate(&mut self, cx: &mut Context<Self>) {
+        // Until the last copies arrive they are not selected, and these would land on them.
+        if self.is_create_pending() {
+            return;
+        }
+        let Some(scene) = self.scene.as_ref() else {
+            return;
+        };
+        let clip = scene.copy_layers(&self.selected_layers);
+        self.create_copies(&clip, PASTE_OFFSET, cx);
+    }
+
+    /// One write, so one undo step. The copies become the selection.
+    fn create_copies(&mut self, clip: &SceneClip, offset: f64, cx: &mut Context<Self>) -> bool {
+        if clip.is_empty()
+            || !self.is_canvas_editable()
+            || self.viewport.read(cx).is_dragging()
+            || self.active_page_id.is_none()
+        {
+            return false;
+        }
+        let Some(scene) = self.scene.clone().filter(|s| s.can_restructure()) else {
+            return false;
+        };
+        if clip.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to copy at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+            return false;
+        }
+        let ops = scene.paste_ops(clip, offset, || self.next_client_id());
+        self.submit_scene_ops(ops, false, true, false, cx);
+        true
+    }
+
+    /// The page, when it can be regrouped: from another surface the canvas is out of sight, and
+    /// until new layers arrive they are not selected.
+    fn regroupable_scene(&self, cx: &App) -> Option<Arc<DesignScene>> {
+        let ready = self.surface == Surface::Canvas
+            && self.is_canvas_editable()
+            && !self.is_create_pending()
+            && !self.viewport.read(cx).is_dragging();
+        self.scene.clone().filter(|s| ready && s.can_restructure())
+    }
+
+    fn canvas_group(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.regroupable_scene(cx) else {
+            return;
+        };
+        let cid = self.next_client_id();
+        match scene.group_ops(&scene.unlocked(&self.selected_layers), &cid) {
+            Ok(ops) if ops.len() > MAX_OPS_PER_CALL => self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to group at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            ),
+            Ok(ops) => self.submit_scene_ops(ops, false, true, false, cx),
+            Err(GroupRefusal::Placement) => self.toast(
+                ToastKind::Warn,
+                "Ink, notebook blocks and components cannot go in a group",
+                cx,
+            ),
+            Err(GroupRefusal::Nothing) => {}
+        }
+    }
+
+    fn canvas_ungroup(&mut self, cx: &mut Context<Self>) {
+        let Some(scene) = self.regroupable_scene(cx) else {
+            return;
+        };
+        let (ops, released) = scene.ungroup_ops(&scene.unlocked(&self.selected_layers));
+        if ops.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to ungroup at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+        } else if !ops.is_empty() {
+            self.submit_scene_ops(ops, false, false, false, cx);
+            self.select_layers(released, false, cx);
+        }
     }
 
     fn delete_layer_by_id(&mut self, id: String, cx: &mut Context<Self>) {
@@ -2458,11 +4033,17 @@ impl CboardApp {
         else {
             return;
         };
-        let ops = scene.move_selection_ops(&self.selected_layers, dx, dy);
+        let picked = scene.pickable(&self.selected_layers);
+        // In a stack an arrow moves a place, not a pixel.
+        if let Some(ops) = scene.stack_step_ops(&picked, dx, dy) {
+            self.submit_scene_ops(ops, false, false, false, cx);
+            return;
+        }
+        let ops = scene.move_selection_ops(&picked, dx, dy);
         if ops.is_empty() {
             return;
         }
-        let now = Instant::now();
+        let now = cx.background_executor().now();
         let reuse = self.nudge_group.as_ref().is_some_and(|(pid, sel, at, _)| {
             pid == &page_id
                 && sel == &self.selected_layers
@@ -2499,6 +4080,21 @@ impl CboardApp {
         ) else {
             return;
         };
+        if self.is_regroup_pending() && ops.iter().any(places_layers) {
+            return;
+        }
+        let ops = scene.with_layout(scene.tidy_groups(scene.component_ops(ops)));
+        if ops.is_empty() {
+            return;
+        }
+        if ops.len() > MAX_OPS_PER_CALL {
+            self.toast(
+                ToastKind::Warn,
+                format!("Too many layers to change at once (limit {MAX_OPS_PER_CALL})"),
+                cx,
+            );
+            return;
+        }
         if !is_nudge {
             self.close_nudge_group();
         }
@@ -2535,6 +4131,10 @@ impl CboardApp {
         if !self.is_canvas_editable() || self.is_write_pending() {
             return;
         }
+        self.flush_pending_canvas_edits(cx);
+        self.viewport.update(cx, |vp, cx| {
+            vp.cancel_drag(cx);
+        });
         let (Some(project_id), Some(page_id)) =
             (self.active_project_id.clone(), self.active_page_id.clone())
         else {
@@ -2574,6 +4174,8 @@ impl CboardApp {
         } else {
             WriteKind::Redo { replay }
         };
+        self.inspector
+            .update(cx, |insp, cx| insp.force_sync_all(cx));
         self.dispatch_scene_write(project_id, page_id, &scene, ops, kind, cx);
     }
 
@@ -2622,8 +4224,14 @@ impl CboardApp {
 
         let has_create = ops.iter().any(|o| matches!(o, SceneOp::Create { .. }));
         let optimistically_applied = !has_create;
+        let mut built = None;
         if optimistically_applied {
             let next_scene = Arc::new(scene.apply_ops(&ops, &[]));
+            let base = [&self.scene, &self.confirmed_scene]
+                .into_iter()
+                .flatten()
+                .find(|held| std::ptr::eq(held.as_ref(), scene));
+            built = base.map(|base| (Arc::clone(base), Arc::clone(&next_scene)));
             self.apply_scene_arc(next_scene, false, cx);
         }
 
@@ -2633,6 +4241,7 @@ impl CboardApp {
             ops,
             kind,
             optimistically_applied,
+            built,
         });
         self.pump_write_queue(cx);
     }
@@ -2645,21 +4254,24 @@ impl CboardApp {
             return;
         };
         while let Some(mut item) = self.write_queue.pop_front() {
-            if self.active_project_id.as_deref() != Some(item.project_id.as_str())
-                || self.active_page_id.as_deref() != Some(item.page_id.as_str())
-            {
-                continue;
-            }
-            if let WriteKind::Normal {
-                ref mut pending, ..
-            } = item.kind
-            {
-                if let Some(snap) = self.confirmed_scene.as_ref().or(self.scene.as_ref()) {
-                    let history = self.undo_histories.entry(item.page_id.clone()).or_default();
-                    match history.capture(snap.as_ref(), &item.ops) {
-                        Ok(p) => *pending = Some(p),
-                        Err(e) => {
-                            self.toast(ToastKind::Warn, format!("Undo capture skipped: {e}"), cx);
+            let same_context = self.active_project_id.as_deref() == Some(item.project_id.as_str())
+                && self.active_page_id.as_deref() == Some(item.page_id.as_str());
+            if same_context {
+                if let WriteKind::Normal {
+                    ref mut pending, ..
+                } = item.kind
+                {
+                    if let Some(snap) = self.confirmed_scene.as_ref().or(self.scene.as_ref()) {
+                        let history = self.undo_histories.entry(item.page_id.clone()).or_default();
+                        match history.capture(snap.as_ref(), &item.ops) {
+                            Ok(p) => *pending = Some(p),
+                            Err(e) => {
+                                self.toast(
+                                    ToastKind::Warn,
+                                    format!("Undo capture skipped: {e}"),
+                                    cx,
+                                );
+                            }
                         }
                     }
                 }
@@ -2668,7 +4280,7 @@ impl CboardApp {
                 Ok(v) => v,
                 Err(e) => {
                     self.handle_write_error(
-                        true,
+                        same_context,
                         &item.page_id,
                         item.kind,
                         item.optimistically_applied,
@@ -2681,10 +4293,15 @@ impl CboardApp {
             self.next_write_id = self.next_write_id.wrapping_add(1);
             let write_id = self.next_write_id;
             self.in_flight_write = Some(write_id);
+            self.in_flight_write_target = Some((item.project_id.clone(), item.page_id.clone()));
+            self.in_flight_creates = !item.optimistically_applied;
+            self.in_flight_regroups = regroups(&item.ops);
+            self.in_flight_built = item.built.take();
             let tx = self.event_tx.clone();
             let api_call = Arc::clone(&api);
-            api.spawn_future(async move {
+            api.spawn_write(async move {
                 let result = api_call.write_scene_ops(&item.project_id, payload).await;
+                let saved = result.as_ref().map(|_| ()).map_err(Clone::clone);
                 let _ = tx.send(AppEvent::SceneOpsCompleted {
                     write_id,
                     project_id: item.project_id,
@@ -2694,6 +4311,7 @@ impl CboardApp {
                     optimistically_applied: item.optimistically_applied,
                     result,
                 });
+                saved
             });
             break;
         }
@@ -2761,6 +4379,8 @@ impl CboardApp {
         }
 
         if same_context {
+            // A kit item's main is made by the server; read it in place of the stand-in.
+            self.pending_ws_refetch |= components::places_kit_item(ops);
             if !optimistically_applied {
                 self.rebuild_optimistic_scene(cx);
             }
@@ -2772,6 +4392,7 @@ impl CboardApp {
                     .update(cx, |vp, cx| vp.request_inline_text_edit(tid, cx));
             }
             self.sync_undo_redo_ui(cx);
+            self.maybe_flush_ws_refetch(cx);
         }
     }
 
@@ -2864,10 +4485,12 @@ impl CboardApp {
 
     fn is_text_input_focused(&self, window: &Window, cx: &App) -> bool {
         self.modal.is_some()
+            || self.share.is_some()
             || self.palette_open
             || self.workspace_editing
             || self.viewport.read(cx).is_editing_text()
             || self.inspector.read(cx).is_any_input_focused(window, cx)
+            || self.left_rail.read(cx).is_search_focused(window, cx)
             || (self.color_picker_target.is_some()
                 && self.color_picker.read(cx).is_hex_focused(window, cx))
             || self.search_input.focus_handle(cx).is_focused(window)
@@ -3070,6 +4693,10 @@ impl CboardApp {
         );
     }
 
+    pub fn open_join_project_modal(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        self.open_modal_with_value(AppModal::JoinProject, String::new(), window, cx);
+    }
+
     pub fn toggle_new_project_visibility(&mut self, cx: &mut Context<Self>) {
         if let Some(AppModal::NewProject { public }) = &mut self.modal {
             *public = !*public;
@@ -3230,6 +4857,8 @@ impl CboardApp {
                 canvases: pages.iter().map(|p| p.id.clone()).collect(),
                 designs: pages.iter().map(|p| p.id.clone()).collect(),
                 design_pages: pages,
+                styles: Default::default(),
+                revision: None,
             };
             self.apply_scene_response(&pid, Some(&id), resp, false, cx);
         }
@@ -3304,10 +4933,32 @@ impl CboardApp {
                         visibility: vis.to_owned(),
                         owner_id: "u-local".to_owned(),
                         archived: false,
+                        ..ProjectEntry::default()
                     };
                     self.projects.insert(0, entry);
                     self.modal = None;
                     self.open_project(id, window, cx);
+                    return;
+                }
+            }
+            AppModal::JoinProject => {
+                let invite = typed.trim().to_owned();
+                if invite.is_empty() {
+                    self.modal_error = Some("Enter a cboard://join?... invite link.".to_owned());
+                    cx.notify();
+                    return;
+                }
+                if let Some(api) = self.api.clone() {
+                    self.modal_busy = true;
+                    let tx = self.event_tx.clone();
+                    let api_call = Arc::clone(&api);
+                    api.spawn_future(async move {
+                        let res = api_call.join_project_relay(&invite).await;
+                        let _ = tx.send(AppEvent::ProjectJoined(res));
+                    });
+                } else {
+                    self.modal_error = Some("Cannot join an invite while offline.".to_owned());
+                    cx.notify();
                     return;
                 }
             }
@@ -3346,6 +4997,10 @@ impl CboardApp {
                         p.archived = true;
                     }
                     self.modal = None;
+                    if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                        self.prefs.last_active_project = None;
+                        self.persist_prefs();
+                    }
                     if self.active_project_id.as_deref() == Some(id.as_str()) {
                         self.clear_active_project_state(cx);
                     }
@@ -3363,6 +5018,10 @@ impl CboardApp {
                 } else {
                     self.projects.retain(|p| p.id != id);
                     self.modal = None;
+                    if self.prefs.last_active_project.as_deref() == Some(id.as_str()) {
+                        self.prefs.last_active_project = None;
+                        self.persist_prefs();
+                    }
                     if self.active_project_id.as_deref() == Some(id.as_str()) {
                         self.clear_active_project_state(cx);
                     }
@@ -3441,6 +5100,8 @@ impl CboardApp {
                         canvases: pages.iter().map(|p| p.id.clone()).collect(),
                         designs: pages.iter().map(|p| p.id.clone()).collect(),
                         design_pages: pages,
+                        styles: Default::default(),
+                        revision: None,
                     };
                     self.modal = None;
                     self.apply_scene_response(&pid, next_page.as_deref(), resp, false, cx);
@@ -3475,10 +5136,16 @@ impl CboardApp {
 
     // ---- Command Palette -----------------------------------------------------------------------
 
+    pub fn palette_index_for_test(&self) -> usize {
+        self.palette_index
+    }
+
     pub fn open_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.palette_open = true;
         self.palette_query.clear();
         self.palette_index = 0;
+        self.reset_palette_search();
+        self.palette_scroll.scroll_to_item(0);
         self.palette_input.update(cx, |state, cx| {
             state.set_value("", window, cx);
             state.focus(window, cx);
@@ -3494,16 +5161,25 @@ impl CboardApp {
         }
     }
 
+    fn step_palette_index(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let count = self.palette_row_count();
+        self.palette_index = step_selection(self.palette_index, count, forward);
+        self.scroll_to_palette_row();
+        self.palette_input.update(cx, |state, cx| {
+            state.focus(window, cx);
+        });
+        cx.notify();
+    }
+
     fn activate_selected_palette_command(&mut self, cx: &mut Context<Self>) {
-        let all = build_commands(
-            &self.projects,
-            self.active_project_id.is_some(),
-            self.theme_mode.is_dark(),
-        );
+        let all = self.palette_commands();
         let shown = filter_commands(&all, &self.palette_query);
-        if let Some(cmd) = shown.get(self.palette_index) {
-            let kind = cmd.kind.clone();
-            self.execute_command_with_window(kind, None, cx);
+        match shown.get(self.palette_index) {
+            Some(cmd) => {
+                let kind = cmd.kind.clone();
+                self.execute_command_with_window(kind, None, cx);
+            }
+            None => self.activate_search_hit(cx),
         }
     }
 
@@ -3527,6 +5203,11 @@ impl CboardApp {
             CommandKind::Share => self.open_share(cx),
             CommandKind::NewNotebook => self.create_notes(false, window_opt.as_deref_mut(), cx),
             CommandKind::NewDocument => self.create_notes(true, window_opt.as_deref_mut(), cx),
+            what @ (CommandKind::ExportDocument(_)
+            | CommandKind::ExportCanvas(_)
+            | CommandKind::ExportNotebook(_)) => {
+                self.start_export(what, window_opt.as_deref_mut(), cx)
+            }
             CommandKind::ToggleTheme => {
                 let next = match self.theme_mode {
                     AppThemeMode::AshDark => ThemePreference::Light,
@@ -3534,7 +5215,8 @@ impl CboardApp {
                 };
                 self.set_theme_preference(next, window_opt.as_deref_mut(), cx);
             }
-            CommandKind::ToggleSidebars => self.toggle_sidebars(cx),
+            CommandKind::ToggleSidebars => self.toggle_sidebars(window_opt.as_deref_mut(), cx),
+            CommandKind::Present => self.present(cx),
             CommandKind::ZoomFit => self.viewport.update(cx, |vp, cx| vp.zoom_fit(cx)),
             CommandKind::ZoomReset => self.viewport.update(cx, |vp, cx| vp.zoom_reset(cx)),
             CommandKind::ZoomIn => self.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx)),
@@ -3542,8 +5224,13 @@ impl CboardApp {
                 .viewport
                 .update(cx, |vp, cx| vp.zoom_by_step(false, cx)),
             CommandKind::Undo => self.trigger_undo(cx),
+            CommandKind::Group => self.canvas_group(cx),
+            CommandKind::WrapStack => self.canvas_wrap_stack(cx),
+            CommandKind::CopyCss => self.copy_layer_css(cx),
+            CommandKind::Ungroup => self.canvas_ungroup(cx),
             CommandKind::Redo => self.trigger_redo(cx),
             CommandKind::RefreshProjects => self.refresh_projects(cx),
+            CommandKind::Quit => cx.defer(lifecycle::quit),
         }
         if let Some(w) = window_opt {
             focus.focus(w, cx);
@@ -3648,6 +5335,8 @@ impl CboardApp {
                 self.open_rename_layer_modal(id, current_name, None, cx);
             }
             LeftRailEvent::DeleteLayer(id) => self.delete_layer_by_id(id, cx),
+            LeftRailEvent::ToggleFlag { ids, flag } => self.toggle_layer_flag(&ids, flag, cx),
+            LeftRailEvent::Component(action) => self.run_component_action(action, cx),
         }
     }
 
@@ -3660,12 +5349,20 @@ impl CboardApp {
                 self.commit_canvas_move(&ids, dx, dy, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
+            CanvasViewportEvent::CommitStackDrop(ops) => {
+                self.submit_scene_ops(ops, false, false, false, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
             CanvasViewportEvent::CommitResize { id, new_world } => {
                 self.commit_canvas_resize(&id, new_world, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
             CanvasViewportEvent::CommitCreate { tool, world_box } => {
                 self.commit_canvas_create(tool, world_box, cx);
+                self.maybe_flush_ws_refetch(cx);
+            }
+            CanvasViewportEvent::CommitPreset { preset, center } => {
+                self.commit_canvas_preset(preset, center, cx);
                 self.maybe_flush_ws_refetch(cx);
             }
             CanvasViewportEvent::CommitTextEdit {
@@ -3684,14 +5381,21 @@ impl CboardApp {
             CanvasViewportEvent::DragEnded => {
                 self.maybe_flush_ws_refetch(cx);
             }
+            CanvasViewportEvent::UserNavigated => self.stop_following(cx),
+            CanvasViewportEvent::RequestExport(format) => self.export_canvas(format, cx),
             CanvasViewportEvent::RequestUndo => {
                 self.trigger_undo(cx);
             }
             CanvasViewportEvent::RequestRedo => {
                 self.trigger_redo(cx);
             }
+            CanvasViewportEvent::RequestPresent => self.present(cx),
             CanvasViewportEvent::EyedropperPick(hex) => {
                 self.apply_eyedropper_pick(&hex, cx);
+            }
+            CanvasViewportEvent::Component(action) => {
+                self.run_component_action(action, cx);
+                self.maybe_flush_ws_refetch(cx);
             }
         }
     }
@@ -3756,19 +5460,26 @@ impl CboardApp {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.palette_open {
-            let all = build_commands(
-                &self.projects,
-                self.active_project_id.is_some(),
-                self.theme_mode.is_dark(),
-            );
-            let count = filter_commands(&all, &self.palette_query).len();
+            let count = self.palette_row_count();
             match ev.keystroke.key.as_str() {
                 "down" => {
                     self.palette_index = step_selection(self.palette_index, count, true);
+                    self.scroll_to_palette_row();
                     cx.notify();
                 }
                 "up" => {
                     self.palette_index = step_selection(self.palette_index, count, false);
+                    self.scroll_to_palette_row();
+                    cx.notify();
+                }
+                "tab" => {
+                    let forward = !ev.keystroke.modifiers.shift;
+                    self.palette_index = step_selection(self.palette_index, count, forward);
+                    self.scroll_to_palette_row();
+                    self.palette_input.update(cx, |state, cx| {
+                        state.focus(window, cx);
+                    });
+                    cx.stop_propagation();
                     cx.notify();
                 }
                 _ => {}
@@ -3864,6 +5575,9 @@ impl CboardApp {
 
 impl Render for CboardApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.note_failures(cx);
+        self.follow_window_size(window, cx);
+        crate::touch_input::follow_last_input(window, cx);
         if let Some(initial_val) = self.pending_modal_input_init.take() {
             self.modal_input.update(cx, |input, cx| {
                 input.set_value(initial_val, window, cx);
@@ -3872,6 +5586,25 @@ impl Render for CboardApp {
         } else if self.pending_root_focus {
             self.pending_root_focus = false;
             self.focus_handle.focus(window, cx);
+        }
+        self.sync_presentation(cx);
+        // A presentation that just ended asks for the focus back.
+        if std::mem::take(&mut self.pending_root_focus) {
+            self.focus_handle.focus(window, cx);
+        }
+        if let Some(presentation) = self.render_presentation(cx) {
+            return presentation;
+        }
+        if let Some(initial_url) = self.pending_share_relay_url_init.take() {
+            self.share_relay_url_input.update(cx, |input, cx| {
+                input.set_value(initial_url, window, cx);
+            });
+        }
+        if self.pending_share_relay_admin_clear {
+            self.pending_share_relay_admin_clear = false;
+            self.share_relay_admin_input.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+            });
         }
         let modal_input_value = self.modal_input.read(cx).value().to_string();
         let p = palette(self.theme_mode);
@@ -3883,13 +5616,14 @@ impl Render for CboardApp {
         let is_loopback = is_loopback_base_url(&self.server_url);
 
         if self.surface != Surface::Graph {
-            self.graph = None;
+            if let Some(graph) = self.graph.take() {
+                self.saved_graph_state = Some(graph.read(cx).save_state(cx));
+            }
         }
-        if self.surface != Surface::Documents {
+        if self.surface != Surface::Documents || self.docs_tab == DocsTab::Agents {
             self.docs = None;
-            self.flush_user_docs(cx);
-            self.user_docs = None;
-        } else if self.docs_mine {
+            self.leave_user_docs(cx);
+        } else if self.docs_mine() {
             self.docs = None;
             if let Some(project) = self.active_project_id.clone() {
                 if self.user_docs.is_none() {
@@ -3899,6 +5633,12 @@ impl Render for CboardApp {
                     let view = cx.new(|cx| {
                         NotebooksView::new_documents(api, project, selection, seed, window, cx)
                     });
+                    self.give_ink_presets(
+                        &view,
+                        |p| &mut p.annotate_ink_presets,
+                        |a| &mut a.annotate_ink_session,
+                        cx,
+                    );
                     cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
                         this.user_doc_selection = ev.0.clone();
                     })
@@ -3909,18 +5649,7 @@ impl Render for CboardApp {
                     .detach();
                     // A cite chip: a repo doc opens in Workspace docs, a graph node in the graph.
                     cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
-                        match crate::doc_text::parse_target(&ev.0) {
-                            crate::doc_text::CiteTarget::Workspace(path) => {
-                                this.open_doc_path = Some(path);
-                                this.docs_mine = false;
-                                this.switch_surface(Surface::Documents, None, cx);
-                            }
-                            crate::doc_text::CiteTarget::Graph(id) => {
-                                this.jump = Some(id);
-                                this.switch_surface(Surface::Graph, None, cx);
-                            }
-                            crate::doc_text::CiteTarget::Document(_) => {}
-                        }
+                        this.open_cite(&ev.0, cx)
                     })
                     .detach();
                     self.user_docs = Some(view);
@@ -3928,17 +5657,20 @@ impl Render for CboardApp {
                 if let Some(mine) = self.user_docs.as_ref() {
                     let editable = self.is_canvas_editable();
                     mine.update(cx, |n, cx| {
-                        n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                        n.set_sidebar(
+                            self.shown_sidebar().left_open,
+                            self.shown_sidebar().left_width,
+                            cx,
+                        );
                         n.set_editable(editable, cx);
                     });
                 }
             }
         } else {
-            self.flush_user_docs(cx);
-            self.user_docs = None;
+            self.leave_user_docs(cx);
         }
         if self.surface != Surface::Notebooks {
-            self.notebooks = None;
+            self.leave_notebooks(cx);
         } else if let Some(project) = self.active_project_id.clone() {
             if self.notebooks.is_none() {
                 let api = self.api.clone();
@@ -3946,6 +5678,7 @@ impl Render for CboardApp {
                 let seed = self.notebooks_seed.clone();
                 let view =
                     cx.new(|cx| NotebooksView::new(api, project, selection, seed, window, cx));
+                self.give_ink_presets(&view, |p| &mut p.ink_presets, |a| &mut a.ink_session, cx);
                 // The view may have picked a notebook before this subscription existed.
                 self.notebook_selection = view.read(cx).state().selection.clone();
                 cx.subscribe(&view, |this, _, ev: &NotebookSelectionChanged, _| {
@@ -3956,12 +5689,20 @@ impl Render for CboardApp {
                     this.start_sidebar_resize(ResizeSide::Left, ev.0, cx);
                 })
                 .detach();
+                cx.subscribe(&view, |this, _, ev: &OpenCiteTarget, cx| {
+                    this.open_cite(&ev.0, cx)
+                })
+                .detach();
                 self.notebooks = Some(view);
             }
             if let Some(notebooks) = self.notebooks.as_ref() {
                 let editable = self.is_canvas_editable();
                 notebooks.update(cx, |n, cx| {
-                    n.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                    n.set_sidebar(
+                        self.shown_sidebar().left_open,
+                        self.shown_sidebar().left_width,
+                        cx,
+                    );
                     n.set_editable(editable, cx);
                 });
             }
@@ -3969,14 +5710,45 @@ impl Render for CboardApp {
         if let (Some(api), Some(project)) = (self.api.clone(), self.active_project_id.clone()) {
             match self.surface {
                 Surface::Graph => {
+                    if self.jump.is_some()
+                        && !self.reveal_right_panel_if_narrow()
+                        && !self.sidebar.right_open
+                    {
+                        self.sidebar.right_open = true;
+                        self.prefs.apply_sidebar(self.sidebar);
+                        self.persist_prefs();
+                    }
+                    let shown = self.shown_sidebar();
                     let graph = self.graph.get_or_insert_with(|| {
-                        let view =
-                            cx.new(|cx| GraphView::new(api, project, self.theme_mode, window, cx));
+                        let saved = self.saved_graph_state.take();
+                        let display = self.prefs.graph_display;
+                        let seen = self.prefs.graph_seen(&project);
+                        let view = cx.new(|cx| {
+                            let mut v = GraphView::new(api, project, self.theme_mode, window, cx);
+                            v.set_display(display, window, cx);
+                            v.set_seen(seen);
+                            if let Some(st) = saved {
+                                v.restore_state(st, window, cx);
+                            }
+                            v
+                        });
+                        cx.subscribe(&view, |this, _, ev: &GraphDisplayChanged, _| {
+                            this.prefs.graph_display = ev.0;
+                            this.persist_prefs();
+                        })
+                        .detach();
+                        cx.subscribe(&view, |this, _, ev: &GraphSeen, _| {
+                            let ids = this.projects.iter().map(|p| p.id.as_str());
+                            this.prefs.see_graph(&ev.project, ev.revision, ids);
+                            this.persist_prefs();
+                        })
+                        .detach();
                         cx.subscribe(&view, |this, _, ev: &OpenWorkspaceDoc, cx| {
-                            this.open_doc_path = Some(ev.0.clone());
-                            // A repo file is a workspace doc, not one of the user's documents.
-                            this.docs_mine = false;
-                            this.switch_surface(Surface::Documents, None, cx);
+                            this.open_destination(Destination::Workspace(ev.0.clone()), cx);
+                        })
+                        .detach();
+                        cx.subscribe(&view, |this, _, ev: &OpenBoardElement, cx| {
+                            this.open_board_element(&ev.board_id, &ev.element_id, cx);
                         })
                         .detach();
                         cx.subscribe(&view, |this, _, ev: &StartGraphSidebarResize, cx| {
@@ -3987,22 +5759,19 @@ impl Render for CboardApp {
                     });
                     graph.update(cx, |g, cx| {
                         g.set_mode(self.theme_mode, cx);
-                        g.set_inspector_sidebar(
-                            self.sidebar.right_open,
-                            self.sidebar.right_width,
-                            cx,
-                        );
+                        g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
                         if let Some(id) = self.jump.take() {
                             g.jump(id, cx);
                         }
                     });
                 }
-                Surface::Documents => {
+                // Only for the Workspace tab: made while My documents shows, it would be dropped and
+                // made again on every frame.
+                Surface::Documents if self.docs_tab == DocsTab::Workspace => {
                     if self.docs.is_none() {
                         let docs = cx.new(|cx| DocsView::new(api, project, cx));
                         cx.subscribe(&docs, |this, _, ev: &JumpToNode, cx| {
-                            this.jump = Some(ev.0.clone());
-                            this.switch_surface(Surface::Graph, None, cx);
+                            this.open_destination(Destination::Node(ev.0.clone()), cx);
                         })
                         .detach();
                         cx.subscribe(&docs, |this, _, ev: &StartDocsSidebarResize, cx| {
@@ -4011,9 +5780,10 @@ impl Render for CboardApp {
                         .detach();
                         self.docs = Some(docs);
                     }
+                    let shown = self.shown_sidebar();
                     if let Some(docs) = self.docs.as_ref() {
                         docs.update(cx, |d, cx| {
-                            d.set_sidebar(self.sidebar.left_open, self.sidebar.left_width, cx);
+                            d.set_sidebar(shown.left_open, shown.left_width, cx);
                             if let Some(path) = self.open_doc_path.take() {
                                 d.open_path(path, cx);
                             }
@@ -4034,6 +5804,9 @@ impl Render for CboardApp {
                 view.update(cx, |n, cx| n.create_notebook(cx));
             }
         }
+        self.sync_agent_docs(cx);
+        self.open_pending_note(cx);
+        self.run_pending_export(cx);
         let body: AnyElement = match self.surface {
             Surface::Home => render_home(
                 p,
@@ -4045,19 +5818,22 @@ impl Render for CboardApp {
                 &self.server_url,
                 self.project_scope,
                 &self.session_principal,
+                self.prefs.last_active_project.as_deref(),
                 &self.search_input,
-                &self.search_query,
+                self.importing,
                 cx,
             ),
             Surface::Canvas => render_canvas_surface(
                 p,
-                self.sidebar,
+                self.inline_sidebar(),
+                self.page_width(window),
                 &self.left_rail,
                 &self.viewport,
                 &self.inspector,
-                self.color_picker_target
-                    .is_some()
-                    .then_some(&self.color_picker),
+                (self.color_picker_target.is_some()
+                    && self.narrow.open() != Some(ResizeSide::Right))
+                .then_some(&self.color_picker),
+                &self.presence.overlay,
                 cx,
             ),
             Surface::Settings => render_settings(
@@ -4069,18 +5845,31 @@ impl Render for CboardApp {
                     server_url: &self.server_url,
                     embedded_server: self.embedded_server,
                     data_dir: data_dir_str.as_deref(),
+                    copies: self.copies.as_ref().map(|c| (c.last_copy(), c.error())),
                     server_healthy: self.server_healthy,
                     session_name: &self.session_name,
                     project_role: self.project_role.as_deref(),
                     active_project_id: self.active_project_id.as_deref(),
                     active_project_title: active_title.as_deref(),
+                    project_synced: self
+                        .projects
+                        .iter()
+                        .find(|p| Some(&p.id) == self.active_project_id.as_ref())
+                        .map(|p| p.synced),
                     workspace_root: self.workspace_root.as_ref(),
                     workspace_loading: self.workspace_loading,
                     workspace_editing: self.workspace_editing,
                     workspace_error: self.workspace_error.as_deref(),
                     workspace_input: &self.workspace_input,
                     is_loopback,
+                    close_to_tray: self.prefs.close_to_tray,
+                    tray_shown: lifecycle::tray_shown(cx),
                     mcp_copied: self.mcp_copied,
+                    update_line: self.updater.read(cx).status_line(),
+                    update_checking: self.updater.read(cx).status() == CheckStatus::Checking,
+                    check_for_updates: self.prefs.check_for_updates,
+                    cli_tool: self.cli_keeper.as_ref().map(|k| k.read(cx).view()),
+                    draw_with_finger: self.prefs.draw_with_finger,
                     scroll_handle: &self.settings_scroll,
                 },
                 cx,
@@ -4095,10 +5884,10 @@ impl Render for CboardApp {
                         .into_any_element()
                 }),
             Surface::Documents => {
-                let content = if self.docs_mine {
-                    self.user_docs.clone().map(|v| v.into_any_element())
-                } else {
-                    self.docs.clone().map(|v| v.into_any_element())
+                let content = match self.docs_tab {
+                    DocsTab::Mine => self.user_docs.clone().map(|v| v.into_any_element()),
+                    DocsTab::Workspace => self.docs.clone().map(|v| v.into_any_element()),
+                    DocsTab::Agents => self.agent_docs.clone().map(|v| v.into_any_element()),
                 }
                 .unwrap_or_else(|| {
                     div()
@@ -4129,9 +5918,14 @@ impl Render for CboardApp {
             None => "cboard".to_owned(),
         };
 
-        let modal_open = self.modal.is_some();
+        let modal_open = self.modal.is_some() || self.share.is_some();
+        let body = self.narrow_body(body, p, self.page_width(window), cx);
+        let banner = (self.active_project_id.is_some() && self.conn == ConnState::ReadOnly)
+            .then(|| read_only_banner(p));
+        let below_toasts = self.below_toasts(window);
+        let insets = self.insets(window).effective();
 
-        div()
+        let root = div()
             .id("cboard-root")
             .track_focus(&self.focus_handle)
             .when(
@@ -4151,12 +5945,12 @@ impl Render for CboardApp {
             .bg(p.bg_app)
             .text_color(p.text)
             .on_action(cx.listener(|this, _: &TogglePalette, window, cx| {
-                if this.modal.is_some() {
+                if this.modal.is_some() || this.share.is_some() {
                     return;
                 }
                 // Ctrl+K is Link while a document block is open (a binding without a context
                 // outranks one with it, so the redirect lives here). Escape then Ctrl+K opens the palette.
-                if this.surface == Surface::Documents && !this.palette_open {
+                if this.surface == Surface::Documents && this.docs_mine() && !this.palette_open {
                     if let Some(docs) = this.user_docs.clone() {
                         if docs.read(cx).is_editing_block() || docs.read(cx).doc_all() {
                             docs.update(cx, |n, cx| {
@@ -4175,7 +5969,12 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &ToggleSidebars, window, cx| {
                 // Ctrl+\ is Clear formatting while a document block is open (this binding has no
                 // context, so it outranks the Documents view's own).
-                if this.surface == Surface::Documents && !this.palette_open && this.modal.is_none() {
+                if this.surface == Surface::Documents
+                    && this.docs_mine()
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
                     if let Some(docs) = this.user_docs.clone() {
                         if docs.read(cx).is_editing_block() {
                             docs.update(cx, |n, cx| n.clear_formatting(window, cx));
@@ -4186,8 +5985,23 @@ impl Render for CboardApp {
                 if (this.surface.has_left_sidebar() || this.surface.has_right_sidebar())
                     && !this.palette_open
                     && this.modal.is_none()
+                    && this.share.is_none()
                 {
-                    this.toggle_sidebars(cx);
+                    this.toggle_sidebars(Some(window), cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PaletteNext, window, cx| {
+                if this.palette_open {
+                    this.step_palette_index(true, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PalettePrev, window, cx| {
+                if this.palette_open {
+                    this.step_palette_index(false, window, cx);
                 } else {
                     cx.propagate();
                 }
@@ -4197,8 +6011,12 @@ impl Render for CboardApp {
                     this.close_share(cx);
                 } else if this.modal.is_some() {
                     this.close_modal(Some(window), cx);
+                } else if this.restore_dialog.is_some() {
+                    this.close_restore_dialog(window, cx);
                 } else if this.palette_open {
                     this.close_palette(window, cx);
+                } else if this.close_phone_sheet(cx) {
+                    // Closed the sheet over a phone's page.
                 } else if this.viewport.read(cx).is_eyedropper_armed() {
                     this.set_eyedropper(false, cx);
                 } else if this.color_picker_target.is_some() {
@@ -4210,10 +6028,18 @@ impl Render for CboardApp {
                     for ev in events {
                         this.handle_viewport_event(ev, cx);
                     }
+                } else if this.is_following() {
+                    this.stop_following(cx);
                 } else if this.surface == Surface::Canvas && this.viewport.read(cx).is_dragging() {
                     if this.viewport.update(cx, |vp, cx| vp.cancel_drag(cx)) {
                         this.maybe_flush_ws_refetch(cx);
                     }
+                } else if this.surface == Surface::Canvas
+                    && this.inspector.read(cx).is_any_input_focused(window, cx)
+                {
+                    this.inspector
+                        .update(cx, |insp, cx| insp.revert_dirty_and_sync(window, cx));
+                    this.focus_handle.focus(window, cx);
                 } else if this.surface == Surface::Settings && this.workspace_editing {
                     this.cancel_workspace_edit(Some(window), cx);
                 } else if this.surface == Surface::Canvas
@@ -4232,6 +6058,8 @@ impl Render for CboardApp {
                         .is_some_and(|n| n.update(cx, |n, cx| n.close_context_menu(cx)))
                 {
                     // Closed a Notebooks or Documents row menu.
+                } else if this.close_narrow_overlay(window, cx) {
+                    // Closed a panel lying over the page.
                 } else if this.surface == Surface::Graph {
                     if let Some(graph) = &this.graph {
                         if !graph.update(cx, |g, cx| g.clear_selection(cx)) {
@@ -4259,7 +6087,7 @@ impl Render for CboardApp {
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
                     nb.update(cx, |n, cx| n.undo(cx));
                 } else if let (Surface::Documents, true, Some(nb)) =
-                    (this.surface, this.docs_mine, &this.user_docs)
+                    (this.surface, this.docs_mine(), &this.user_docs)
                 {
                     nb.update(cx, |n, cx| n.undo(cx));
                 } else {
@@ -4274,9 +6102,20 @@ impl Render for CboardApp {
                 } else if let (Surface::Notebooks, Some(nb)) = (this.surface, &this.notebooks) {
                     nb.update(cx, |n, cx| n.redo(cx));
                 } else if let (Surface::Documents, true, Some(nb)) =
-                    (this.surface, this.docs_mine, &this.user_docs)
+                    (this.surface, this.docs_mine(), &this.user_docs)
                 {
                     nb.update(cx, |n, cx| n.redo(cx));
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PresentFrames, _, cx| {
+                if this.surface == Surface::Canvas
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
+                    this.present(cx);
                 } else {
                     cx.propagate();
                 }
@@ -4284,6 +6123,70 @@ impl Render for CboardApp {
             .on_action(cx.listener(|this, _: &DeleteSelection, window, cx| {
                 if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
                     this.delete_selected_layers(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasSelectAll, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_select_all(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasCopy, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_copy(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasPaste, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_paste(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasDuplicate, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_duplicate(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(Self::on_canvas_wrap_stack))
+            .on_action(cx.listener(|this, _: &CanvasGroup, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_group(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasUngroup, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.canvas_ungroup(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasCreateComponent, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.create_component(cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasToggleHidden, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.toggle_selection_flag(crate::scene::Flag::Hidden, cx);
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasToggleLocked, window, cx| {
+                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                    this.toggle_selection_flag(crate::scene::Flag::Locked, cx);
                 } else {
                     cx.propagate();
                 }
@@ -4345,11 +6248,16 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, _, cx| {
-                if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
+                if this.surface == Surface::Canvas
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
                     this.viewport.update(cx, |vp, cx| vp.zoom_by_step(true, cx));
                 } else if this.surface == Surface::Graph
                     && !this.palette_open
                     && this.modal.is_none()
+                    && this.share.is_none()
                 {
                     if let Some(graph) = &this.graph {
                         graph.update(cx, |g, cx| g.zoom_in(cx));
@@ -4359,12 +6267,17 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomOut, _, cx| {
-                if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
+                if this.surface == Surface::Canvas
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
                     this.viewport
                         .update(cx, |vp, cx| vp.zoom_by_step(false, cx));
                 } else if this.surface == Surface::Graph
                     && !this.palette_open
                     && this.modal.is_none()
+                    && this.share.is_none()
                 {
                     if let Some(graph) = &this.graph {
                         graph.update(cx, |g, cx| g.zoom_out(cx));
@@ -4374,11 +6287,16 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| {
-                if this.surface == Surface::Canvas && !this.palette_open && this.modal.is_none() {
+                if this.surface == Surface::Canvas
+                    && !this.palette_open
+                    && this.modal.is_none()
+                    && this.share.is_none()
+                {
                     this.viewport.update(cx, |vp, cx| vp.zoom_reset(cx));
                 } else if this.surface == Surface::Graph
                     && !this.palette_open
                     && this.modal.is_none()
+                    && this.share.is_none()
                 {
                     if let Some(graph) = &this.graph {
                         graph.update(cx, |g, cx| g.zoom_reset(cx));
@@ -4388,9 +6306,14 @@ impl Render for CboardApp {
                 }
             }))
             .on_action(cx.listener(|this, _: &ZoomFit, window, cx| {
-                if this.surface == Surface::Canvas && !this.is_text_input_focused(window, cx) {
+                if this.surface == Surface::Canvas
+                    && this.share.is_none()
+                    && !this.is_text_input_focused(window, cx)
+                {
                     this.viewport.update(cx, |vp, cx| vp.zoom_fit(cx));
-                } else if this.surface == Surface::Graph && !this.is_text_input_focused(window, cx)
+                } else if this.surface == Surface::Graph
+                    && this.share.is_none()
+                    && !this.is_text_input_focused(window, cx)
                 {
                     if let Some(graph) = &this.graph {
                         graph.update(cx, |g, cx| g.fit(cx));
@@ -4401,8 +6324,20 @@ impl Render for CboardApp {
             }))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_key_up(cx.listener(Self::on_key_up))
+            .on_modifiers_changed(cx.listener(
+                |this, ev: &gpui_kit::ModifiersChangedEvent, _, cx| {
+                    this.viewport
+                        .update(cx, |vp, cx| vp.set_alt(ev.modifiers.alt, cx));
+                },
+            ))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
+                    this.on_root_mouse_up(MouseButton::Left, ev.position, ev.modifiers, cx);
+                }),
+            )
+            .on_mouse_up_out(
                 MouseButton::Left,
                 cx.listener(|this, ev: &gpui_kit::MouseUpEvent, _, cx| {
                     this.on_root_mouse_up(MouseButton::Left, ev.position, ev.modifiers, cx);
@@ -4414,75 +6349,88 @@ impl Render for CboardApp {
                     this.on_root_mouse_up(MouseButton::Middle, ev.position, ev.modifiers, cx);
                 }),
             )
-            .child(
-                TitleBar::new().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .w_full()
-                        .pr(px(12.0))
+            .when(device().title_bar, |this| {
+                this.child(
+                    TitleBar::new()
+                        // Linux only; elsewhere the X goes through the should-close handler.
+                        .on_close_window(cx.listener(|this, _, window, cx| {
+                            if this.request_close(window, cx) {
+                                window.remove_window();
+                            }
+                        }))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.0))
-                                .child(render_brand_mark(16.0))
+                                .justify_between()
+                                .w_full()
+                                .pr(px(12.0))
                                 .child(
                                     div()
-                                        .text_size(px(12.0))
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(p.text_2)
-                                        .child(window_title),
-                                ),
-                        )
-                        .child(div().text_size(px(11.0)).text_color(p.text_3).child(
-                            if self.embedded_server {
-                                "Standalone"
-                            } else {
-                                "External Server"
-                            },
-                        )),
-                ),
-            )
-            .child(self.render_topbar(p, active_title.as_deref(), cx))
-            .when(
-                self.active_project_id.is_some() && self.conn == ConnState::ReadOnly,
-                |this| {
-                    this.child(
-                        div()
-                            .id("read-only-banner")
-                            .test_support()
-                            .w_full()
-                            .flex_none()
-                            .px(px(16.0))
-                            .py(px(6.0))
-                            .bg(p.warn_soft)
-                            .border_b_1()
-                            .border_color(p.border)
-                            .text_size(px(12.5))
-                            .text_color(p.warn)
-                            .child("This project is read-only for you. You can look around but not edit."),
-                    )
-                },
-            )
-            .child(body)
-            .when_some(self.share.clone(), |this, st| {
-                let link = format!("{}/next/?project={}", self.server_url, st.project_id);
-                this.child(render_share(p, &st, &link, cx))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(7.0))
+                                        .child(render_brand_mark(16.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(12.0))
+                                                .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                                .text_color(p.text_2)
+                                                .child(window_title),
+                                        ),
+                                )
+                                .child(div().text_size(px(11.0)).text_color(p.text_3).child(
+                                    if self.embedded_server {
+                                        "Standalone"
+                                    } else {
+                                        "External Server"
+                                    },
+                                )),
+                        ),
+                )
             })
-            .when(!self.toasts.is_empty(), |this| this.child(self.render_toasts(p, cx)))
+            .map(|this| {
+                if self.size_class() == SizeClass::Phone {
+                    return this.child(self.phone_page(
+                        p,
+                        active_title.as_deref(),
+                        banner,
+                        body,
+                        window,
+                        cx,
+                    ));
+                }
+                let width = f32::from(window.viewport_size().width);
+                this.child(self.render_topbar(p, active_title.as_deref(), width, cx))
+                    .children(banner)
+                    .child(body)
+            })
+            .when_some(self.share.clone(), |this, st| {
+                this.child(render_share(
+                    p,
+                    &st,
+                    &self.share_relay_url_input,
+                    &self.share_relay_admin_input,
+                    cx,
+                ))
+            })
+            .when(!self.toasts.is_empty(), |this| {
+                this.child(self.render_toasts(below_toasts, p, cx))
+            })
             .when(self.palette_open, |this| {
                 this.child(render_palette(
                     p,
-                    &self.projects,
-                    self.active_project_id.is_some(),
-                    self.theme_mode.is_dark(),
+                    self.palette_commands(),
                     &self.palette_input,
+                    &self.palette_scroll,
                     &self.palette_query,
                     self.palette_index,
+                    self.palette_results(),
                     cx,
                 ))
+            })
+            .when_some(self.restore_dialog.as_ref(), |this, dialog| {
+                this.child(restore::render(p, dialog, cx))
             })
             .when_some(self.modal.as_ref(), |this, modal| {
                 this.child(render_modal(
@@ -4494,65 +6442,32 @@ impl Render for CboardApp {
                     self.modal_error.as_deref(),
                     cx,
                 ))
-            })
+            });
+        let root = root.when(self.can_go_back(), |this| this.child(self.back_swipes(cx)));
+        // The system covers these edges. Outside the root, so that dialogs stay clear of them too.
+        div()
+            .size_full()
+            .bg(p.surface)
+            .pt(insets.top)
+            .pr(insets.right)
+            .pb(insets.bottom)
+            .pl(insets.left)
+            .child(root)
+            .into_any_element()
     }
 }
 
 impl CboardApp {
-    /// The two lists of the Documents tab: the workspace's files and the user's own documents.
-    fn render_docs_tabs(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id("docs-tabs")
-            .test_support()
-            .h(px(36.0))
-            .flex_none()
-            .px(px(12.0))
-            .flex()
-            .items_center()
-            .gap(px(6.0))
-            .bg(p.surface)
-            .border_b_1()
-            .border_color(p.border)
-            .children(
-                [
-                    (false, "Workspace", "docs-tab-workspace"),
-                    (true, "My documents", "docs-tab-mine"),
-                ]
-                .map(|(mine, label, id)| {
-                    let active = self.docs_mine == mine;
-                    div()
-                        .id(id)
-                        .test_support()
-                        .px(px(10.0))
-                        .py(px(4.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .text_size(px(12.5))
-                        .font_weight(if active {
-                            gpui_kit::FontWeight::MEDIUM
-                        } else {
-                            gpui_kit::FontWeight::NORMAL
-                        })
-                        .text_color(if active { p.accent_text } else { p.text_2 })
-                        .bg(if active { p.accent_soft } else { p.surface })
-                        .hover(|st| if active { st } else { st.bg(p.surface_2) })
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if this.docs_mine != mine {
-                                this.docs_mine = mine;
-                                cx.notify();
-                            }
-                        }))
-                        .child(label)
-                }),
-            )
-            .into_any_element()
-    }
-
-    fn render_toasts(&self, p: crate::theme::Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toasts(
+        &self,
+        below: f32,
+        p: crate::theme::Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("toasts")
             .absolute()
-            .bottom(px(16.0))
+            .bottom(px(below))
             .right(px(16.0))
             .flex()
             .flex_col()
@@ -4582,6 +6497,7 @@ impl CboardApp {
                     .gap(px(8.0))
                     .child(
                         div()
+                            .min_w_0()
                             .text_size(px(12.5))
                             .text_color(fg)
                             .child(t.message.clone()),
@@ -4600,48 +6516,106 @@ impl CboardApp {
             .into_any_element()
     }
 
-    fn render_topbar(
-        &self,
-        p: crate::theme::Palette,
-        project_title: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let (pill_label, tone) = status_pill(
+    fn open_board_element(&mut self, board_id: &str, element_id: &str, cx: &mut Context<Self>) {
+        self.switch_surface(Surface::Canvas, None, cx);
+        self.pending_place = None;
+        if self
+            .scene
+            .as_ref()
+            .is_some_and(|s| s.get(element_id).is_some())
+        {
+            self.zoom_to_layer_from_rail(element_id, cx);
+            return;
+        }
+        let here = board_id.is_empty() || self.active_page_id.as_deref() == Some(board_id);
+        if self.awaits_scene() {
+            // The read in flight may be older than the element, so it is asked for again after it.
+            let page = match &self.active_page_id {
+                Some(active) if here => Some(active.clone()),
+                _ if here => {
+                    self.pending_main = Some(element_id.to_owned());
+                    return;
+                }
+                _ if self.pages.iter().any(|p| p.id == board_id) => None,
+                _ => Some(board_id.to_owned()),
+            };
+            if let Some(page) = page {
+                self.pending_place = Some((page, Some(element_id.to_owned())));
+                return;
+            }
+        }
+        if !board_id.is_empty()
+            && self.active_page_id.as_deref() != Some(board_id)
+            && self.pages.iter().any(|p| p.id == board_id)
+        {
+            self.switch_page_from_rail(board_id.to_owned(), cx);
+            self.pending_root_focus = true;
+            return;
+        }
+        self.toast(
+            ToastKind::Info,
+            format!("Canvas element {element_id} is not on the active page"),
+            cx,
+        );
+    }
+
+    /// The state of the connection in words, and its colour.
+    fn status(&self, p: crate::theme::Palette) -> (String, gpui_kit::Hsla) {
+        let (label, tone) = status_pill(
             self.conn,
             self.active_project_id.is_some(),
             self.write_queue.len() + usize::from(self.in_flight_write.is_some()),
             self.edit_refused,
         );
-        let conn_dot = match tone {
+        let color = match tone {
             PillTone::Live => p.live,
             PillTone::Warn => p.warn,
             PillTone::Offline => p.offline,
         };
+        (label, color)
+    }
+
+    fn render_topbar(
+        &self,
+        p: crate::theme::Palette,
+        project_title: Option<&str>,
+        viewport_w: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (narrow, very_narrow) = self.top_bar_fit(viewport_w, cx);
+        let (pill_label, conn_dot) = self.status(p);
         let settings_active = self.surface == Surface::Settings;
 
         div()
             .id("topbar")
             .h(px(44.0))
+            .when(crate::touch_input::last_input_was_touch(cx), |d| {
+                d.h(px(48.0))
+            })
             .w_full()
             .flex_none()
+            .overflow_hidden()
             .px(px(12.0))
             .bg(p.surface)
             .border_b_1()
             .border_color(p.border)
             .flex()
             .items_center()
-            .justify_between()
-            .gap(px(12.0))
+            .gap(px(if narrow { 6.0 } else { 12.0 }))
             .child(
                 div()
+                    .flex_1()
+                    .min_w_0()
                     .flex()
                     .items_center()
+                    .justify_start()
                     .gap(px(8.0))
-                    .min_w_0()
                     .child(
                         div()
                             .id("brand-home-btn")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
+                            .flex_none()
                             .px(px(8.0))
                             .py(px(5.0))
                             .rounded(px(6.0))
@@ -4654,37 +6628,44 @@ impl CboardApp {
                                 this.switch_surface(Surface::Home, Some(window), cx);
                             }))
                             .child(render_brand_mark(22.0))
+                            .when(!very_narrow, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                        .text_color(p.text)
+                                        .child("cboard"),
+                                )
+                            }),
+                    )
+                    .when(!very_narrow, |this| {
+                        this.when_some(project_title, |this, title| {
+                            this.child(
+                                Icon::new(IconName::ChevronRight)
+                                    .xsmall()
+                                    .text_color(p.text_3),
+                            )
                             .child(
                                 div()
-                                    .text_size(px(14.0))
-                                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                                    .id("active-project-crumb")
+                                    .min_w_0()
+                                    .max_w(px(if narrow { 120.0 } else { 240.0 }))
+                                    .text_size(px(13.5))
+                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
                                     .text_color(p.text)
-                                    .child("cboard"),
-                            ),
-                    )
-                    .when_some(project_title, |this, title| {
-                        this.child(
-                            Icon::new(IconName::ChevronRight)
-                                .xsmall()
-                                .text_color(p.text_3),
-                        )
-                        .child(
-                            div()
-                                .id("active-project-crumb")
-                                .max_w(px(240.0))
-                                .text_size(px(13.5))
-                                .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                .text_color(p.text)
-                                .truncate()
-                                .child(title.to_owned()),
-                        )
+                                    .truncate()
+                                    .child(title.to_owned()),
+                            )
+                        })
                     })
                     .when(self.surface.has_left_sidebar(), |this| {
-                        let open = self.sidebar.left_open;
+                        let open = self.shown_sidebar().left_open;
                         this.child(
                             div()
                                 .id("toggle-left-sidebar-btn")
                                 .test_support()
+                                .map(|d| crate::touch_input::target(d, cx))
+                                .flex_none()
                                 .size(px(28.0))
                                 .rounded(px(6.0))
                                 .cursor_pointer()
@@ -4701,8 +6682,8 @@ impl CboardApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_left_sidebar(cx);
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_left_sidebar(Some(window), cx);
                                 }))
                                 .child(
                                     Icon::new(if open {
@@ -4722,62 +6703,71 @@ impl CboardApp {
                     .when(!self.surface.has_left_sidebar(), |this| {
                         // Keeps the cluster width constant so nothing shifts between surfaces.
                         this.child(div().size(px(28.0)).flex_none())
-                    }),
+                    })
+                    // Last here: the project name truncates to make room, and the tabs stay put.
+                    .children(self.updater.read(cx).button(narrow, very_narrow)),
             )
-            .child(div().flex().items_center().gap(px(4.0)).children(
-                Surface::PROJECT_TABS.into_iter().map(|(s, label)| {
-                    let active = self.surface == s;
-                    let icon = match s {
-                        Surface::Canvas => IconName::Frame,
-                        Surface::Notebooks => IconName::BookOpen,
-                        Surface::Documents => IconName::FileText,
-                        Surface::Graph => IconName::Network,
-                        Surface::Home | Surface::Settings => IconName::LayoutDashboard,
-                    };
-                    div()
-                        .id(format!("nav-tab-{}", label))
-                        .test_support()
-                        .px(px(10.0))
-                        .py(px(5.0))
-                        .rounded(px(6.0))
-                        .cursor_pointer()
-                        .bg(if active { p.accent_soft } else { p.surface })
-                        .hover(|st| if active { st } else { st.bg(p.surface_2) })
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.switch_surface(s, Some(window), cx);
-                        }))
-                        .child(Icon::new(icon).xsmall().text_color(if active {
-                            p.accent_text
-                        } else {
-                            p.text_2
-                        }))
-                        .child(
-                            div()
-                                .text_size(px(13.0))
-                                .font_weight(if active {
-                                    gpui_kit::FontWeight::MEDIUM
-                                } else {
-                                    gpui_kit::FontWeight::NORMAL
-                                })
-                                .text_color(if active { p.accent_text } else { p.text_2 })
-                                .child(label),
-                        )
-                }),
-            ))
             .child(
                 div()
+                    .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
+                    .gap(px(4.0))
+                    .children(Surface::PROJECT_TABS.into_iter().map(|(s, label)| {
+                        let active = self.surface == s;
+                        div()
+                            .id(format!("nav-tab-{}", label))
+                            .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
+                            .flex_none()
+                            .px(px(if narrow { 7.0 } else { 10.0 }))
+                            .py(px(5.0))
+                            .rounded(px(6.0))
+                            .cursor_pointer()
+                            .bg(if active { p.accent_soft } else { p.surface })
+                            .hover(|st| if active { st } else { st.bg(p.surface_2) })
+                            .flex()
+                            .items_center()
+                            .gap(px(if narrow { 4.0 } else { 6.0 }))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.switch_surface(s, Some(window), cx);
+                            }))
+                            .child(Icon::new(tab_icon(s)).xsmall().text_color(if active {
+                                p.accent_text
+                            } else {
+                                p.text_2
+                            }))
+                            .when(!very_narrow || active, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(if narrow { 12.0 } else { 13.0 }))
+                                        .font_weight(if active {
+                                            gpui_kit::FontWeight::MEDIUM
+                                        } else {
+                                            gpui_kit::FontWeight::NORMAL
+                                        })
+                                        .text_color(if active { p.accent_text } else { p.text_2 })
+                                        .child(label),
+                                )
+                            })
+                    })),
+            )
+            .child(
+                // No `min_w_0`: when room runs out the left side gives way, not these buttons.
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .gap(px(if narrow { 4.0 } else { 6.0 }))
                     .when(self.surface.has_right_sidebar(), |this| {
-                        let open = self.sidebar.right_open;
+                        let open = self.shown_sidebar().right_open;
                         this.child(
                             div()
                                 .id("toggle-right-sidebar-btn")
                                 .test_support()
+                                .map(|d| crate::touch_input::target(d, cx))
+                                .flex_none()
                                 .size(px(28.0))
                                 .rounded(px(6.0))
                                 .cursor_pointer()
@@ -4794,8 +6784,8 @@ impl CboardApp {
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_right_sidebar(cx);
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_right_sidebar(Some(window), cx);
                                 }))
                                 .child(
                                     Icon::new(if open {
@@ -4820,8 +6810,10 @@ impl CboardApp {
                         div()
                             .id("palette-trigger")
                             .test_support()
+                            .map(|d| crate::touch_input::target(d, cx))
+                            .flex_none()
                             .h(px(28.0))
-                            .px(px(9.0))
+                            .px(px(if narrow { 7.0 } else { 9.0 }))
                             .rounded(px(6.0))
                             .cursor_pointer()
                             .bg(if self.theme_mode.is_dark() {
@@ -4839,21 +6831,26 @@ impl CboardApp {
                                 this.open_palette(window, cx);
                             }))
                             .child(Icon::new(IconName::Search).xsmall().text_color(p.text_3))
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(p.text_3)
-                                    .child("Ctrl+K"),
-                            ),
+                            .when(!narrow, |this| {
+                                this.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(p.text_3)
+                                        .child("Ctrl+K"),
+                                )
+                            }),
                     )
+                    .children(self.render_presence_bar(p, viewport_w, cx))
                     .child({
                         // Present on every surface so the bar keeps its width; inert without a project.
                         let can_share = self.active_project_id.is_some();
                         div()
                             .id("share-btn")
                             .test_support()
-                            .px(px(10.0))
+                            .map(|d| crate::touch_input::target(d, cx))
+                            .flex_none()
+                            .px(px(if narrow { 7.0 } else { 10.0 }))
                             .py(px(4.0))
                             .rounded(px(6.0))
                             .border_1()
@@ -4874,7 +6871,9 @@ impl CboardApp {
                         div()
                             .id("live-status-pill")
                             .test_support()
-                            .px(px(9.0))
+                            .flex_none()
+                            .when(!narrow, |this| this.w(px(128.0)).justify_center())
+                            .px(px(if narrow { 7.0 } else { 9.0 }))
                             .py(px(4.0))
                             .rounded(px(999.0))
                             .bg(p.surface_2)
@@ -4883,18 +6882,29 @@ impl CboardApp {
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .child(div().size(px(7.0)).rounded(px(999.0)).bg(conn_dot))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
-                                    .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                    .text_color(p.text_2)
-                                    .child(pill_label),
-                            ),
+                                    .size(px(7.0))
+                                    .flex_none()
+                                    .rounded(px(999.0))
+                                    .bg(conn_dot),
+                            )
+                            .when(!narrow, |this| {
+                                this.child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(11.5))
+                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
+                                        .text_color(p.text_2)
+                                        .child(pill_label),
+                                )
+                            }),
                     )
                     .child(
                         Button::new("settings-btn")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .selected(settings_active)
                             .icon(Icon::new(AssetIcon::Settings))
@@ -4906,6 +6916,7 @@ impl CboardApp {
                     .child(
                         Button::new("theme-toggle-btn")
                             .ghost()
+                            .map(|d| crate::touch_input::target(d, cx))
                             .small()
                             .icon(if self.theme_mode.is_dark() {
                                 IconName::Sun
@@ -4922,7 +6933,55 @@ impl CboardApp {
     }
 }
 
-/// Vector reproduction of `crates/cboard-web/src/icons.rs::brand_svg` (`#1d4ed8` rounded square,
+fn inspector_meta_unchanged(layer: &crate::scene::Layer, key: &str, value: &Value) -> bool {
+    if value.is_null() {
+        return layer.node.meta.get(key).is_none_or(Value::is_null);
+    }
+    let Some(next) = value.as_f64() else {
+        return layer.node.meta.get(key) == Some(value);
+    };
+    let cur = match key {
+        "x" => layer.local.map(|b| b.min.x),
+        "y" => layer.local.map(|b| b.min.y),
+        "w" => layer.local.map(|b| b.width()),
+        "h" => layer.local.map(|b| b.height()),
+        "radius" => Some(f64::from(layer.style.radius)),
+        "opacity" => Some(f64::from(layer.style.opacity)),
+        "stroke_width" => Some(f64::from(layer.style.stroke_width)),
+        "font_size" => Some(f64::from(layer.style.font_size)),
+        _ => None,
+    };
+    cur.is_some_and(|c| (c - next).abs() < 1e-4)
+}
+
+fn tab_icon(surface: Surface) -> IconName {
+    match surface {
+        Surface::Canvas => IconName::Frame,
+        Surface::Notebooks => IconName::BookOpen,
+        Surface::Documents => IconName::FileText,
+        Surface::Graph => IconName::Network,
+        Surface::Home | Surface::Settings => IconName::LayoutDashboard,
+    }
+}
+
+fn read_only_banner(p: crate::theme::Palette) -> AnyElement {
+    div()
+        .id("read-only-banner")
+        .test_support()
+        .w_full()
+        .flex_none()
+        .px(px(16.0))
+        .py(px(6.0))
+        .bg(p.warn_soft)
+        .border_b_1()
+        .border_color(p.border)
+        .text_size(px(12.5))
+        .text_color(p.warn)
+        .child("This project is read-only for you. You can look around but not edit.")
+        .into_any_element()
+}
+
+/// The brand mark (`#1d4ed8` rounded square,
 /// `#93c5fd` connectors, `#ffffff` three-node graph).
 fn render_brand_mark(size_px: f32) -> AnyElement {
     canvas(
@@ -4973,4 +7032,2163 @@ fn render_brand_mark(size_px: f32) -> AnyElement {
     .size(px(size_px))
     .flex_none()
     .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::prefs::{load_prefs, GraphDisplay};
+    use gpui_kit::{base::Root, size, test::TestWindowExt, TestAppContext};
+
+    /// On macOS Ctrl+A moves to the start of the line.
+    const SELECT_ALL: &str = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+
+    fn test_app(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<CboardApp>) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_keybindings(cx);
+        });
+        let mut app_handle = None;
+        let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+            let cfg = LaunchConfig {
+                server_url: "http://127.0.0.1:1".into(),
+                ..LaunchConfig::default()
+            };
+            let app = cx.new(|cx| CboardApp::new(cfg, false, window, cx));
+            app.update(cx, |a, cx| {
+                a.seed_for_test(
+                    vec![ProjectEntry {
+                        id: "p1".into(),
+                        title: "Polish Project".into(),
+                        owner_id: String::new(),
+                        visibility: "private".into(),
+                        archived: false,
+                        ..ProjectEntry::default()
+                    }],
+                    Some("p1".into()),
+                    None,
+                    cx,
+                );
+                a.switch_surface(Surface::Canvas, Some(window), cx);
+            });
+            app_handle = Some(app.clone());
+            Root::new(app, window, cx)
+        });
+        (window, app_handle.unwrap())
+    }
+
+    #[gpui_kit::test]
+    fn topbar_nav_tabs_do_not_shift_when_status_pill_width_changes(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let nav_ids = [
+                "nav-tab-Canvas",
+                "nav-tab-Notebooks",
+                "nav-tab-Documents",
+                "nav-tab-Graph",
+            ];
+            let before_xs: Vec<_> = nav_ids
+                .iter()
+                .map(|id| window.find(*id).bounds().origin.x)
+                .collect();
+
+            app.update(cx, |a, cx| {
+                a.conn = ConnState::Offline;
+                a.write_queue.push_back(QueuedSceneWrite {
+                    built: None,
+                    project_id: "p1".into(),
+                    page_id: "page-1".into(),
+                    ops: vec![],
+                    kind: WriteKind::Normal {
+                        pending: None,
+                        nudge_group: None,
+                        enter_inline_text: false,
+                        select_created: false,
+                    },
+                    optimistically_applied: false,
+                });
+                cx.notify();
+            });
+            window.render_frame(cx);
+            assert!(app.read(cx).status_pill_label().contains("queued"));
+            for (id, x) in nav_ids.iter().zip(&before_xs) {
+                assert_eq!(
+                    window.find(*id).bounds().origin.x,
+                    *x,
+                    "{id} shifted when live-status-pill text changed"
+                );
+            }
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn live_write_queue_is_not_dropped_on_page_or_project_switch(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        cx.update_window(window.into(), |_, _, cx| {
+            app.update(cx, |a, cx| {
+                a.active_page_id = Some("page-1".into());
+                a.write_queue.push_back(QueuedSceneWrite {
+                    built: None,
+                    project_id: "p1".into(),
+                    page_id: "page-1".into(),
+                    ops: vec![SceneOp::SetMeta {
+                        node: "n1".into(),
+                        key: "x".into(),
+                        value: serde_json::json!(42.0),
+                    }],
+                    kind: WriteKind::Normal {
+                        pending: None,
+                        nudge_group: None,
+                        enter_inline_text: false,
+                        select_created: false,
+                    },
+                    optimistically_applied: true,
+                });
+                a.reset_active_page_for_fetch(Some("page-2".into()), cx);
+                assert!(
+                    !a.write_queue.is_empty(),
+                    "switching pages must not drop pending queued canvas writes"
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn cross_surface_switch_without_window_sets_root_focus_and_noop_inspector_skips_undo(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = test_app(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            app.update(cx, |a, cx| {
+                a.pending_root_focus = false;
+                a.switch_surface(Surface::Documents, None, cx);
+                assert!(
+                    a.pending_root_focus,
+                    "switch_surface without window must schedule root focus restore"
+                );
+
+                let resp = SceneResponse {
+                    nodes: vec![crate::scene::SceneNode {
+                        id: "r1".into(),
+                        kind: "VectorPath".into(),
+                        parent: Some("page-1".into()),
+                        position: 0,
+                        title: "R".into(),
+                        text: String::new(),
+                        meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+                    }],
+                    truncated: false,
+                    canvases: vec!["page-1".into()],
+                    designs: vec!["page-1".into()],
+                    design_pages: vec![DesignPage {
+                        id: "page-1".into(),
+                        title: "P1".into(),
+                    }],
+                    styles: Default::default(),
+                    revision: None,
+                };
+                a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+                a.commit_inspector_field("r1", InspectorField::X, "24", cx);
+                assert!(
+                    !a.can_undo(),
+                    "equivalent inspector value must not create a no-op undo entry"
+                );
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    fn ask_to_close(cx: &mut TestAppContext, window: gpui_kit::WindowHandle<Root>) -> (bool, bool) {
+        let closes = gpui_kit::VisualTestContext::from_window(window.into(), cx).simulate_close();
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        (closes, cx.has_pending_prompt())
+    }
+
+    #[gpui_kit::test]
+    fn an_update_restart_asks_about_unsaved_edits_and_keep_open_cancels_it(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_keybindings(cx);
+        });
+        let (_requests, rx) = tokio::sync::mpsc::unbounded_channel();
+        let config = LaunchConfig {
+            embedded_server: true,
+            server_url: "http://127.0.0.1:1".into(),
+            ..LaunchConfig::default()
+        };
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(config, false, || true, cx);
+        });
+        cx.run_until_parked();
+        let window = cx.windows()[0].downcast::<Root>().unwrap();
+        let app = window
+            .update(cx, |root, _, _| {
+                root.view().clone().downcast::<CboardApp>().unwrap()
+            })
+            .unwrap();
+        app.update(cx, |a, cx| {
+            let text = crate::scene::SceneNode {
+                id: "t1".into(),
+                kind: "TextNode".into(),
+                parent: Some("page-1".into()),
+                position: 0,
+                title: String::new(),
+                text: "Old".into(),
+                meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+            };
+            let resp = SceneResponse {
+                nodes: vec![text],
+                truncated: false,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                design_pages: vec![DesignPage {
+                    id: "page-1".into(),
+                    title: "P1".into(),
+                }],
+                styles: Default::default(),
+                revision: None,
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+            a.viewport
+                .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx))
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        })
+        .unwrap();
+        app.update(cx, |a, cx| {
+            a.handle_event(
+                AppEvent::Ws(a.ws_generation, WsEvent::Conn(ConnState::ReadOnly)),
+                cx,
+            )
+        });
+        cx.update(crate::update::restart_for_test);
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        assert!(cx.has_pending_prompt(), "quitting asks first");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        // Quitting later, for any other reason, installs nothing.
+        cx.update(lifecycle::quit);
+        for _ in 0..20 {
+            cx.executor().advance_clock(CLOSE_POLL);
+            cx.run_until_parked();
+        }
+        cx.simulate_prompt_answer("Close anyway");
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+        assert!(cx.update(crate::update::take_confirmed).is_none());
+    }
+
+    #[gpui_kit::test]
+    fn closing_asks_about_canvas_edits_the_project_no_longer_takes(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let node = |id: &str, kind: &str, text: &str| crate::scene::SceneNode {
+            id: id.into(),
+            kind: kind.into(),
+            parent: Some("page-1".into()),
+            position: 0,
+            title: String::new(),
+            text: text.into(),
+            meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+        };
+        let conn = |cx: &mut TestAppContext, state: ConnState| {
+            app.update(cx, |a, cx| {
+                a.handle_event(AppEvent::Ws(a.ws_generation, WsEvent::Conn(state)), cx)
+            });
+        };
+        let blur = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                app.read(cx).focus_handle.clone().focus(window, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        app.update(cx, |a, cx| {
+            let resp = SceneResponse {
+                nodes: vec![node("t1", "TextNode", "Old"), node("r1", "VectorPath", "")],
+                truncated: false,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                design_pages: vec![DesignPage {
+                    id: "page-1".into(),
+                    title: "P1".into(),
+                }],
+                styles: Default::default(),
+                revision: None,
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+        });
+
+        // Text on the canvas.
+        app.update(cx, |a, cx| {
+            a.viewport
+                .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx))
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        })
+        .unwrap();
+        conn(cx, ConnState::ReadOnly);
+        // Pressing the X can take the focus first.
+        blur(cx);
+        assert_eq!(ask_to_close(cx, window), (false, true), "canvas text");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("inline-text-editor").value(), Some("Typed"));
+        })
+        .unwrap();
+        // Once the project takes edits again, closing saves the text without asking.
+        conn(cx, ConnState::Live);
+        assert_eq!(ask_to_close(cx, window), (true, false));
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.scene().unwrap().get("t1").unwrap().node.text, "Typed");
+        });
+
+        // A field of the inspector.
+        app.update(cx, |a, cx| {
+            a.set_selection(vec!["r1".into()], true, true, false, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.click("inspector-x", cx);
+            window.press(SELECT_ALL, cx);
+            window.input("77", cx);
+        })
+        .unwrap();
+        conn(cx, ConnState::Offline);
+        blur(cx);
+        assert_eq!(ask_to_close(cx, window), (false, true), "inspector field");
+    }
+
+    #[gpui_kit::test]
+    fn a_read_only_project_takes_select_all_and_copy_but_no_paste(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let node = crate::scene::SceneNode {
+            id: "1@1".into(),
+            kind: "VectorPath".into(),
+            parent: Some("page-1".into()),
+            position: 0,
+            title: String::new(),
+            text: String::new(),
+            meta: serde_json::json!({"x": 10.0, "y": 10.0, "w": 80.0, "h": 40.0}),
+        };
+        app.update(cx, |a, cx| {
+            let scene = SceneResponse {
+                nodes: vec![node],
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                ..SceneResponse::default()
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
+        });
+        set_conn(cx, &app, ConnState::ReadOnly);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            for key in [
+                "ctrl-a",
+                "ctrl-c",
+                "ctrl-v",
+                "ctrl-d",
+                "ctrl-g",
+                "ctrl-shift-g",
+            ] {
+                window.press(key, cx);
+            }
+            let app = app.read(cx);
+            assert_eq!(app.selected_layer_ids(), ["1@1"]);
+            assert_eq!(app.scene().unwrap().layers().len(), 1);
+            assert!(app.canvas_clipboard.is_some());
+            assert!(!app.can_undo());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn duplicate_waits_only_for_layers_that_are_still_being_created(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let node = crate::scene::SceneNode {
+            id: "1@1".into(),
+            kind: "VectorPath".into(),
+            parent: Some("page-1".into()),
+            position: 0,
+            title: String::new(),
+            text: String::new(),
+            meta: serde_json::json!({"x": 10.0, "y": 10.0, "w": 80.0, "h": 40.0}),
+        };
+        app.update(cx, |a, cx| {
+            let scene = SceneResponse {
+                nodes: vec![node],
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                ..SceneResponse::default()
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
+            a.api = Some(Arc::new(ApiClient::unanswered()));
+        });
+        set_conn(cx, &app, ConnState::Live);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("right", cx);
+            assert!(
+                app.read(cx).in_flight_write.is_some(),
+                "the nudge is saving"
+            );
+            window.press("ctrl-d", cx);
+            let creates = |app: &CboardApp| {
+                let queued = app.write_queue.iter().flat_map(|w| &w.ops);
+                queued
+                    .filter_map(|op| match op {
+                        SceneOp::Create { meta, .. } => meta["x"].as_f64(),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                creates(app.read(cx)),
+                [27.0],
+                "copied where the nudge put it"
+            );
+            // These copies are not here yet, so a second set would land on them.
+            window.press("ctrl-d", cx);
+            assert_eq!(creates(app.read(cx)), [27.0]);
+        })
+        .unwrap();
+    }
+
+    /// `n` paths under `parent`, 80 by 40.
+    fn paths(n: i64, parent: &str) -> Vec<crate::scene::SceneNode> {
+        (0..n)
+            .map(|i| crate::scene::SceneNode {
+                id: format!("{i}@1"),
+                kind: "VectorPath".into(),
+                parent: Some(parent.into()),
+                position: i,
+                title: String::new(),
+                text: String::new(),
+                meta: serde_json::json!({"x": 10 + i, "y": 10 + i, "w": 80.0, "h": 40.0}),
+            })
+            .collect()
+    }
+
+    fn open_scene(
+        cx: &mut TestAppContext,
+        app: &Entity<CboardApp>,
+        nodes: Vec<crate::scene::SceneNode>,
+    ) {
+        app.update(cx, |a, cx| {
+            let scene = SceneResponse {
+                nodes,
+                canvases: vec!["page-1".into()],
+                designs: vec!["page-1".into()],
+                ..SceneResponse::default()
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(scene), cx);
+        });
+        set_conn(cx, app, ConnState::Live);
+    }
+
+    #[gpui_kit::test]
+    fn a_group_too_large_for_one_write_is_not_made_in_part(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        // A create, then a move and two positions each: 601 operations.
+        open_scene(cx, &app, paths(200, "page-1"));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-g", cx);
+            let app = app.read(cx);
+            assert_eq!(app.scene().unwrap().layers().len(), 200);
+            assert!(!app.can_undo());
+            let toast = &app.toasts.last().expect("a warning").message;
+            assert!(toast.contains("limit 500"), "{toast}");
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_group_too_large_to_resize_in_one_write_says_so(cx: &mut TestAppContext) {
+        let (_window, app) = test_app(cx);
+        let mut nodes = paths(200, "g");
+        nodes.insert(
+            0,
+            crate::scene::SceneNode {
+                id: "g".into(),
+                kind: "Group".into(),
+                parent: Some("page-1".into()),
+                position: 0,
+                title: String::new(),
+                text: String::new(),
+                meta: serde_json::json!({"x": 0.0, "y": 0.0}),
+            },
+        );
+        open_scene(cx, &app, nodes);
+        app.update(cx, |a, cx| {
+            let before = a.scene().unwrap().get("0@1").unwrap().world;
+            a.commit_canvas_resize("g", Aabb::from_xywh(0.0, 0.0, 900.0, 900.0), cx);
+            assert_eq!(a.scene().unwrap().get("0@1").unwrap().world, before);
+            assert!(!a.can_undo());
+            assert_eq!(a.toasts.len(), 1);
+            let toast = &a.toasts[0].message;
+            assert!(toast.contains("limit 500"), "{toast}");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn layers_on_their_way_into_a_group_are_not_moved_from_their_old_place(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = test_app(cx);
+        open_scene(cx, &app, paths(2, "page-1"));
+        app.update(cx, |a, _| {
+            a.api = Some(Arc::new(ApiClient::unanswered()));
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            app.read(cx).focus_handle.clone().focus(window, cx);
+            window.render_frame(cx);
+            window.press("ctrl-a", cx);
+            window.press("ctrl-g", cx);
+            assert!(app.read(cx).is_create_pending(), "the group is saving");
+            window.press("right", cx);
+            app.update(cx, |a, cx| {
+                a.commit_canvas_move(&["0@1".to_owned()], 5.0, 5.0, cx);
+                assert!(a.write_queue.is_empty());
+            });
+        })
+        .unwrap();
+    }
+
+    fn set_conn(cx: &mut TestAppContext, app: &Entity<CboardApp>, state: ConnState) {
+        app.update(cx, |a, cx| {
+            a.handle_event(AppEvent::Ws(a.ws_generation, WsEvent::Conn(state)), cx)
+        });
+    }
+
+    /// One frame drawn and its events delivered, before and after `f`.
+    fn frame<R>(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> R {
+        let out = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+                let out = f(window, cx);
+                window.render_frame(cx);
+                out
+            })
+            .unwrap();
+        cx.run_until_parked();
+        out
+    }
+
+    /// Notebooks (or My documents) with two items of its own and no server, the second one open.
+    fn open_notes(
+        cx: &mut TestAppContext,
+        surface: Surface,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<CboardApp>) {
+        let (window, app) = test_app(cx);
+        set_conn(cx, &app, ConnState::Live);
+        app.update(cx, |a, cx| a.switch_surface(surface, None, cx));
+        for _ in 0..2 {
+            frame(cx, window, |window, cx| window.click("nb-new", cx));
+        }
+        (window, app)
+    }
+
+    fn notes(app: &Entity<CboardApp>, cx: &App) -> Entity<NotebooksView> {
+        let a = app.read(cx);
+        a.notebooks.clone().or(a.user_docs.clone()).unwrap()
+    }
+
+    /// Takes the focus from the field being typed in, as pressing the X can.
+    fn blur(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        app: &Entity<CboardApp>,
+    ) {
+        frame(cx, window, |window, cx| {
+            app.read(cx).focus_handle.clone().focus(window, cx)
+        });
+    }
+
+    fn type_in_a_new_box(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        text: &str,
+    ) {
+        frame(cx, window, |window, cx| window.click("nb-tool-text", cx));
+        frame(cx, window, |window, cx| {
+            window.click_at("nb-page-scroll", gpui_kit::point(px(300.0), px(200.0)), cx)
+        });
+        frame(cx, window, |window, cx| window.input(text, cx));
+    }
+
+    fn saved_texts(app: &Entity<CboardApp>, cx: &App) -> Vec<String> {
+        let scene = notes(app, cx).read(cx).server_scene_for_test();
+        scene
+            .nodes
+            .into_iter()
+            .flat_map(|n| [n.text, n.title])
+            .collect()
+    }
+
+    /// Text typed before the project stopped taking edits stays in its field, closing asks about
+    /// it, and it is saved once the project takes edits again.
+    fn assert_kept_and_saved_later(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        app: &Entity<CboardApp>,
+        field: &'static str,
+        state: ConnState,
+    ) {
+        set_conn(cx, app, state);
+        blur(cx, window, app);
+        assert_eq!(ask_to_close(cx, window), (false, true), "{field}");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find(field).value(), Some("Typed"));
+        });
+        cx.read(|cx| assert!(!saved_texts(app, cx).contains(&"Typed".to_owned())));
+        set_conn(cx, app, ConnState::Live);
+        assert_eq!(ask_to_close(cx, window), (true, false), "{field}");
+        cx.read(|cx| assert!(saved_texts(app, cx).contains(&"Typed".to_owned())));
+    }
+
+    fn add_project(cx: &mut TestAppContext, app: &Entity<CboardApp>, id: &str) {
+        app.update(cx, |a, _| {
+            a.projects.push(ProjectEntry {
+                id: id.into(),
+                title: id.into(),
+                ..ProjectEntry::default()
+            })
+        });
+    }
+
+    fn active_project(cx: &TestAppContext, app: &Entity<CboardApp>) -> Option<String> {
+        app.read_with(cx, |a, _| a.active_project_id.clone())
+    }
+
+    /// Every way out of a project that would drop the text typed in it.
+    fn ways_out() -> [(&'static str, CommandKind, Option<String>); 3] {
+        let p2 = || Some("p2".to_owned());
+        [
+            (
+                "another project",
+                CommandKind::OpenProject("p2".into()),
+                p2(),
+            ),
+            // Opening it again reloads it.
+            (
+                "the same project",
+                CommandKind::OpenProject("p1".into()),
+                Some("p1".to_owned()),
+            ),
+            ("Home", CommandKind::GoSurface(Surface::Home), None),
+        ]
+    }
+
+    fn go(cx: &mut TestAppContext, app: &Entity<CboardApp>, to: &CommandKind) {
+        app.update(cx, |a, cx| {
+            a.execute_command_with_window(to.clone(), None, cx)
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_custom_ink_and_text_size_outlive_the_notebooks_tab(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        frame(cx, window, |window, cx| window.click("nb-tool-text", cx));
+        frame(cx, window, |window, cx| window.click("nb-size-up", cx));
+        frame(cx, window, |window, cx| window.click("nb-color-custom", cx));
+        frame(cx, window, |window, cx| window.click("color-picker-sv", cx));
+        let left = cx.read(|cx| notes(&app, cx).read(cx).ink_session());
+        assert_eq!(left.text_pt, Some(13));
+        assert!(left.custom.is_some());
+
+        go(cx, &app, &CommandKind::GoSurface(Surface::Canvas));
+        frame(cx, window, |_, _| ());
+        app.read_with(cx, |a, _| assert!(a.notebooks.is_none()));
+        go(cx, &app, &CommandKind::GoSurface(Surface::Notebooks));
+        frame(cx, window, |_, _| ());
+        let back = cx.read(|cx| notes(&app, cx).read(cx).ink_session());
+        assert_eq!(back, left);
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.annotate_ink_session, InkSession::default());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_read_only_project_asks_before_it_drops_notebook_text(cx: &mut TestAppContext) {
+        for (name, to, lands_on) in ways_out() {
+            let (window, app) = open_notes(cx, Surface::Notebooks);
+            add_project(cx, &app, "p2");
+            type_in_a_new_box(cx, window, "Typed");
+            set_conn(cx, &app, ConnState::ReadOnly);
+
+            go(cx, &app, &to);
+            assert!(cx.has_pending_prompt(), "{name}");
+            // Asking twice shows one question.
+            go(cx, &app, &to);
+            cx.simulate_prompt_answer("Stay");
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt(), "{name}");
+            assert_eq!(active_project(cx, &app).as_deref(), Some("p1"), "{name}");
+            frame(cx, window, |window, _| {
+                assert_eq!(window.find("nb-block-input").value(), Some("Typed"));
+            });
+
+            go(cx, &app, &to);
+            cx.simulate_prompt_answer("Switch anyway");
+            cx.run_until_parked();
+            assert_eq!(active_project(cx, &app), lands_on, "{name}");
+            // What was typed is gone, so it cannot end up in a project that takes edits.
+            set_conn(cx, &app, ConnState::Live);
+            app.read_with(cx, |a, cx| {
+                assert!(!a.edits_refused(cx) && !a.unsaved(cx), "{name}")
+            });
+        }
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_project_that_takes_edits_does_not_ask(cx: &mut TestAppContext) {
+        for (name, to, lands_on) in ways_out() {
+            let (window, app) = open_notes(cx, Surface::Notebooks);
+            add_project(cx, &app, "p2");
+            type_in_a_new_box(cx, window, "Typed");
+            go(cx, &app, &to);
+            assert!(!cx.has_pending_prompt(), "{name}");
+            assert_eq!(active_project(cx, &app), lands_on, "{name}");
+        }
+    }
+
+    /// The canvas of p1 with "Typed" in a text layer, in a project that became read-only.
+    fn typed_on_a_read_only_canvas(
+        cx: &mut TestAppContext,
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<CboardApp>) {
+        let (window, app) = test_app(cx);
+        add_project(cx, &app, "p2");
+        app.update(cx, |a, cx| {
+            let page = |id: &str| DesignPage {
+                id: id.into(),
+                title: id.into(),
+            };
+            let resp = SceneResponse {
+                nodes: vec![crate::scene::SceneNode {
+                    id: "t1".into(),
+                    kind: "TextNode".into(),
+                    parent: Some("page-1".into()),
+                    position: 0,
+                    title: String::new(),
+                    text: "Old".into(),
+                    meta: serde_json::json!({"x": 24.0, "y": 10.0, "w": 100.0, "h": 80.0}),
+                }],
+                truncated: false,
+                canvases: vec!["page-1".into(), "page-2".into()],
+                designs: vec!["page-1".into(), "page-2".into()],
+                design_pages: vec![page("page-1"), page("page-2")],
+                styles: Default::default(),
+                revision: None,
+            };
+            a.seed_for_test(a.projects.clone(), Some("p1".into()), Some(resp), cx);
+            a.viewport
+                .update(cx, |vp, cx| vp.request_inline_text_edit("t1".into(), cx));
+        });
+        frame(cx, window, |window, cx| {
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        });
+        set_conn(cx, &app, ConnState::ReadOnly);
+        (window, app)
+    }
+
+    fn canvas_text_is_kept(cx: &mut TestAppContext, window: gpui_kit::WindowHandle<Root>) {
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find("inline-text-editor").value(), Some("Typed"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn leaving_a_read_only_canvas_asks_before_it_drops_text(cx: &mut TestAppContext) {
+        let (window, app) = typed_on_a_read_only_canvas(cx);
+        go(cx, &app, &CommandKind::OpenProject("p2".into()));
+        cx.simulate_prompt_answer("Stay");
+        cx.run_until_parked();
+        assert_eq!(active_project(cx, &app).as_deref(), Some("p1"));
+        canvas_text_is_kept(cx, window);
+
+        app.update(cx, |a, cx| a.switch_page_from_rail("page-2".into(), cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Stay");
+        cx.run_until_parked();
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.active_page_id.as_deref(), Some("page-1"))
+        });
+        canvas_text_is_kept(cx, window);
+
+        app.update(cx, |a, cx| a.switch_page_from_rail("page-2".into(), cx));
+        cx.run_until_parked();
+        cx.simulate_prompt_answer("Switch anyway");
+        cx.run_until_parked();
+        app.read_with(cx, |a, cx| {
+            assert_eq!(a.active_page_id.as_deref(), Some("page-2"));
+            assert!(!a.edits_refused(cx));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn canvas_text_given_up_does_not_reach_the_next_project(cx: &mut TestAppContext) {
+        let (window, app) = typed_on_a_read_only_canvas(cx);
+        go(cx, &app, &CommandKind::OpenProject("p2".into()));
+        cx.simulate_prompt_answer("Switch anyway");
+        cx.run_until_parked();
+        assert_eq!(active_project(cx, &app).as_deref(), Some("p2"));
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |_, _| ());
+        app.read_with(cx, |a, cx| {
+            assert!(!a.viewport.read(cx).has_unsaved_text(cx));
+            assert!(!a.inspector.read(cx).has_unsaved_fields());
+        });
+        assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn another_surface_of_a_read_only_project_keeps_the_canvas_text(cx: &mut TestAppContext) {
+        let (window, app) = typed_on_a_read_only_canvas(cx);
+        for surface in [Surface::Notebooks, Surface::Canvas] {
+            go(cx, &app, &CommandKind::GoSurface(surface));
+            assert!(!cx.has_pending_prompt());
+            frame(cx, window, |_, _| ());
+        }
+        canvas_text_is_kept(cx, window);
+        // It is saved once the project takes edits again.
+        set_conn(cx, &app, ConnState::Live);
+        assert_eq!(ask_to_close(cx, window), (true, false));
+        app.read_with(cx, |a, _| {
+            assert_eq!(a.scene().unwrap().get("t1").unwrap().node.text, "Typed");
+        });
+    }
+
+    #[gpui_kit::test]
+    fn the_settings_switch_turns_closing_to_the_tray_off(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let (_tx, rx) = mpsc::unbounded_channel();
+        // Only for its tray: this test's own window is `window`.
+        cx.update(|cx| {
+            lifecycle::listen(rx, cx);
+            lifecycle::start(LaunchConfig::default(), false, || true, cx);
+        });
+        app.update(cx, |a, cx| {
+            a.embedded_server = true;
+            a.switch_surface(Surface::Settings, None, cx);
+        });
+        assert!(app.read_with(cx, |a, _| a.prefs.close_to_tray));
+        frame(cx, window, |window, cx| window.click("settings-tray", cx));
+        assert!(!app.read_with(cx, |a, _| a.prefs.close_to_tray));
+    }
+
+    #[gpui_kit::test]
+    fn a_notebook_text_box_keeps_its_text_when_the_project_becomes_read_only(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        assert_kept_and_saved_later(cx, window, &app, "nb-block-input", ConnState::ReadOnly);
+    }
+
+    #[gpui_kit::test]
+    fn a_saved_text_box_keeps_its_new_text_when_the_project_goes_offline(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Old");
+        frame(cx, window, |window, cx| window.press("enter", cx));
+        let id = cx.read(|cx| {
+            let view = notes(&app, cx);
+            let page = view.read(cx).state().selected_page().unwrap().clone();
+            page.blocks[0].id.clone()
+        });
+        frame(cx, window, |window, cx| {
+            window.click(format!("nb-block-{id}"), cx)
+        });
+        frame(cx, window, |window, cx| {
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        });
+        assert_kept_and_saved_later(cx, window, &app, "nb-block-input", ConnState::Offline);
+    }
+
+    #[gpui_kit::test]
+    fn a_notebook_name_keeps_its_text_when_the_project_becomes_read_only(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        let id = cx.read(|cx| notes(&app, cx).read(cx).state().list[0].id.clone());
+        frame(cx, window, |window, cx| {
+            window.right_click(format!("nb-row-{id}"), cx)
+        });
+        frame(cx, window, |window, cx| window.click("nb-ctx-rename", cx));
+        frame(cx, window, |window, cx| {
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        });
+        assert_kept_and_saved_later(cx, window, &app, "nb-rename-input", ConnState::ReadOnly);
+    }
+
+    #[gpui_kit::test]
+    fn a_document_title_keeps_its_text_when_the_project_becomes_read_only(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        frame(cx, window, |window, cx| window.click("nb-header-title", cx));
+        frame(cx, window, |window, cx| {
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        });
+        assert_kept_and_saved_later(cx, window, &app, "nb-header-rename", ConnState::ReadOnly);
+    }
+
+    #[gpui_kit::test]
+    fn a_field_nothing_was_typed_in_closes_when_the_project_becomes_read_only(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "");
+        cx.read(|cx| assert!(notes(&app, cx).read(cx).is_editing_block()));
+        set_conn(cx, &app, ConnState::ReadOnly);
+        frame(cx, window, |_, _| ());
+        cx.read(|cx| assert!(!notes(&app, cx).read(cx).is_editing_block()));
+        assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn moving_around_a_read_only_project_does_not_drop_typed_text(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        set_conn(cx, &app, ConnState::ReadOnly);
+        let (open, other) = cx.read(|cx| {
+            let view = notes(&app, cx);
+            let st = view.read(cx).state();
+            let open = st.selection.notebook.clone().unwrap();
+            let other = st.list.iter().find(|n| n.id != open).unwrap().id.clone();
+            (open, other)
+        });
+        // Another notebook: this one stays open, and says why.
+        frame(cx, window, |window, cx| {
+            window.click(format!("nb-open-{other}"), cx)
+        });
+        frame(cx, window, |window, cx| {
+            let view = notes(&app, cx);
+            assert_eq!(
+                view.read(cx).state().selection.notebook.as_deref(),
+                Some(open.as_str())
+            );
+            assert!(window.try_find("nb-notice").is_some());
+        });
+        // Another surface and back.
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        assert_eq!(ask_to_close(cx, window), (false, true), "from the canvas");
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        app.update(cx, |a, cx| a.switch_surface(Surface::Notebooks, None, cx));
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find("nb-block-input").value(), Some("Typed"));
+        });
+        // Escape gives the text up; then nothing holds up closing.
+        frame(cx, window, |window, cx| window.click("nb-block-input", cx));
+        frame(cx, window, |window, cx| window.press("escape", cx));
+        assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn a_document_title_survives_a_read_only_visit_to_another_surface(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        frame(cx, window, |window, cx| window.click("nb-header-title", cx));
+        frame(cx, window, |window, cx| {
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        });
+        set_conn(cx, &app, ConnState::Offline);
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        assert_eq!(ask_to_close(cx, window), (false, true));
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+        app.update(cx, |a, cx| a.switch_surface(Surface::Documents, None, cx));
+        frame(cx, window, |window, _| {
+            assert_eq!(window.find("nb-header-rename").value(), Some("Typed"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_kept_title_goes_to_its_own_document_once_the_project_takes_edits(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        let title = |cx: &mut TestAppContext, id: &str| {
+            cx.read(|cx| {
+                let view = notes(&app, cx);
+                let list = &view.read(cx).state().list;
+                list.iter().find(|n| n.id == id).unwrap().title.clone()
+            })
+        };
+        let (open, other) = cx.read(|cx| {
+            let view = notes(&app, cx);
+            let st = view.read(cx).state();
+            let open = st.selection.notebook.clone().unwrap();
+            let other = st.list.iter().find(|n| n.id != open).unwrap().id.clone();
+            (open, other)
+        });
+        let other_title = title(cx, &other);
+        frame(cx, window, |window, cx| window.click("nb-header-title", cx));
+        frame(cx, window, |window, cx| {
+            window.press(SELECT_ALL, cx);
+            window.input("Typed", cx);
+        });
+        set_conn(cx, &app, ConnState::ReadOnly);
+        blur(cx, window, &app);
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |window, cx| {
+            window.click(format!("nb-open-{other}"), cx)
+        });
+        app.update(cx, |a, cx| a.commit_unsaved(cx));
+        assert_eq!(title(cx, &open), "Typed");
+        assert_eq!(title(cx, &other), other_title);
+    }
+
+    #[gpui_kit::test]
+    fn a_field_left_while_read_only_is_saved_when_the_project_takes_edits(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        set_conn(cx, &app, ConnState::Offline);
+        blur(cx, window, &app);
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |_, _| ());
+        cx.read(|cx| {
+            assert!(saved_texts(&app, cx).contains(&"Typed".to_owned()));
+            assert!(!notes(&app, cx).read(cx).is_editing_block());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_short_offline_spell_does_not_close_the_box_being_typed_in(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Ty");
+        set_conn(cx, &app, ConnState::Offline);
+        frame(cx, window, |_, _| ());
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |window, cx| window.input("ped", cx));
+        frame(cx, window, |window, cx| window.press("enter", cx));
+        cx.read(|cx| assert!(saved_texts(&app, cx).contains(&"Typed".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    fn document_text_kept_offline_is_saved_when_the_project_takes_edits(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Documents);
+        frame(cx, window, |window, cx| {
+            window.click_at("doc-sheet", point(px(50.0), px(200.0)), cx)
+        });
+        frame(cx, window, |window, cx| window.input("Typed", cx));
+        set_conn(cx, &app, ConnState::Offline);
+        cx.executor().advance_clock(Duration::from_secs(5));
+        cx.run_until_parked();
+        cx.read(|cx| assert!(!saved_texts(&app, cx).contains(&"Typed".to_owned())));
+        set_conn(cx, &app, ConnState::Live);
+        cx.read(|cx| assert!(saved_texts(&app, cx).contains(&"Typed".to_owned())));
+    }
+
+    #[gpui_kit::test]
+    fn leaving_notebooks_saves_the_text_box_being_typed_in(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        let view = cx.read(|cx| notes(&app, cx));
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        view.read_with(cx, |v, _| {
+            let scene = v.server_scene_for_test();
+            assert!(scene.nodes.iter().any(|n| n.text == "Typed"));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn text_kept_from_a_read_only_spell_is_saved_from_another_surface(cx: &mut TestAppContext) {
+        let (window, app) = open_notes(cx, Surface::Notebooks);
+        type_in_a_new_box(cx, window, "Typed");
+        set_conn(cx, &app, ConnState::ReadOnly);
+        let view = cx.read(|cx| notes(&app, cx));
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| ());
+        set_conn(cx, &app, ConnState::Live);
+        frame(cx, window, |_, _| ());
+        view.read_with(cx, |v, _| {
+            let scene = v.server_scene_for_test();
+            assert!(scene.nodes.iter().any(|n| n.text == "Typed"));
+        });
+        app.read_with(cx, |a, _| assert!(a.notebooks.is_none()));
+    }
+
+    #[gpui_kit::test]
+    fn closing_asks_about_a_write_that_failed_just_before_the_click(cx: &mut TestAppContext) {
+        let (window, app) = test_app(cx);
+        let api = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        app.update(cx, |a, _| {
+            a.api = Some(Arc::clone(&api));
+            a.in_flight_write = Some(7);
+        });
+        // The write has failed on the network thread, and the UI has not heard of it.
+        drop(api.spawn_write(async { Err::<(), _>("refused".to_owned()) }));
+        while api.writes_in_flight() > 0 {
+            std::thread::yield_now();
+        }
+        let closes = gpui_kit::VisualTestContext::from_window(window.into(), cx).simulate_close();
+        assert!(!closes);
+        app.update(cx, |a, cx| {
+            a.handle_event(
+                AppEvent::SceneOpsCompleted {
+                    write_id: 7,
+                    project_id: "p1".into(),
+                    page_id: "page-1".into(),
+                    ops: Vec::new(),
+                    kind: WriteKind::Normal {
+                        pending: None,
+                        nudge_group: None,
+                        enter_inline_text: false,
+                        select_created: false,
+                    },
+                    optimistically_applied: false,
+                    result: Err("refused".into()),
+                },
+                cx,
+            );
+        });
+        cx.executor().advance_clock(CLOSE_POLL);
+        cx.run_until_parked();
+        assert!(
+            cx.has_pending_prompt(),
+            "the lost write must be asked about"
+        );
+        cx.simulate_prompt_answer("Keep open");
+        cx.run_until_parked();
+
+        // The user knows of that failure now: it does not hold up the next close.
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        assert_eq!(ask_to_close(cx, window), (true, false));
+    }
+
+    #[gpui_kit::test]
+    fn graph_display_settings_survive_a_restart_and_project_switches(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(crate::prefs::GPUI_PREFS_FILE);
+        let saved = GraphDisplay {
+            show_arrows: true,
+            label_threshold: 0.25,
+            node_size_scale: 1.5,
+        };
+        let prefs = AppPrefs {
+            graph_display: saved,
+            ..AppPrefs::default()
+        };
+        save_prefs(&path, &prefs).unwrap();
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_keybindings(cx);
+        });
+        let mut app = None;
+        let window = cx.open_window(size(px(1280.0), px(820.0)), |window, cx| {
+            let cfg = LaunchConfig {
+                server_url: "http://127.0.0.1:0".into(),
+                prefs_path: Some(path.clone()),
+                initial_prefs: load_prefs(&path),
+                ..LaunchConfig::default()
+            };
+            let view = cx.new(|cx| CboardApp::new(cfg, false, window, cx));
+            view.update(cx, |a, cx| {
+                let project = |id: &str| ProjectEntry {
+                    id: id.into(),
+                    title: id.into(),
+                    ..ProjectEntry::default()
+                };
+                a.seed_for_test(
+                    vec![project("p1"), project("p2")],
+                    Some("p1".into()),
+                    None,
+                    cx,
+                );
+                a.api = Some(Arc::new(ApiClient::unanswered()));
+                a.switch_surface(Surface::Graph, Some(window), cx);
+            });
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let shown = |cx: &mut TestAppContext| {
+            app.read_with(cx, |a, cx| {
+                a.graph.as_ref().unwrap().read(cx).display_for_test(cx)
+            })
+        };
+        frame(cx, window, |_, _| {});
+        assert_eq!(shown(cx), (saved, saved));
+
+        frame(cx, window, |window, cx| {
+            window.click("graph-sec-filters", cx);
+            window.click("graph-sec-groups", cx);
+            window.click("graph-flag-show-arrows", cx);
+        });
+        let toggled = GraphDisplay {
+            show_arrows: false,
+            ..saved
+        };
+        assert_eq!(load_prefs(&path).graph_display, toggled);
+
+        app.update(cx, |a, cx| a.switch_surface(Surface::Canvas, None, cx));
+        frame(cx, window, |_, _| {});
+        app.update(cx, |a, cx| a.switch_surface(Surface::Graph, None, cx));
+        frame(cx, window, |_, _| {});
+        assert_eq!(shown(cx), (toggled, toggled));
+
+        app.update(cx, |a, cx| {
+            a.open_project("p2".into(), None, cx);
+            a.switch_surface(Surface::Graph, None, cx);
+        });
+        frame(cx, window, |_, _| {});
+        assert_eq!(shown(cx), (toggled, toggled));
+    }
+
+    /// My documents with one empty document open, on a server in this process.
+    struct ServedDoc {
+        window: gpui_kit::WindowHandle<Root>,
+        app: Entity<CboardApp>,
+        api: Arc<ApiClient>,
+        /// A client of its own for the test, so the app's runtime can be held up.
+        reader: ApiClient,
+        rt: tokio::runtime::Runtime,
+        project: String,
+        doc: String,
+        server: crate::runtime::EmbeddedServer,
+        faults: crate::api::faults::Faults,
+        _data: tempfile::TempDir,
+    }
+
+    impl ServedDoc {
+        fn open(cx: &mut TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            let data = tempfile::tempdir().unwrap();
+            let server =
+                crate::runtime::EmbeddedServer::start_without_background(data.path(), Some(0))
+                    .unwrap();
+            let reader = ApiClient::new(server.base_url.clone()).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (project, doc) = rt.block_on(async {
+                let project = reader.create_project("Docs", "private").await.unwrap().id;
+                let ops = crate::notebooks_model::create_document_ops("Doc");
+                let reply = reader.write_scene_ops(&project, ops).await.unwrap();
+                let made = reply.created.iter();
+                let doc = made
+                    .filter(|c| c.client_id.as_deref() == Some("nb"))
+                    .map(|c| c.node_id.clone())
+                    .next();
+                (project, doc.unwrap())
+            });
+            let faults = crate::api::faults::Faults::before(&server.base_url);
+            let api = Arc::new(ApiClient::new(faults.base_url.clone()).unwrap());
+            let (window, app) = test_app(cx);
+            app.update(cx, |a, cx| {
+                a.api = Some(Arc::clone(&api));
+                a.active_project_id = Some(project.clone());
+                a.user_doc_selection.notebook = Some(doc.clone());
+                a.switch_surface(Surface::Documents, None, cx);
+            });
+            set_conn(cx, &app, ConnState::Live);
+            let started = Instant::now();
+            loop {
+                frame(cx, window, |_, _| ());
+                if cx.read(|cx| !notes(&app, cx).read(cx).state().pages.is_empty()) {
+                    break;
+                }
+                assert!(started.elapsed() < Duration::from_secs(20), "no document");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            frame(cx, window, |window, cx| {
+                window.click_at("doc-sheet", point(px(50.0), px(200.0)), cx)
+            });
+            Self {
+                window,
+                app,
+                api,
+                reader,
+                rt,
+                project,
+                doc,
+                server,
+                faults,
+                _data: data,
+            }
+        }
+
+        /// Types lines without letting the view handle any answer of the server.
+        fn type_lines(&self, cx: &mut TestAppContext, lines: &[&str]) {
+            cx.update_window(self.window.into(), |_, window, cx| {
+                for (i, line) in lines.iter().enumerate() {
+                    if i > 0 {
+                        window.press("enter", cx);
+                        window.render_frame(cx);
+                    }
+                    window.input(line, cx);
+                    window.render_frame(cx);
+                }
+            })
+            .unwrap();
+        }
+
+        fn start_save(&self, cx: &mut TestAppContext) {
+            self.app.update(cx, |a, cx| a.commit_unsaved(cx));
+        }
+
+        /// Holds both threads of the app's runtime, so no write is sent until the result is dropped.
+        fn hold_network(&self) -> std::sync::mpsc::Sender<()> {
+            let held = Arc::new(std::sync::Barrier::new(3));
+            let (hold, wait) = std::sync::mpsc::channel();
+            let wait = Arc::new(std::sync::Mutex::new(wait));
+            for _ in 0..2 {
+                let (held, wait) = (Arc::clone(&held), Arc::clone(&wait));
+                self.api.spawn_future(async move {
+                    held.wait();
+                    let _ = wait.lock().unwrap().recv();
+                });
+            }
+            held.wait();
+            hold
+        }
+
+        fn wait_for_answers(&self) {
+            let started = Instant::now();
+            while self.api.writes_in_flight() > 0 {
+                assert!(started.elapsed() < Duration::from_secs(20), "no answer");
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+
+        /// The text of each block the server holds.
+        fn stored(&self) -> Vec<String> {
+            let read = self
+                .reader
+                .fetch_notes_scene(&self.project, Some(&self.doc));
+            let scene = self.rt.block_on(read).unwrap();
+            let mut st = crate::notebooks_model::NotebookState::for_documents(Default::default());
+            st.selection.notebook = Some(self.doc.clone());
+            st.apply_pages(&self.doc, &scene);
+            let blocks = st.pages[0].blocks.iter();
+            blocks.map(crate::doc_editor::text_of).collect()
+        }
+
+        /// Exits, then lets the view handle its answers: they must not send anything twice.
+        fn exit_and_check(&mut self, cx: &mut TestAppContext, expected: &[&str], failed: usize) {
+            self.app.update(cx, |a, cx| a.save_before_exit(cx));
+            assert_eq!(self.stored(), expected, "stored when the exit went on");
+            assert_eq!(self.api.writes_in_flight(), 0);
+            for _ in 0..5 {
+                cx.executor().advance_clock(Duration::from_secs(1));
+                cx.run_until_parked();
+                self.wait_for_answers();
+            }
+            assert_eq!(self.stored(), expected, "stored after the late answers");
+            assert_eq!(self.api.failed_writes(), failed);
+            self.server.shutdown();
+        }
+    }
+
+    fn let_go_soon(hold: std::sync::mpsc::Sender<()>) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(hold);
+        })
+    }
+
+    #[gpui_kit::test]
+    fn exit_waits_for_the_save_of_a_document(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        t.type_lines(cx, &["One", "Two"]);
+        let release = let_go_soon(t.hold_network());
+        t.exit_and_check(cx, &["One", "Two"], 0);
+        release.join().unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn exit_sends_document_text_typed_during_an_earlier_save(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        let hold = t.hold_network();
+        t.type_lines(cx, &["One", "Two"]);
+        t.start_save(cx);
+        assert_eq!(t.api.writes_in_flight(), 1, "a document save counts");
+        t.type_lines(cx, &[" more", "Three"]);
+        let release = let_go_soon(hold);
+        t.exit_and_check(cx, &["One", "Two more", "Three"], 0);
+        release.join().unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn exit_sends_document_text_typed_before_an_answer_was_handled(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        t.type_lines(cx, &["One", "Two"]);
+        t.start_save(cx);
+        let started = Instant::now();
+        while t.stored() != ["One", "Two"] {
+            assert!(started.elapsed() < Duration::from_secs(20), "not stored");
+        }
+        t.wait_for_answers();
+        assert!(cx.read(|cx| notes(&t.app, cx).read(cx).unsaved()));
+        t.type_lines(cx, &[" more", "Three"]);
+        t.exit_and_check(cx, &["One", "Two more", "Three"], 0);
+    }
+
+    #[gpui_kit::test]
+    fn exit_stores_document_text_once_when_an_answer_is_lost(cx: &mut TestAppContext) {
+        use crate::api::faults::Fault;
+        for fault in [Fault::LoseAnswer, Fault::Break, Fault::Refuse] {
+            let mut t = ServedDoc::open(cx);
+            t.faults.plan(&[fault]);
+            t.type_lines(cx, &["One", "Two"]);
+            t.start_save(cx);
+            t.type_lines(cx, &[" more", "Three"]);
+            t.exit_and_check(cx, &["One", "Two more", "Three"], 1);
+            assert!(t.faults.done());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_document_save_that_fails_counts_as_failed(cx: &mut TestAppContext) {
+        let mut t = ServedDoc::open(cx);
+        t.type_lines(cx, &["One"]);
+        t.server.shutdown();
+        t.start_save(cx);
+        let started = Instant::now();
+        while t.api.failed_writes() == 0 {
+            assert!(started.elapsed() < Duration::from_secs(20), "not counted");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!((t.api.failed_writes(), t.api.writes_in_flight()), (1, 0));
+    }
+
+    /// A live server with one page, and an app reading it with no socket of its own.
+    struct CanvasHarness {
+        app: Entity<CboardApp>,
+        api: Arc<ApiClient>,
+        /// The other writer. Its connections live on `rt`, so the app cannot share them.
+        writer: ApiClient,
+        rt: tokio::runtime::Runtime,
+        project: String,
+        page: String,
+        _server: crate::runtime::EmbeddedServer,
+        _data: tempfile::TempDir,
+    }
+
+    impl CanvasHarness {
+        fn new(cx: &mut TestAppContext) -> Self {
+            cx.executor().allow_parking();
+            let data = tempfile::tempdir().unwrap();
+            let server =
+                crate::runtime::EmbeddedServer::start_without_background(data.path(), Some(0))
+                    .unwrap();
+            let api = Arc::new(ApiClient::new(server.base_url.clone()).unwrap());
+            let writer = ApiClient::new(server.base_url.clone()).unwrap();
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let (project, page) = rt.block_on(async {
+                let project = writer.create_project("Canvas", "private").await.unwrap().id;
+                let ops = crate::scene::create_page_ops("One");
+                let reply = writer.write_scene_ops(&project, ops).await.unwrap();
+                let page = crate::scene::created_page_id(&reply).unwrap();
+                (project, page)
+            });
+            let (_, app) = test_app(cx);
+            app.update(cx, |a, cx| {
+                a.api = Some(Arc::clone(&api));
+                a.active_project_id = Some(project.clone());
+                // A socket that may edit, without one.
+                a.conn = ConnState::Live;
+                a.fetch_scene_for(&project, None, true, cx);
+            });
+            let this = Self {
+                app,
+                api,
+                writer,
+                rt,
+                project,
+                page,
+                _server: server,
+                _data: data,
+            };
+            settle(cx, &this.app);
+            this.app.update(cx, |a, _| {
+                assert_eq!(a.active_page_id.as_ref(), Some(&this.page));
+                a.scene_reads = 0;
+            });
+            this
+        }
+
+        /// Another writer adds a frame to `page`.
+        fn add_frame(&self, page: &str) -> String {
+            let ops = serde_json::json!([{"op": "create", "kind": "Frame", "client_id": "f",
+                "parent": page, "meta": {"x": 0, "y": 0, "w": 50, "h": 50}}]);
+            let write = self.writer.write_scene_ops(&self.project, ops);
+            let reply = self.rt.block_on(write).unwrap();
+            reply.created[0].node_id.clone()
+        }
+
+        fn show(&self, cx: &mut TestAppContext, surface: Surface) {
+            self.app
+                .update(cx, |a, cx| a.switch_surface(surface, None, cx));
+        }
+
+        /// A write of the shown page is answered.
+        fn answer_write(&self, cx: &mut TestAppContext) {
+            self.app.update(cx, |a, cx| {
+                a.in_flight_write = Some(99);
+                let done = AppEvent::SceneOpsCompleted {
+                    write_id: 99,
+                    project_id: self.project.clone(),
+                    page_id: self.page.clone(),
+                    ops: Vec::new(),
+                    kind: WriteKind::Normal {
+                        pending: None,
+                        nudge_group: None,
+                        enter_inline_text: false,
+                        select_created: false,
+                    },
+                    optimistically_applied: false,
+                    result: Err("lost".into()),
+                };
+                a.handle_event(done, cx);
+            });
+        }
+
+        fn add_page(&self, title: &str) -> String {
+            let ops = crate::scene::create_page_ops(title);
+            let write = self.writer.write_scene_ops(&self.project, ops);
+            crate::scene::created_page_id(&self.rt.block_on(write).unwrap()).unwrap()
+        }
+
+        fn open_link(&self, cx: &mut TestAppContext, page: &str, layer: Option<&str>) {
+            let place = Destination::Canvas {
+                page: page.to_owned(),
+                layer: layer.map(str::to_owned),
+            };
+            self.app.update(cx, |a, cx| a.open_destination(place, cx));
+        }
+
+        fn assert_on(&self, cx: &mut TestAppContext, page: &str) {
+            self.app.update(cx, |a, _| {
+                assert_eq!(a.active_page_id.as_deref(), Some(page));
+            });
+        }
+
+        fn changed(&self, cx: &mut TestAppContext) {
+            self.app.update(cx, |a, cx| {
+                a.handle_event(
+                    AppEvent::Ws(a.ws_generation, WsEvent::SceneChanged(None)),
+                    cx,
+                )
+            });
+        }
+
+        fn reads(&self, cx: &mut TestAppContext) -> usize {
+            self.app.update(cx, |a, _| a.scene_reads)
+        }
+
+        fn assert_shows(&self, cx: &mut TestAppContext, id: &str) {
+            self.app.update(cx, |a, _| {
+                assert!(a.scene.as_ref().is_some_and(|s| s.get(id).is_some()));
+            });
+        }
+    }
+
+    /// Runs until no read or write is under way and no shown canvas waits for one.
+    fn settle(cx: &mut TestAppContext, app: &Entity<CboardApp>) {
+        let started = Instant::now();
+        loop {
+            cx.run_until_parked();
+            let idle = app.update(cx, |a, _| {
+                a.scene_read.is_none()
+                    && !(a.read_wanted() && a.surface == Surface::Canvas)
+                    && !a.is_write_pending()
+            });
+            if idle {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "never idle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    impl CanvasHarness {
+        /// The app writes `ops` to the shown page.
+        fn submit(&self, cx: &mut TestAppContext, ops: serde_json::Value) {
+            let ops: Vec<SceneOp> = serde_json::from_value(ops).unwrap();
+            self.app.update(cx, |a, cx| {
+                a.submit_scene_ops(ops, false, false, false, cx);
+                assert!(a.is_write_pending(), "the write went out");
+            });
+        }
+
+        fn server(&self) -> SceneResponse {
+            let read = self.writer.fetch_scene(&self.project, Some(&self.page));
+            self.rt.block_on(read).unwrap()
+        }
+
+        fn revision(&self) -> u64 {
+            self.server().revision.unwrap()
+        }
+
+        fn changed_at(&self, cx: &mut TestAppContext, revision: u64) {
+            self.app.update(cx, |a, cx| {
+                let event = WsEvent::SceneChanged(Some(revision));
+                a.handle_event(AppEvent::Ws(a.ws_generation, event), cx)
+            });
+        }
+
+        /// The write has been stored and its reply is not handled yet.
+        fn stored_after(&self, revision: u64) {
+            let started = Instant::now();
+            while self.revision() == revision {
+                assert!(started.elapsed() < Duration::from_secs(20), "never stored");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        /// A frame that was there before the reads were counted.
+        fn frame(&self, cx: &mut TestAppContext) -> String {
+            let id = self.add_frame(&self.page);
+            self.changed(cx);
+            settle(cx, &self.app);
+            self.app.update(cx, |a, _| a.scene_reads = 0);
+            id
+        }
+
+        fn assert_matches_server(&self, cx: &mut TestAppContext) {
+            let server = DesignScene::new(&self.server(), &self.page);
+            let shown = |s: &DesignScene| {
+                let mut out: Vec<String> = s
+                    .layers()
+                    .iter()
+                    .map(|l| {
+                        let n = &l.node;
+                        let meta: std::collections::BTreeMap<_, _> =
+                            n.meta.as_object().into_iter().flatten().collect();
+                        format!("{} {:?} {} {:?}", n.id, n.parent, n.position, meta)
+                    })
+                    .collect();
+                out.sort();
+                out
+            };
+            self.app.update(cx, |a, _| {
+                assert_eq!(shown(a.scene.as_ref().unwrap()), shown(&server));
+                assert_eq!(shown(a.confirmed_scene.as_ref().unwrap()), shown(&server));
+            });
+        }
+    }
+
+    fn set_x(node: &str, x: i64) -> serde_json::Value {
+        serde_json::json!([{"op": "set_meta", "node": node, "key": "x", "value": x}])
+    }
+
+    #[gpui_kit::test]
+    fn an_own_write_is_not_read_back(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        // The reply, then the change message.
+        h.submit(cx, set_x(&frame, 7));
+        settle(cx, &h.app);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 0);
+        // The message, then the reply.
+        let before = h.revision();
+        h.submit(cx, set_x(&frame, 8));
+        h.stored_after(before);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 0);
+        // A new layer, whose id comes with the reply.
+        h.submit(
+            cx,
+            serde_json::json!([{"op": "create", "kind": "Frame", "client_id": "m",
+                "parent": h.page, "meta": {"x": 9, "y": 9, "w": 5, "h": 5}}]),
+        );
+        settle(cx, &h.app);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 0);
+        h.assert_matches_server(cx);
+    }
+
+    #[gpui_kit::test]
+    fn queued_own_writes_are_not_read_back(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        for x in 1..4 {
+            h.submit(cx, set_x(&frame, x));
+        }
+        settle(cx, &h.app);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 0);
+        h.assert_matches_server(cx);
+    }
+
+    #[gpui_kit::test]
+    fn another_writer_before_between_or_after_is_read_once(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        // Before: the app has not heard of it when it writes.
+        let theirs = h.add_frame(&h.page);
+        h.submit(cx, set_x(&frame, 1));
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 0, "no message yet");
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 1);
+        h.assert_shows(cx, &theirs);
+        h.assert_matches_server(cx);
+        // Between the write being stored and its reply.
+        let before = h.revision();
+        h.submit(cx, set_x(&frame, 2));
+        h.stored_after(before);
+        let theirs = h.add_frame(&h.page);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        h.assert_shows(cx, &theirs);
+        h.assert_matches_server(cx);
+        // After.
+        h.submit(cx, set_x(&frame, 3));
+        settle(cx, &h.app);
+        let theirs = h.add_frame(&h.page);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 3);
+        h.assert_shows(cx, &theirs);
+        h.assert_matches_server(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_write_answered_after_a_page_switch_leaves_the_new_page_right(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        let two = h.add_page("Two");
+        h.submit(cx, set_x(&frame, 4));
+        h.app
+            .update(cx, |a, cx| a.switch_page_from_rail(two.clone(), cx));
+        settle(cx, &h.app);
+        let there = h.add_frame(&two);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        h.assert_shows(cx, &there);
+    }
+
+    #[gpui_kit::test]
+    fn an_optimistic_write_builds_its_scene_once(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        let gone = h.frame(cx);
+        let builds = || crate::scene::BUILDS.with(std::cell::Cell::get);
+        for writes in [1, 3] {
+            crate::scene::BUILDS.with(|n| n.set(0));
+            for x in 0..writes {
+                h.submit(cx, set_x(&frame, 10 * writes + x));
+            }
+            settle(cx, &h.app);
+            assert_eq!(builds(), writes as usize, "{writes} writes");
+            h.assert_matches_server(cx);
+        }
+        // Another writer deletes a layer, so the first write fails and the second builds again.
+        let delete = serde_json::json!([{"op": "delete", "node": gone}]);
+        h.rt.block_on(h.writer.write_scene_ops(&h.project, delete))
+            .unwrap();
+        h.submit(cx, set_x(&gone, 1));
+        h.submit(cx, set_x(&frame, 99));
+        settle(cx, &h.app);
+        h.assert_matches_server(cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_read_in_flight_when_a_write_is_answered_is_repeated(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        h.changed(cx);
+        h.submit(cx, set_x(&frame, 5));
+        settle(cx, &h.app);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        h.assert_matches_server(cx);
+    }
+
+    #[gpui_kit::test]
+    fn what_cannot_be_built_locally_is_still_read(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let frame = h.frame(cx);
+        let mut reads = 0;
+        let ops = [
+            // A stack is laid out by the server.
+            serde_json::json!([{"op": "set_meta", "node": frame, "key": "layout",
+                "value": "row"}]),
+            // A kit item's main is made by the server.
+            serde_json::json!([{"op": "create", "kind": "ComponentInstance", "client_id": "k",
+                "parent": h.page, "meta": {"component": "kit:badge", "x": 0, "y": 0}}]),
+            // A write that fails.
+            serde_json::json!([{"op": "delete", "node": "9@9"}]),
+        ];
+        for ops in ops {
+            h.submit(cx, ops);
+            settle(cx, &h.app);
+            h.changed_at(cx, h.revision());
+            settle(cx, &h.app);
+            assert!(h.reads(cx) > reads);
+            reads = h.reads(cx);
+            h.assert_matches_server(cx);
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_missing_revision_or_a_reconnect_reads(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.frame(cx);
+        // An older server sends no number.
+        h.changed(cx);
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 1);
+        h.app.update(cx, |a, cx| {
+            for state in [ConnState::Reconnecting, ConnState::Live] {
+                let event = WsEvent::Conn(state);
+                a.handle_event(AppEvent::Ws(a.ws_generation, event), cx);
+            }
+        });
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        // A number the app has read already says nothing new.
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        // Another page starts over: its number is its read's.
+        let two = h.add_page("Two");
+        h.app
+            .update(cx, |a, cx| a.switch_page_from_rail(two.clone(), cx));
+        settle(cx, &h.app);
+        h.changed_at(cx, h.revision());
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 3);
+    }
+
+    /// `cargo nextest run --release -p cboard-desktop-gpui one_edit_of_a_large --run-ignored all
+    /// --no-capture`: what one property edit costs on 2,500 layers, until the app is idle.
+    #[gpui_kit::test]
+    #[ignore = "a timing, not a check"]
+    fn one_edit_of_a_large_page_timed(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        for batch in 0..5 {
+            let ops: Vec<_> = (0..500)
+                .map(|i| {
+                    serde_json::json!({"op": "create", "kind": "Frame", "parent": h.page,
+                        "meta": {"x": i * 20, "y": batch * 20, "w": 10, "h": 10}})
+                })
+                .collect();
+            let write = h.writer.write_scene_ops(&h.project, ops.into());
+            h.rt.block_on(write).unwrap();
+        }
+        h.app.update(cx, |a, _| a.conn = ConnState::Live);
+        h.changed(cx);
+        settle(cx, &h.app);
+        let node = h.app.update(cx, |a, _| {
+            assert_eq!(a.scene.as_ref().unwrap().layers().len(), 2500);
+            a.scene.as_ref().unwrap().layers()[7].node.id.clone()
+        });
+        let (mut reads, mut builds, mut ms) = (0, 0, Vec::new());
+        for x in 0..6 {
+            h.app.update(cx, |a, _| a.scene_reads = 0);
+            crate::scene::BUILDS.with(|n| n.set(0));
+            let mut ui = Duration::ZERO;
+            let ops = serde_json::json!([{"op": "set_meta", "node": node, "key": "x",
+                "value": x + 1}]);
+            let ops: Vec<SceneOp> = serde_json::from_value(ops).unwrap();
+            let t = Instant::now();
+            h.app
+                .update(cx, |a, cx| a.submit_scene_ops(ops, false, false, false, cx));
+            ui += t.elapsed();
+            let mut told = false;
+            loop {
+                let t = Instant::now();
+                cx.run_until_parked();
+                ui += t.elapsed();
+                let (writing, idle) = h.app.update(cx, |a, _| {
+                    let writing = a.is_write_pending();
+                    (writing, !writing && !a.awaits_scene())
+                });
+                if !writing && !told {
+                    // The change message of this write.
+                    let revision = h.revision();
+                    let t = Instant::now();
+                    h.changed_at(cx, revision);
+                    ui += t.elapsed();
+                    told = true;
+                } else if idle && told {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The first edit warms up.
+            if x > 0 {
+                reads += h.reads(cx);
+                builds += crate::scene::BUILDS.with(std::cell::Cell::get);
+                ms.push(ui.as_secs_f64() * 1e3);
+            }
+        }
+        ms.sort_by(f64::total_cmp);
+        eprintln!(
+            "TIMING reads {} builds {} ui_ms {:.1}",
+            reads / 5,
+            builds / 5,
+            ms[2]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn a_hidden_canvas_is_read_only_when_it_is_shown(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.show(cx, Surface::Settings);
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = h.add_frame(&h.page);
+            h.changed(cx);
+            cx.run_until_parked();
+        }
+        assert_eq!(h.reads(cx), 0);
+        h.show(cx, Surface::Canvas);
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 1);
+        h.assert_shows(cx, &last);
+    }
+
+    #[gpui_kit::test]
+    fn changes_during_a_read_join_into_one_more_read(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let mut last = String::new();
+        for _ in 0..3 {
+            last = h.add_frame(&h.page);
+            h.changed(cx);
+        }
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        h.assert_shows(cx, &last);
+    }
+
+    #[gpui_kit::test]
+    fn a_change_during_a_write_is_read_after_it(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let mine = serde_json::json!([{"op": "create", "kind": "Frame", "client_id": "m",
+            "parent": h.page, "meta": {"x": 9, "y": 9, "w": 5, "h": 5}}]);
+        h.changed(cx);
+        h.app.update(cx, |a, cx| {
+            let mine = serde_json::from_value(mine).unwrap();
+            a.submit_scene_ops(mine, false, false, false, cx);
+        });
+        let theirs = h.add_frame(&h.page);
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &theirs);
+        h.app.update(cx, |a, _| {
+            assert!(!a.is_write_pending() && !a.pending_ws_refetch);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_page_switch_during_a_read_loads_the_new_page(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let write = h
+            .writer
+            .write_scene_ops(&h.project, crate::scene::create_page_ops("Two"));
+        let two = crate::scene::created_page_id(&h.rt.block_on(write).unwrap()).unwrap();
+        let there = h.add_frame(&two);
+        h.changed(cx);
+        h.app
+            .update(cx, |a, cx| a.switch_page_from_rail(two.clone(), cx));
+        assert_eq!(h.reads(cx), 2, "the new page is asked for at once");
+        settle(cx, &h.app);
+        h.assert_shows(cx, &there);
+        let later = h.add_frame(&two);
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &later);
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_read_does_not_block_later_ones(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let dead = Arc::new(ApiClient::new("http://127.0.0.1:1").unwrap());
+        h.app.update(cx, |a, _| a.api = Some(dead));
+        h.changed(cx);
+        h.app.update(cx, |a, _| a.api = Some(Arc::clone(&h.api)));
+        let made = h.add_frame(&h.page);
+        // Arrives while the failing read is in flight.
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &made);
+        let later = h.add_frame(&h.page);
+        h.changed(cx);
+        settle(cx, &h.app);
+        h.assert_shows(cx, &later);
+    }
+
+    #[gpui_kit::test]
+    fn a_write_answered_during_a_read_replaces_that_read(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.changed(cx);
+        h.answer_write(cx);
+        assert_eq!(h.reads(cx), 2);
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+    }
+
+    /// The canvas is hidden while another writer works, then a place on it is opened.
+    fn open_from_elsewhere(cx: &mut TestAppContext, new_page: bool) {
+        let h = CanvasHarness::new(cx);
+        h.show(cx, Surface::Settings);
+        let page = if new_page {
+            let write = h
+                .writer
+                .write_scene_ops(&h.project, crate::scene::create_page_ops("Two"));
+            crate::scene::created_page_id(&h.rt.block_on(write).unwrap()).unwrap()
+        } else {
+            h.page.clone()
+        };
+        let layer = h.add_frame(&page);
+        h.changed(cx);
+        h.app.update(cx, |a, cx| {
+            let layer = Some(layer.clone());
+            a.open_destination(
+                Destination::Canvas {
+                    page: page.clone(),
+                    layer,
+                },
+                cx,
+            );
+        });
+        settle(cx, &h.app);
+        h.app.update(cx, |a, _| {
+            assert_eq!(a.active_page_id.as_ref(), Some(&page));
+            assert_eq!(a.selected_layers, vec![layer.clone()]);
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_layer_made_while_the_canvas_was_hidden_opens(cx: &mut TestAppContext) {
+        open_from_elsewhere(cx, false);
+    }
+
+    #[gpui_kit::test]
+    fn a_page_made_while_the_canvas_was_hidden_opens(cx: &mut TestAppContext) {
+        open_from_elsewhere(cx, true);
+    }
+
+    #[gpui_kit::test]
+    fn a_later_page_switch_gives_up_the_place_waited_for(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let other = h.add_page("Other");
+        h.changed(cx);
+        settle(cx, &h.app);
+        let wanted = h.add_page("Wanted");
+        h.changed(cx);
+        h.open_link(cx, &wanted, None);
+        h.app
+            .update(cx, |a, cx| a.switch_page_from_rail(other.clone(), cx));
+        settle(cx, &h.app);
+        h.assert_on(cx, &other);
+    }
+
+    #[gpui_kit::test]
+    fn a_place_opens_with_the_first_read_that_lists_it(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        let wanted = h.add_page("Wanted");
+        h.changed(cx);
+        h.open_link(cx, &wanted, None);
+        h.changed(cx);
+        // Nothing after the first read is answered.
+        let silent = Arc::new(ApiClient::unanswered());
+        h.app.update(cx, |a, _| a.api = Some(silent));
+        let started = Instant::now();
+        while h.reads(cx) < 2 {
+            assert!(started.elapsed() < Duration::from_secs(20), "no answer");
+            std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
+        }
+        h.assert_on(cx, &wanted);
+    }
+
+    #[gpui_kit::test]
+    fn a_graph_element_newer_than_the_read_in_flight_is_selected(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.changed(cx);
+        // The read is answered before the element exists; the app has not taken the answer yet.
+        std::thread::sleep(Duration::from_millis(500));
+        let made = h.add_frame(&h.page);
+        h.changed(cx);
+        h.app
+            .update(cx, |a, cx| a.open_board_element(&h.page, &made, cx));
+        settle(cx, &h.app);
+        h.app
+            .update(cx, |a, _| assert_eq!(a.selected_layers, vec![made.clone()]));
+    }
+
+    #[gpui_kit::test]
+    fn a_write_answered_during_a_page_load_replaces_that_read(cx: &mut TestAppContext) {
+        let h = CanvasHarness::new(cx);
+        h.app.update(cx, |a, cx| {
+            a.reset_active_page_for_fetch(Some(h.page.clone()), cx);
+            a.fetch_scene_for(&h.project, Some(h.page.clone()), true, cx);
+        });
+        h.answer_write(cx);
+        assert_eq!(h.reads(cx), 2);
+        settle(cx, &h.app);
+        assert_eq!(h.reads(cx), 2);
+        h.app.update(cx, |a, cx| {
+            assert!(a.scene.is_some() && !a.viewport.read(cx).is_loading());
+        });
+    }
 }

@@ -9,9 +9,15 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 3847;
 
 pub const USAGE: &str = "usage:
-  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--web-dir PATH] [--project ID_OR_NAME] [--workspace PATH] [--open]
+  cboard serve [--data-dir PATH] [--port N] [--host 127.0.0.1] [--project ID_OR_NAME] [--workspace PATH]
   cboard db migrate [--data-dir PATH]
   cboard db import <FILE> [--data-dir PATH]
+  cboard db copies [--data-dir PATH]
+  cboard db restore <NAME> [--yes] [--data-dir PATH]
+                        replace the whole database with one of its copies; asks first
+  cboard project export <ID_OR_NAME> [--out FILE] [--data-dir PATH]
+  cboard project import <FILE> [--data-dir PATH]
+                        one project as a .cboard file; an existing file is never replaced
   cboard sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME] [--state PATH] [--timeout SECONDS]
                         sync this repository's code layer to the cboard graph
   cboard docs sync [--repo PATH] [--project UUID] [--server URL] [--token-env NAME]
@@ -19,19 +25,29 @@ pub const USAGE: &str = "usage:
   cboard connect [--project UUID] [--server URL] [--goal TEXT] ...   (cboard connect --help)
   cboard init [--name TITLE] [--project UUID] [--data-dir PATH] [--sync-hook]
                         bind this repository to a local project (writes .cboard.json only;
+                        explicit --data-dir uses that database directly without contacting a server;
                         --sync-hook also installs a background git post-commit sync hook)
   cboard setup [--dry-run]
                         once per machine: global `cboard mcp` server and cboard-graph skill for
                         Claude Code, Antigravity and Codex, plus SessionStart brief hook for
                         Claude Code and Antigravity only (Codex hooks are untouched; Codex
                         startup orientation relies on ~/.codex/AGENTS.md calling whoami /
-                        query_graph when .cboard.json is present)
+                        query_graph when .cboard.json is present). Claude Desktop gets the MCP
+                        server only and uses the project open in the cboard app
   cboard mcp [--data-dir PATH]
                         stdio MCP server for the repository's project (proxies to the running
-                        server; a local project falls back to the database when none runs)
-  cboard check | headers [--reference NAME]
+                        server; a local project falls back to the database when none runs;
+                        explicit --data-dir stays strictly in-process and never proxies)
+  cboard check | headers [REFERENCE]
   cboard brief [--format claude|plain] [--wait]
+  cboard pack <target> [--budget N] [--format markdown|json]
+                        print the graph context pack for a file, symbol or node
   cboard graph up|status|down
+  cboard graph export [--out FILE] [--layers A,B] [--lifecycles A,B] [--skeleton]
+                        write the graph as JSON (active nodes unless --lifecycles names others;
+                        --skeleton leaves out bodies and sources)
+  cboard clean [--check NAME] [--format text|json]
+                        count what the graph checks found, or list one check (changes nothing)
   cboard sync share <PROJECT_ID> --relay <URL> [--admin-key KEY] [--data-dir PATH]
   cboard sync join <INVITE_URI> [--data-dir PATH]
   cboard sync status [--data-dir PATH]
@@ -40,11 +56,9 @@ pub const USAGE: &str = "usage:
 options:
   --data-dir PATH       database and session key directory (env CBOARD_DATA_DIR, else OS default)
   --port N              listen port (default 3847, as the desktop app)
-  --host HOST           bind host (default 127.0.0.1)
-  --web-dir PATH        override embedded web bundle with a directory (env CBOARD_WEB_DIST)
+  --host HOST           loopback bind host (default 127.0.0.1; non-loopback refused)
   --project ID_OR_NAME  pin the active open project for MCP clients at startup
   --workspace PATH      bind that project's Workspace Docs to this git checkout (needs --project)
-  --open                open the server URL in the default browser after startup
   -V, --version         print version and exit
   -h, --help            print help and exit";
 
@@ -53,6 +67,9 @@ pub enum Command {
     Serve(ServeConfig),
     DbMigrate(MigrateConfig),
     DbImport(ImportConfig),
+    DbCopies(MigrateConfig),
+    DbRestore(RestoreConfig),
+    Project(crate::project::ProjectConfig),
     SyncShare(SyncShareConfig),
     SyncJoin(SyncJoinConfig),
     SyncStatus(SyncStatusConfig),
@@ -78,18 +95,24 @@ pub enum ContextCommand {
     Check,
     /// `cboard brief`: the session-start graph brief.
     Brief,
+    /// `cboard pack <target>`: a `graph_pack` snapshot.
+    Pack,
     /// `cboard headers`: the MCP headers helper.
     Headers,
-    /// `cboard graph up|status|down`.
+    /// `cboard graph up|status|down|export`.
     Graph,
+    /// `cboard clean`: what the graph checks found (read only).
+    Clean,
     /// `cboard setup`: the once-per-machine agent configuration.
     Setup,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct McpConfig {
-    /// Where `cboard.db` lives, for the offline fallback of a local project.
+    /// Where `cboard.db` lives, for the offline fallback (or isolated in-process mode).
     pub data_dir: PathBuf,
+    /// True when `--data-dir` was passed explicitly on the CLI (never proxy over HTTP).
+    pub explicit_data_dir: bool,
     /// Optional override for the offline-to-online `/healthz` probe cooldown (tests/internal).
     pub health_cooldown: Option<std::time::Duration>,
 }
@@ -99,6 +122,8 @@ pub struct InitConfig {
     pub name: Option<String>,
     pub project: Option<String>,
     pub data_dir: PathBuf,
+    /// True when `--data-dir` was passed explicitly on the CLI (never contact a running server).
+    pub explicit_data_dir: bool,
     pub sync_hook: bool,
 }
 
@@ -107,15 +132,21 @@ pub struct ServeConfig {
     pub data_dir: PathBuf,
     pub host: String,
     pub port: u16,
-    pub web_dir: Option<PathBuf>,
     pub project: Option<String>,
     /// `--workspace`: repository root bound to `project` at startup.
     pub workspace: Option<PathBuf>,
-    pub open_browser: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrateConfig {
+    pub data_dir: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RestoreConfig {
+    /// The copy's file name, as `db copies` lists it.
+    pub name: String,
+    pub yes: bool,
     pub data_dir: PathBuf,
 }
 
@@ -166,18 +197,20 @@ pub fn parse_args_with_env(
         }
         "-h" | "--help" => Ok(Command::Help),
         "serve" => parse_serve(&args[1..], &env),
-        "mcp" => parse_data_dir_only(&args[1..], &env).map(|data_dir| {
+        "mcp" => parse_data_dir_only(&args[1..], &env).map(|(data_dir, explicit_data_dir)| {
             let health_cooldown = env("CBOARD_MCP_HEALTH_COOLDOWN_MS")
                 .and_then(|v| v.parse::<u64>().ok())
                 .map(std::time::Duration::from_millis);
             Command::Mcp(McpConfig {
                 data_dir,
+                explicit_data_dir,
                 health_cooldown,
             })
         }),
         "init" => parse_init(&args[1..], &env),
         "setup" => Ok(Command::Context(ContextCommand::Setup, args[1..].to_vec())),
         "db" => parse_db(&args[1..], &env),
+        "project" => crate::project::parse(&args[1..], &env),
         "sync" => parse_sync(&args[1..], &env),
         "connect" => Ok(Command::Context(
             ContextCommand::Connect,
@@ -185,11 +218,13 @@ pub fn parse_args_with_env(
         )),
         "check" => Ok(Command::Context(ContextCommand::Check, args[1..].to_vec())),
         "brief" => Ok(Command::Context(ContextCommand::Brief, args[1..].to_vec())),
+        "pack" => Ok(Command::Context(ContextCommand::Pack, args[1..].to_vec())),
         "headers" => Ok(Command::Context(
             ContextCommand::Headers,
             args[1..].to_vec(),
         )),
         "graph" => Ok(Command::Context(ContextCommand::Graph, args[1..].to_vec())),
+        "clean" => Ok(Command::Context(ContextCommand::Clean, args[1..].to_vec())),
         "docs" | "issues" => {
             let ctx = if first == "docs" {
                 ContextCommand::Docs
@@ -209,21 +244,14 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     let mut data_dir_flag: Option<PathBuf> = None;
     let mut host = DEFAULT_HOST.to_owned();
     let mut port = DEFAULT_PORT;
-    let mut web_dir = env("CBOARD_WEB_DIST").map(PathBuf::from);
     let mut project: Option<String> = None;
     let mut workspace: Option<PathBuf> = None;
-    let mut open_browser = false;
 
     let mut i = 0;
     while i < args.len() {
         let arg = args[i].as_str();
         if arg == "-h" || arg == "--help" {
             return Ok(Command::Help);
-        }
-        if arg == "--open" {
-            open_browser = true;
-            i += 1;
-            continue;
         }
         let (flag, inline_val) = split_flag(arg);
         let next_val = |idx: &mut usize| -> Result<String, String> {
@@ -250,9 +278,7 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
                 let v = next_val(&mut i)?;
                 port = v.parse::<u16>().map_err(|_| format!("bad port {v}"))?;
             }
-            "--web-dir" | "--web-dist" => {
-                web_dir = Some(PathBuf::from(next_val(&mut i)?));
-            }
+            "--open" | "--web-dir" | "--web-dist" => return Err(web_ui_removed(flag)),
             "--project" => {
                 let v = next_val(&mut i)?;
                 if v.trim().is_empty() {
@@ -274,23 +300,48 @@ fn parse_serve(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result
     if workspace.is_some() && project.is_none() {
         return Err("--workspace requires --project".into());
     }
+    let host = normalize_loopback_host(&host)?;
 
     Ok(Command::Serve(ServeConfig {
         data_dir: resolve_data_dir(data_dir_flag, env),
         host,
         port,
-        web_dir,
         project,
         workspace,
-        open_browser,
     }))
 }
 
-/// `cboard mcp` takes only `--data-dir`.
-fn parse_data_dir_only(
+/// Scripts from before 0.4.0 may still pass these flags.
+fn web_ui_removed(flag: &str) -> String {
+    format!("{flag} was removed in cboard 0.4.0 with the web app; use the cboard desktop app")
+}
+
+/// Validates and normalizes a loopback bind host (`localhost`, `127.0.0.0/8`, or `::1`/`[::1]`)
+/// into a form accepted by `TcpListener::bind` (trimmed, without IPv6 brackets).
+pub fn normalize_loopback_host(host: &str) -> Result<String, String> {
+    let h = host.trim();
+    if h.eq_ignore_ascii_case("localhost") {
+        return Ok("localhost".to_owned());
+    }
+    let bare = h
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(h);
+    if let Ok(ip) = bare.parse::<std::net::IpAddr>() {
+        if ip.is_loopback() {
+            return Ok(ip.to_string());
+        }
+    }
+    Err(format!(
+        "refusing to bind non-loopback host {host}: local cboard has no network authentication; use a loopback host (127.0.0.1, localhost, or ::1)"
+    ))
+}
+
+/// `cboard mcp` takes only `--data-dir`. Returns `(resolved_dir, explicit_flag)`.
+pub(crate) fn parse_data_dir_only(
     args: &[String],
     env: &impl Fn(&str) -> Option<String>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, bool), String> {
     let mut data_dir_flag: Option<PathBuf> = None;
     let mut i = 0;
     while i < args.len() {
@@ -303,7 +354,8 @@ fn parse_data_dir_only(
         }
         i += 1;
     }
-    Ok(resolve_data_dir(data_dir_flag, env))
+    let explicit = data_dir_flag.is_some();
+    Ok((resolve_data_dir(data_dir_flag, env), explicit))
 }
 
 fn flag_value(
@@ -343,17 +395,21 @@ fn parse_init(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<
         }
         i += 1;
     }
+    let explicit_data_dir = data_dir_flag.is_some();
     Ok(Command::Init(InitConfig {
         name,
         project,
         data_dir: resolve_data_dir(data_dir_flag, env),
+        explicit_data_dir,
         sync_hook,
     }))
 }
 
 fn parse_db(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Command, String> {
     let Some(sub) = args.first().map(String::as_str) else {
-        return Err("missing db subcommand (expected `migrate` or `import`)".into());
+        return Err(
+            "missing db subcommand (expected `migrate`, `import`, `copies` or `restore`)".into(),
+        );
     };
     if sub == "-h" || sub == "--help" {
         return Ok(Command::Help);
@@ -361,6 +417,9 @@ fn parse_db(args: &[String], env: &impl Fn(&str) -> Option<String>) -> Result<Co
     match sub {
         "migrate" => parse_db_migrate(&args[1..], env),
         "import" => parse_db_import(&args[1..], env),
+        "copies" => parse_data_dir_only(&args[1..], env)
+            .map(|(data_dir, _)| Command::DbCopies(MigrateConfig { data_dir })),
+        "restore" => parse_db_restore(&args[1..], env),
         _ => Err(format!("unknown db subcommand {sub}")),
     }
 }
@@ -398,6 +457,34 @@ fn parse_db_migrate(
     }
 
     Ok(Command::DbMigrate(MigrateConfig {
+        data_dir: resolve_data_dir(data_dir_flag, env),
+    }))
+}
+
+fn parse_db_restore(
+    args: &[String],
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Command, String> {
+    let (mut name, mut yes, mut data_dir_flag) = (None, false, None);
+    let mut i = 0;
+    while i < args.len() {
+        let (flag, inline_val) = split_flag(&args[i]);
+        match flag {
+            "-h" | "--help" => return Ok(Command::Help),
+            "--yes" if inline_val.is_none() => yes = true,
+            "--data-dir" => {
+                data_dir_flag = Some(PathBuf::from(flag_value(args, &mut i, flag, inline_val)?));
+            }
+            other if other.starts_with('-') => return Err(format!("unknown option {other}")),
+            _ if name.is_none() => name = Some(args[i].clone()),
+            _ => return Err(format!("unexpected argument {}", args[i])),
+        }
+        i += 1;
+    }
+    let name = name.ok_or("db restore requires the name of a copy (see `cboard db copies`)")?;
+    Ok(Command::DbRestore(RestoreConfig {
+        name,
+        yes,
         data_dir: resolve_data_dir(data_dir_flag, env),
     }))
 }
@@ -677,7 +764,6 @@ mod tests {
     fn serve_flag_precedence_over_env_and_os_default() {
         let env = |k: &str| match k {
             "CBOARD_DATA_DIR" => Some("/env/data".into()),
-            "CBOARD_WEB_DIST" => Some("/env/web".into()),
             _ => None,
         };
         let cmd = parse_args_with_env(
@@ -687,10 +773,7 @@ mod tests {
                 "/flag/data",
                 "--port=8080",
                 "--host",
-                "0.0.0.0",
-                "--web-dir",
-                "/flag/web",
-                "--open",
+                "::1",
             ]),
             env,
         )
@@ -699,14 +782,59 @@ mod tests {
             cmd,
             Command::Serve(ServeConfig {
                 data_dir: PathBuf::from("/flag/data"),
-                host: "0.0.0.0".into(),
+                host: "::1".into(),
                 port: 8080,
-                web_dir: Some(PathBuf::from("/flag/web")),
                 project: None,
                 workspace: None,
-                open_browser: true,
             })
         );
+    }
+
+    #[test]
+    fn serve_names_the_removed_web_flags() {
+        for args in [
+            &["serve", "--open"][..],
+            &["serve", "--web-dir", "/web"],
+            &["serve", "--web-dir=/web"],
+            &["serve", "--web-dist", "/web"],
+            &["serve", "--port", "0", "--open"],
+        ] {
+            let err = parse_args_with_env(&vec_s(args), |_| None).unwrap_err();
+            assert!(
+                err.contains("was removed in cboard 0.4.0") && err.contains("desktop app"),
+                "{args:?}: {err}"
+            );
+        }
+        for flag in ["--open", "--web-dir", "--web-dist"] {
+            assert!(!USAGE.contains(flag), "{flag} is still in the help text");
+        }
+    }
+
+    #[test]
+    fn serve_refuses_non_loopback_hosts_and_accepts_loopback() {
+        let none = |_: &str| None;
+        for (raw, want) in [
+            ("127.0.0.1", "127.0.0.1"),
+            (" 127.0.0.2 ", "127.0.0.2"),
+            ("localhost", "localhost"),
+            ("LOCALHOST", "localhost"),
+            ("::1", "::1"),
+            ("[::1]", "::1"),
+        ] {
+            let Command::Serve(cfg) = parse_args_with_env(&vec_s(&["serve", "--host", raw]), none)
+                .unwrap_or_else(|e| panic!("expected loopback host {raw:?} to be accepted: {e}"))
+            else {
+                panic!("expected serve");
+            };
+            assert_eq!(cfg.host, want, "normalized host for {raw:?}");
+        }
+        for bad in ["0.0.0.0", "::", "[::]", "192.168.1.5", "example.com", ""] {
+            let err = parse_args_with_env(&vec_s(&["serve", "--host", bad]), none).unwrap_err();
+            assert!(
+                err.to_ascii_lowercase().contains("loopback") || err.contains("needs a value"),
+                "unexpected error for {bad:?}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -763,17 +891,14 @@ mod tests {
     fn serve_falls_back_to_env_then_os_default() {
         let with_env = |k: &str| match k {
             "CBOARD_DATA_DIR" => Some("/env/data".into()),
-            "CBOARD_WEB_DIST" => Some("/env/web".into()),
             _ => None,
         };
         let Command::Serve(cfg) = parse_args_with_env(&vec_s(&["serve"]), with_env).unwrap() else {
             panic!("expected serve");
         };
         assert_eq!(cfg.data_dir, PathBuf::from("/env/data"));
-        assert_eq!(cfg.web_dir, Some(PathBuf::from("/env/web")));
         assert_eq!(cfg.host, DEFAULT_HOST);
         assert_eq!(cfg.port, DEFAULT_PORT);
-        assert!(!cfg.open_browser);
 
         let os_env = |k: &str| match k {
             "LOCALAPPDATA" => Some("C:\\Users\\test\\AppData\\Local".into()),
@@ -785,7 +910,6 @@ mod tests {
             panic!("expected serve");
         };
         assert!(cfg.data_dir.ends_with("cboard"));
-        assert_eq!(cfg.web_dir, None);
     }
 
     #[test]
@@ -926,6 +1050,10 @@ mod tests {
         assert_eq!(
             parse_args_with_env(&a(&["graph", "status"]), env).unwrap(),
             Command::Context(ContextCommand::Graph, a(&["status"]))
+        );
+        assert_eq!(
+            parse_args_with_env(&a(&["clean", "--check", "orphans"]), env).unwrap(),
+            Command::Context(ContextCommand::Clean, a(&["--check", "orphans"]))
         );
         assert_eq!(
             parse_args_with_env(&a(&["connect", "--help"]), env).unwrap(),

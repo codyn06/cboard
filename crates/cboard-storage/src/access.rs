@@ -140,6 +140,134 @@ impl ProjectAccess {
             "archived": self.archived,
         })
     }
+
+    /// The item of `GET /v1/graph/projects?include_metrics=true`.
+    /// Omits `page_count`, `note_count`, and `synced` when `include_private == false`.
+    pub fn to_json_with_metrics(&self, metrics: &ProjectMetrics, include_private: bool) -> Value {
+        let mut obj = serde_json::Map::new();
+        obj.insert("id".into(), json!(self.id));
+        obj.insert("title".into(), json!(self.title));
+        obj.insert("visibility".into(), json!(self.visibility));
+        obj.insert("readContext".into(), json!(self.read_context));
+        obj.insert("owner_id".into(), json!(self.owner_id));
+        obj.insert("archived".into(), json!(self.archived));
+        obj.insert("updated_at".into(), json!(metrics.updated_at));
+        if include_private {
+            obj.insert("page_count".into(), json!(metrics.page_count));
+            obj.insert("note_count".into(), json!(metrics.note_count));
+        }
+        obj.insert("graph_node_count".into(), json!(metrics.graph_node_count));
+        if include_private {
+            obj.insert("synced".into(), json!(metrics.synced));
+        }
+        Value::Object(obj)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ProjectMetrics {
+    pub updated_at: Option<String>,
+    pub page_count: usize,
+    pub note_count: usize,
+    pub graph_node_count: usize,
+    pub synced: bool,
+}
+
+/// Lightweight per-project counts and activity timestamp for opt-in project listings.
+pub fn project_metrics(
+    conn: &Connection,
+    project_id: &str,
+    include_private: bool,
+) -> Result<ProjectMetrics, AccessError> {
+    let (page_count, note_count, graph_node_count, synced, updated_at): (
+        i64,
+        i64,
+        i64,
+        bool,
+        Option<String>,
+    ) = if include_private {
+        let page_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM scene_nodes
+              WHERE project_id = ?1
+                AND valid = 1
+                AND kind = 'SpatialCanvas'
+                AND parent_id IS NULL
+                AND json_extract(meta, '$.legacy_id') IS NULL",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        let note_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM scene_nodes
+              WHERE project_id = ?1
+                AND valid = 1
+                AND kind = 'NotebookDoc'
+                AND parent_id IS NULL",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        let graph_node_count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM graph_node_heads h
+               JOIN graph_nodes n
+                 ON n.project_id = h.project_id
+                AND n.id = h.id
+                AND n.revision = h.revision
+              WHERE h.project_id = ?1
+                AND n.lifecycle = 'active'",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        let synced: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM project_sync_rooms WHERE project_id = ?1)",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        let updated_at: Option<String> = conn.query_row(
+            "SELECT MAX(ts) FROM (
+               SELECT MAX(updated_at) AS ts FROM project_crdt_state WHERE project_id = ?1
+               UNION ALL
+               SELECT MAX(created_at) AS ts FROM project_crdt_oplog WHERE project_id = ?1
+               UNION ALL
+               SELECT MAX(created_at) AS ts FROM graph_contributions WHERE project_id = ?1
+               UNION ALL
+               SELECT MAX(created_at) AS ts FROM whiteboards WHERE project_id = ?1
+               UNION ALL
+               SELECT MAX(updated_at) AS ts FROM journal_entries WHERE project_id = ?1
+               UNION ALL
+               SELECT MAX(at) AS ts FROM project_lifecycle_events WHERE project_id = ?1
+               UNION ALL
+               SELECT MAX(updated_at) AS ts FROM project_sync_rooms WHERE project_id = ?1
+             )",
+            [project_id],
+            |r| r.get(0),
+        )?;
+        (page_count, note_count, graph_node_count, synced, updated_at)
+    } else {
+        let pub_pred = crate::graph::visibility::public_visible("n", "t");
+        let (graph_node_count, updated_at): (i64, Option<String>) = conn.query_row(
+            &format!(
+                "SELECT COUNT(*), MAX(n.created_at) FROM graph_node_heads h
+                   JOIN graph_nodes n
+                     ON n.project_id = h.project_id
+                    AND n.id = h.id
+                    AND n.revision = h.revision
+                   JOIN graph_node_types t
+                     ON t.type = n.type
+                  WHERE h.project_id = ?1
+                    AND n.lifecycle = 'active'
+                    AND {pub_pred}"
+            ),
+            [project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        (0, 0, graph_node_count, false, updated_at)
+    };
+    Ok(ProjectMetrics {
+        updated_at,
+        page_count: page_count.max(0) as usize,
+        note_count: note_count.max(0) as usize,
+        graph_node_count: graph_node_count.max(0) as usize,
+        synced,
+    })
 }
 
 /// SHA-256 of the token text as lowercase hex: the only form that is stored.

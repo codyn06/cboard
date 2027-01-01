@@ -528,7 +528,7 @@ pub fn extract_docs_at(
     rev: &str,
     config: &DocsConfig,
 ) -> Result<DocsExtraction, SyncError> {
-    let root = std::path::absolute(root).map_err(|e| SyncError(e.to_string()))?;
+    let root = crate::extract::git_toplevel(root, Path::new("git"));
     let identity = repository_at(&root, rev, Path::new("git"))?;
     let (repo, commit, code_namespace) = (identity.repo, identity.commit, identity.namespace);
     // No GitHub origin: issue references are not resolvable.
@@ -904,8 +904,9 @@ pub async fn docs_sync(
     out: &mut (dyn Write + Send),
 ) -> Result<(), SyncError> {
     let args = options(argv)?;
-    let root = std::path::absolute(args.get("repo").map_or(Path::new("."), Path::new))
+    let requested = std::path::absolute(args.get("repo").map_or(Path::new("."), Path::new))
         .map_err(|e| SyncError(e.to_string()))?;
+    let root = crate::extract::git_toplevel(&requested, Path::new("git"));
     let resolved = resolve_sync(&args, &root, env)?;
     let deadline = sync_deadline(&args, resolved.local)?;
     let snapshot = extract_docs(&root, &docs_config(&root))?;

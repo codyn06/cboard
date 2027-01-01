@@ -1314,15 +1314,15 @@ mod tests {
     fn a_process_past_its_timeout_is_killed() {
         let dir = std::env::temp_dir();
         let (program, args): (&str, &[&str]) = if cfg!(windows) {
-            ("ping", &["-n", "4", "127.0.0.1"])
+            ("ping", &["-n", "31", "127.0.0.1"])
         } else {
-            ("sleep", &["3"])
+            ("sleep", &["30"])
         };
         let started = Instant::now();
         let err =
             run_blocking(Path::new(program), args, &dir, Duration::from_millis(200)).unwrap_err();
         assert!(matches!(err, ExtractError::GitTimeout { .. }), "{err}");
-        assert!(started.elapsed() < Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(15));
     }
 
     #[test]

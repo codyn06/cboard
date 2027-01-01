@@ -1,12 +1,14 @@
 //! Connection policy (spec section 3): one writer connection behind a mutex, WAL, foreign keys
 //! on, `busy_timeout=5000`; readers are separate `query_only` connections.
 
+use crate::in_use;
 use cboard_core::{
     error::DbCode,
-    text::{norm_title, similarity},
+    text::{norm_title, Probe},
 };
 use rusqlite::{functions::FunctionFlags, Connection, OpenFlags};
 use std::{
+    fs::File,
     ops::Deref,
     path::{Path, PathBuf},
     sync::{Mutex, MutexGuard},
@@ -27,6 +29,9 @@ pub enum DbError {
     Sqlite(rusqlite::Error),
     #[error("{0}")]
     Setup(String),
+    /// The database file itself is broken.
+    #[error("the database is damaged: {0}")]
+    Damaged(String),
 }
 
 impl DbError {
@@ -58,6 +63,8 @@ pub struct Db {
     // Declared before `writer` so idle readers close before the writer closes.
     readers: Mutex<Vec<Connection>>,
     writer: Mutex<Connection>,
+    /// Keeps a restore out. Last, so it is let go after the connections close.
+    _in_use: Option<File>,
 }
 
 impl Drop for Db {
@@ -119,12 +126,16 @@ impl Db {
     /// Opens (creating if absent) the database file. The caller makes sure the directory exists.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, DbError> {
         let path = path.into();
+        let in_use = in_use::shared(&path)?;
+        crate::restore::settle_log(&path)
+            .map_err(|e| DbError::Setup(format!("cannot put a WAL file back: {e}")))?;
         let conn = Connection::open(&path)?;
         Self::setup(&conn, true)?;
         Ok(Self {
             path: Some(path),
             readers: Mutex::new(Vec::new()),
             writer: Mutex::new(conn),
+            _in_use: in_use,
         })
     }
 
@@ -135,6 +146,7 @@ impl Db {
             path: None,
             readers: Mutex::new(Vec::new()),
             writer: Mutex::new(conn),
+            _in_use: None,
         })
     }
 
@@ -149,14 +161,15 @@ impl Db {
         Ok(())
     }
 
-    fn register_functions(conn: &Connection) -> Result<(), DbError> {
+    pub(crate) fn register_functions(conn: &Connection) -> Result<(), DbError> {
         let flags = FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC;
         conn.create_scalar_function("similarity", 2, flags, |ctx| {
-            let (a, b) = (ctx.get_raw(0), ctx.get_raw(1));
-            Ok(match (a.as_str_or_null()?, b.as_str_or_null()?) {
-                (Some(a), Some(b)) => Some(similarity(a, b)),
-                _ => None,
-            })
+            let a = ctx.get_raw(0).as_str_or_null()?;
+            // SQLite keeps this between rows for as long as the second argument is constant.
+            let probe =
+                ctx.get_or_create_aux(1, |b| b.as_str_or_null().map(|b| b.map(Probe::new)))?;
+            Ok(a.zip(probe.as_ref().as_ref())
+                .map(|(a, probe)| probe.similarity(a)))
         })?;
         conn.create_scalar_function("norm_title", 1, flags, |ctx| {
             Ok(ctx.get_raw(0).as_str_or_null()?.map(norm_title))
@@ -168,6 +181,17 @@ impl Db {
                 serde_json::Value::from(cboard_core::graph::documents::parse_citations(b).0)
                     .to_string()
             }))
+        })?;
+        // Query-only helper for ranking and path lookup: 1 when the node `properties` hold a
+        // well-formed dead end that covers the path (any dead end for a NULL path), else 0.
+        conn.create_scalar_function("dead_end", 2, flags, |ctx| {
+            let (properties, path) = (ctx.get_raw(0), ctx.get_raw(1));
+            let tag = properties
+                .as_str_or_null()?
+                .and_then(|p| serde_json::from_str(p).ok())
+                .and_then(|p| cboard_core::graph::dead_end::parse(&p).ok().flatten());
+            let path = path.as_str_or_null()?;
+            Ok(tag.is_some_and(|d| path.is_none_or(|p| d.covers(p))))
         })?;
         Ok(())
     }
@@ -188,6 +212,25 @@ impl Db {
         Self::register_functions(conn)?;
         conn.pragma_update(None, "query_only", "ON")?;
         Ok(())
+    }
+
+    /// A second connection for rows whose references are checked later (see `staged`). The caller
+    /// also holds `writer` while it writes, and checkpoints itself.
+    pub(crate) fn staging_connection(&self) -> Result<Connection, DbError> {
+        let path = self
+            .path
+            .as_deref()
+            .ok_or_else(|| DbError::Setup("a project cannot be staged in memory".into()))?;
+        let conn = Connection::open(path)?;
+        Self::setup(&conn, true)?;
+        conn.pragma_update(None, "foreign_keys", "OFF")?;
+        conn.pragma_update(None, "wal_autocheckpoint", 0)?;
+        Ok(conn)
+    }
+
+    /// The database file; None in memory.
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// The single writer connection. Use `BEGIN IMMEDIATE` for writes.
@@ -273,6 +316,7 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cboard_core::text::similarity;
     use std::panic::{catch_unwind, AssertUnwindSafe};
     use std::sync::Barrier;
 
@@ -303,6 +347,64 @@ mod tests {
                 Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .unwrap()
+    }
+
+    #[test]
+    fn similarity_in_sql_with_a_constant_or_varying_second_argument() {
+        let (_dir, _path, db) = open_temp_db();
+        let conn = Connection::open_in_memory().unwrap();
+        Db::register_functions(&conn).unwrap();
+        drop(db);
+        conn.execute_batch(
+            "CREATE TABLE p(a TEXT, b TEXT);
+             INSERT INTO p VALUES ('alpha beta','alpha'), ('alpha beta','gamma'),
+               ('gamma ray','gamma'), ('x',NULL), (NULL,'x'), ('delta','delta'),
+               ('delta',''), ('', 'delta'), ('Delta','DELTA');",
+        )
+        .unwrap();
+        type Row = (Option<String>, Option<String>, Option<f64>);
+        let run = |sql: &str, text: Option<&str>| -> Vec<Row> {
+            let mut stmt = conn.prepare(sql).unwrap();
+            let params: &[&dyn rusqlite::ToSql] = if stmt.parameter_count() == 0 {
+                &[]
+            } else {
+                &[&text]
+            };
+            let rows = stmt
+                .query_map(params, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let check = |rows: Vec<Row>| {
+            assert_eq!(rows.len(), 9);
+            for (a, b, got) in rows {
+                let want = a.as_deref().zip(b.as_deref());
+                let want = want.map(|(a, b)| similarity(a, b));
+                assert_eq!(got, want, "{a:?} {b:?}");
+            }
+        };
+        check(run("SELECT a, b, similarity(a, b) FROM p", None));
+        check(run(
+            "SELECT a, b, similarity(a, lower(b)) FROM p ORDER BY b",
+            None,
+        ));
+        for text in [Some("alpha"), Some("GAMMA"), Some(""), None] {
+            let sql = "SELECT a, ?1, similarity(a, lower(?1)) FROM p";
+            let rows = run(sql, text);
+            for (a, _, got) in rows {
+                let want = a.as_deref().zip(text);
+                let want = want.map(|(a, t)| similarity(a, &t.to_lowercase()));
+                assert_eq!(got, want, "{a:?} {text:?}");
+            }
+        }
+        // One prepared statement, rebound.
+        let mut stmt = conn
+            .prepare("SELECT similarity('alpha', lower(?1))")
+            .unwrap();
+        for (text, want) in [("ALPHA", 1.0), ("zzz", 0.0), ("alpha", 1.0)] {
+            let got: f64 = stmt.query_row([text], |r| r.get(0)).unwrap();
+            assert_eq!(got, want, "{text}");
+        }
     }
 
     #[test]

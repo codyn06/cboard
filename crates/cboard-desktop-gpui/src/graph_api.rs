@@ -13,7 +13,7 @@ use cboard_graph_layout::{
 };
 use serde_json::Value;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(crate) struct Snapshot {
     pub nodes: Vec<GraphSkeletonNode>,
     pub edges: Vec<GraphSkeletonEdge>,

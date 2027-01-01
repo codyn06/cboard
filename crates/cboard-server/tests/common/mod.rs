@@ -92,22 +92,27 @@ pub struct TestApp {
     pub ids: HashMap<String, String>,
     /// Bytes sent instead of a fixture's `raw_body` filler by the next `play`.
     pub body_override: Option<Vec<u8>>,
-    pub dir: tempfile::TempDir,
+    pub dir: cboard_testdir::TempDir,
 }
 
 impl TestApp {
     pub fn new() -> Self {
-        Self::with_web(None)
+        Self::with_config(|_| ())
     }
 
-    pub fn with_web(web: Option<PathBuf>) -> Self {
-        Self::with_config(|cfg| cfg.web_dist = web)
-    }
-
-    /// An app whose server config `f` adjusts (board sync timers, web root).
+    /// An app whose server config `f` adjusts (socket timers).
     pub fn with_config(f: impl FnOnce(&mut ServerConfig)) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = cboard_testdir::tempdir().unwrap();
         let db = Db::open(dir.path().join("t.db")).unwrap();
+        Self::build(dir, db, f)
+    }
+
+    /// An app over a database that is already in `dir`.
+    pub fn over(dir: cboard_testdir::TempDir, db: Db) -> Self {
+        Self::build(dir, db, |_| ())
+    }
+
+    fn build(dir: cboard_testdir::TempDir, db: Db, f: impl FnOnce(&mut ServerConfig)) -> Self {
         migrate(&db).unwrap();
         let clock = Arc::new(TestClock(AtomicI64::new(T0)));
         let user = ensure_local_user(&db, &SystemIdGen, clock.now()).unwrap();

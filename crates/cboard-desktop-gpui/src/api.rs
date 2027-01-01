@@ -1,7 +1,9 @@
+use crate::presence::TAG_EPHEMERAL;
 use crate::{
     model::{ConnState, ProjectEntry},
-    scene::{SceneOpsReply, SceneResponse},
+    scene::{DesignPage, SceneOpsReply, SceneResponse},
 };
+use cboard_core::presence::Ephemeral;
 use futures_util::{SinkExt, StreamExt};
 use reqwest::header::{COOKIE, ORIGIN, SET_COOKIE};
 use reqwest::Method;
@@ -9,13 +11,20 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     net::{IpAddr, Ipv4Addr},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex,
+    },
 };
 use tokio::sync::{mpsc, watch, Mutex as AsyncMutex};
 use tokio_tungstenite::{
     connect_async,
     tungstenite::{client::IntoClientRequest, Message},
 };
+
+mod archive;
+#[cfg(test)]
+pub(crate) mod faults;
 
 const CSRF_HEADER: &str = "x-cboard-csrf";
 
@@ -30,8 +39,11 @@ pub struct SessionInfo {
 #[derive(Debug, Clone)]
 pub enum WsEvent {
     Conn(ConnState),
-    SceneChanged,
+    /// With the scene's number at send time, when the server gives one (#453).
+    SceneChanged(Option<u64>),
     GraphChanged,
+    /// Someone else's cursor, selection or view.
+    Presence(Ephemeral),
 }
 
 #[derive(Debug, Deserialize)]
@@ -41,6 +53,14 @@ struct SessionResponse {
     display_name: String,
     #[serde(default)]
     csrf_token: String,
+}
+
+/// The reply of `scene/pages`.
+#[derive(Deserialize)]
+struct PageLists {
+    canvases: Vec<String>,
+    designs: Vec<String>,
+    design_pages: Vec<DesignPage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -66,6 +86,26 @@ pub struct SyncInfo {
     pub relay_url: Option<String>,
     #[serde(default)]
     pub invite_uri: Option<String>,
+    #[serde(default)]
+    pub room_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+    #[serde(default)]
+    pub warning: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+pub struct RevokeReply {
+    #[serde(default)]
+    pub ok: bool,
+    #[serde(default)]
+    pub project_id: String,
+    #[serde(default)]
+    pub revoked: bool,
+    #[serde(default)]
+    pub remote_revoked: bool,
+    #[serde(default)]
+    pub warning: Option<String>,
 }
 
 /// One person with access to a project (`GET /v1/projects/{id}/members`).
@@ -117,6 +157,8 @@ struct WsFrame {
     kind: String,
     #[serde(default)]
     mode: String,
+    #[serde(default)]
+    revision: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -125,13 +167,38 @@ struct AuthState {
     session: Option<SessionInfo>,
 }
 
+/// How many [`ApiClient::spawn_write`] jobs are running, and how many did not succeed.
+#[derive(Default)]
+struct WriteTally {
+    in_flight: AtomicUsize,
+    failed: AtomicUsize,
+}
+
+/// One running write. Dropped without `saved` (an error, a panic, a cancelled job) it is a failure.
+struct OpenWrite {
+    tally: Arc<WriteTally>,
+    saved: bool,
+}
+
+impl Drop for OpenWrite {
+    fn drop(&mut self) {
+        if !self.saved {
+            self.tally.failed.fetch_add(1, Ordering::SeqCst);
+        }
+        self.tally.in_flight.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 pub struct ApiClient {
+    writes: Arc<WriteTally>,
     base_url: String,
     http: reqwest::Client,
     runtime: Option<tokio::runtime::Runtime>,
     auth: Arc<Mutex<AuthState>>,
     auth_lock: Arc<AsyncMutex<()>>,
     ws_cancel: Mutex<Option<watch::Sender<bool>>>,
+    /// Presence frames on their way out of the open scene socket.
+    ws_out: Mutex<Option<mpsc::Sender<Vec<u8>>>>,
 }
 
 impl ApiClient {
@@ -146,17 +213,34 @@ impl ApiClient {
             .thread_name("cboard-gpui-net")
             .build()
             .map_err(|e| format!("failed to start network runtime: {e}"))?;
+        Self::on_runtime(base_url, runtime)
+    }
+
+    /// A client whose requests are never sent or answered, for tests of what the app shows
+    /// meanwhile. Nothing drives its runtime, so no second thread can wake a task of the test: a
+    /// refused connection does that at a random moment, and GPUI fails the test for it.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn unanswered() -> Self {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("runtime");
+        Self::on_runtime("http://127.0.0.1:1".to_owned(), runtime).expect("client")
+    }
+
+    fn on_runtime(base_url: String, runtime: tokio::runtime::Runtime) -> Result<Self, String> {
         let http = reqwest::Client::builder()
             .timeout(std::time::Duration::from_secs(10))
             .build()
             .map_err(|e| format!("failed to create HTTP client: {e}"))?;
         Ok(Self {
+            writes: Arc::default(),
             base_url,
             http,
             runtime: Some(runtime),
             auth: Arc::new(Mutex::new(AuthState::default())),
             auth_lock: Arc::new(AsyncMutex::new(())),
             ws_cancel: Mutex::new(None),
+            ws_out: Mutex::new(None),
         })
     }
 
@@ -166,6 +250,36 @@ impl ApiClient {
         T: Send + 'static,
     {
         self.runtime.as_ref().map(|rt| rt.spawn(fut))
+    }
+
+    /// Runs a write of the user's work. It counts as in flight from this call until it is answered,
+    /// so closing the window can wait for it.
+    pub fn spawn_write<T, F>(&self, fut: F) -> Option<tokio::task::JoinHandle<Result<T, String>>>
+    where
+        F: std::future::Future<Output = Result<T, String>> + Send + 'static,
+        T: Send + 'static,
+    {
+        self.writes.in_flight.fetch_add(1, Ordering::SeqCst);
+        let open = OpenWrite {
+            tally: Arc::clone(&self.writes),
+            saved: false,
+        };
+        self.spawn_future(async move {
+            // Takes the whole guard: using only its field would leave it behind, dropped at once.
+            let mut open = open;
+            let result = fut.await;
+            open.saved = result.is_ok();
+            result
+        })
+    }
+
+    pub fn writes_in_flight(&self) -> usize {
+        self.writes.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Writes that failed since this client was made.
+    pub fn failed_writes(&self) -> usize {
+        self.writes.failed.load(Ordering::SeqCst)
     }
 
     pub async fn fetch_health(&self) -> Result<bool, String> {
@@ -244,6 +358,30 @@ impl ApiClient {
         path: &str,
         body: Option<Value>,
     ) -> Result<Value, String> {
+        self.send_mutating_json_with_timeout(method, path, body, None)
+            .await
+    }
+
+    async fn send_mutating_json_with_timeout(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<Value, String> {
+        self.send_mutating(method, path, body, timeout, None)
+            .await
+            .map_err(|e| e.message)
+    }
+
+    async fn send_mutating(
+        &self,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        timeout: Option<std::time::Duration>,
+        key: Option<&str>,
+    ) -> Result<Value, WriteError> {
         for attempt in 0..2 {
             let sess = self.fetch_session().await?;
             let url = format!("{}{path}", self.base_url);
@@ -251,11 +389,17 @@ impl ApiClient {
                 .http
                 .request(method.clone(), &url)
                 .header(ORIGIN, &self.base_url);
+            if let Some(t) = timeout {
+                req = req.timeout(t);
+            }
             if !sess.cookie_pair.is_empty() {
                 req = req.header(COOKIE, &sess.cookie_pair);
             }
             if !sess.csrf_token.is_empty() {
                 req = req.header(CSRF_HEADER, &sess.csrf_token);
+            }
+            if let Some(key) = key {
+                req = req.header("idempotency-key", key);
             }
             if let Some(ref payload) = body {
                 req = req.json(payload);
@@ -269,8 +413,12 @@ impl ApiClient {
                 return res
                     .json::<Value>()
                     .await
-                    .map_err(|e| format!("invalid {path} response JSON: {e}"));
+                    .map_err(|e| format!("invalid {path} response JSON: {e}").into());
             }
+            let refused = |message| WriteError {
+                message,
+                status: Some(status.as_u16()),
+            };
             if attempt == 0 && matches!(status.as_u16(), 401 | 403) {
                 let text = res.text().await.unwrap_or_default();
                 let is_csrf_or_auth = status.as_u16() == 401
@@ -280,15 +428,17 @@ impl ApiClient {
                     self.clear_auth();
                     continue;
                 }
-                return Err(extract_error_from_text(status, &text));
+                return Err(refused(extract_error_from_text(status, &text)));
             }
-            return Err(read_error_message(res, status).await);
+            return Err(refused(read_error_message(res, status).await));
         }
-        Err("session refresh failed".to_owned())
+        Err("session refresh failed".to_owned().into())
     }
 
     pub async fn fetch_projects(&self) -> Result<Vec<ProjectEntry>, String> {
-        let env: ProjectsEnvelope = self.send_get("/v1/graph/projects").await?;
+        let env: ProjectsEnvelope = self
+            .send_get("/v1/graph/projects?include_metrics=true")
+            .await?;
         Ok(env.projects)
     }
 
@@ -316,6 +466,83 @@ impl ApiClient {
     pub async fn fetch_sync_status(&self, project_id: &str) -> Result<SyncInfo, String> {
         let pid = percent_encode_component(project_id);
         self.send_get(&format!("/v1/projects/{pid}/sync")).await
+    }
+
+    pub async fn share_project_relay(
+        &self,
+        project_id: &str,
+        relay_url: &str,
+        admin_key: Option<&str>,
+    ) -> Result<SyncInfo, String> {
+        let pid = percent_encode_component(project_id);
+        let mut body = serde_json::Map::new();
+        body.insert("relay_url".into(), json!(relay_url.trim()));
+        if let Some(key) = admin_key.map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert("admin_key".into(), json!(key));
+        }
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::POST,
+                &format!("/v1/projects/{pid}/sync/share"),
+                Some(Value::Object(body)),
+                Some(std::time::Duration::from_secs(60)),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid sync share reply: {e}"))
+    }
+
+    pub async fn revoke_project_relay(&self, project_id: &str) -> Result<RevokeReply, String> {
+        let pid = percent_encode_component(project_id);
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::DELETE,
+                &format!("/v1/projects/{pid}/sync"),
+                None,
+                Some(std::time::Duration::from_secs(15)),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid sync revoke reply: {e}"))
+    }
+
+    pub async fn regenerate_project_relay(
+        &self,
+        project_id: &str,
+        relay_url: Option<&str>,
+        admin_key: Option<&str>,
+    ) -> Result<SyncInfo, String> {
+        let pid = percent_encode_component(project_id);
+        let mut body = serde_json::Map::new();
+        if let Some(url) = relay_url.map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert("relay_url".into(), json!(url));
+        }
+        if let Some(key) = admin_key.map(str::trim).filter(|s| !s.is_empty()) {
+            body.insert("admin_key".into(), json!(key));
+        }
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::POST,
+                &format!("/v1/projects/{pid}/sync/regenerate"),
+                Some(Value::Object(body)),
+                Some(std::time::Duration::from_secs(60)),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid sync regenerate reply: {e}"))
+    }
+
+    pub async fn join_project_relay(&self, invite_uri: &str) -> Result<String, String> {
+        let reply = self
+            .send_mutating_json_with_timeout(
+                Method::POST,
+                "/v1/sync/join",
+                Some(json!({ "invite_uri": invite_uri.trim() })),
+                Some(std::time::Duration::from_secs(60)),
+            )
+            .await?;
+        reply
+            .get("project_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "missing project_id in sync join reply".to_owned())
     }
 
     /// `POST /v1/projects/{id}/visibility`; returns the stored visibility.
@@ -370,6 +597,7 @@ impl ApiClient {
             visibility: created.visibility,
             owner_id,
             archived: false,
+            ..ProjectEntry::default()
         })
     }
 
@@ -427,9 +655,9 @@ impl ApiClient {
         project: &str,
         text: &str,
     ) -> Result<Vec<(String, String, String)>, String> {
-        let url = cboard_web::notes::picker_url(&percent_encode_component(project), text);
+        let url = cboard_notes::notes::picker_url(&percent_encode_component(project), text);
         let reply: serde_json::Value = self.send_get(&url).await?;
-        Ok(cboard_web::notes::picker_rows(&reply))
+        Ok(cboard_notes::notes::picker_rows(&reply))
     }
 
     /// How many graph nodes point at each workspace file: nodes whose repo provenance names it, or
@@ -537,14 +765,73 @@ impl ApiClient {
         self.send_get(&scene_read_path(project_id, root)).await
     }
 
+    /// What the canvas shows when a project opens: the page `wanted`, else the first design page,
+    /// else the first canvas, and which one that was. `None` and no rows without a canvas.
+    ///
+    /// INV: never reads rows of a page or notebook that is not shown (mains and what they sit in
+    /// excepted); `designs`, `canvases` and `design_pages` are always complete.
+    pub async fn fetch_open_scene(
+        &self,
+        project_id: &str,
+        wanted: Option<&str>,
+    ) -> Result<(Option<String>, SceneResponse), String> {
+        let pid = percent_encode_component(project_id);
+        let pages: PageLists = self
+            .send_get(&format!("/v1/projects/{pid}/scene/pages"))
+            .await?;
+        let lists = SceneResponse {
+            canvases: pages.canvases,
+            designs: pages.designs,
+            design_pages: pages.design_pages,
+            ..Default::default()
+        };
+        let pick = |lists: &SceneResponse| {
+            wanted
+                .filter(|id| lists.designs.iter().chain(&lists.canvases).any(|p| p == id))
+                .map(str::to_owned)
+                .or_else(|| lists.designs.first().cloned())
+                .or_else(|| lists.canvases.first().cloned())
+        };
+        let Some(mut root) = pick(&lists) else {
+            return Ok((None, lists));
+        };
+        let mut resp = self.fetch_scene(project_id, Some(&root)).await?;
+        // The page was deleted between the two reads: pick once more from the newer lists.
+        if !resp
+            .designs
+            .iter()
+            .chain(&resp.canvases)
+            .any(|p| *p == root)
+        {
+            let Some(next) = pick(&resp) else {
+                resp.nodes.clear();
+                return Ok((None, resp));
+            };
+            root = next;
+            resp = self.fetch_scene(project_id, Some(&root)).await?;
+        }
+        Ok((Some(root), resp))
+    }
+
     /// The Notebooks surface's scene read: the same endpoint as [`Self::fetch_scene`], parsed
-    /// into the web client's row type, which keeps each text row's `richtext` delta.
+    /// into `cboard_notes`' row type, which keeps each text row's `richtext` delta.
     pub async fn fetch_notes_scene(
         &self,
         project_id: &str,
         root: Option<&str>,
-    ) -> Result<cboard_web::model::SceneResponse, String> {
+    ) -> Result<cboard_notes::model::SceneResponse, String> {
         self.send_get(&scene_read_path(project_id, root)).await
+    }
+
+    /// What the notebook list is made of, without the project's content; see
+    /// `cboard_notes::notes::notebooks`.
+    pub async fn fetch_notebook_list(
+        &self,
+        project_id: &str,
+    ) -> Result<cboard_notes::model::SceneResponse, String> {
+        let pid = percent_encode_component(project_id);
+        self.send_get(&format!("/v1/projects/{pid}/scene/notebooks"))
+            .await
     }
 
     pub async fn write_scene_ops(
@@ -563,12 +850,34 @@ impl ApiClient {
         serde_json::from_value(reply_val).map_err(|e| format!("invalid scene ops reply: {e}"))
     }
 
+    /// Like [`Self::write_scene_ops`], but a repeat with the same `key` (a UUID) and the same `ops`
+    /// is stored once. A server that was started again, or one older than the key, stores the
+    /// repeat as a new write.
+    pub(crate) async fn write_scene_ops_once(
+        &self,
+        project_id: &str,
+        ops: &Value,
+        key: &str,
+    ) -> Result<SceneOpsReply, WriteError> {
+        let pid = percent_encode_component(project_id);
+        let path = format!("/v1/projects/{pid}/scene/ops");
+        let reply = self
+            .send_mutating(Method::POST, &path, Some(ops.clone()), None, Some(key))
+            .await?;
+        serde_json::from_value(reply).map_err(|e| format!("invalid scene ops reply: {e}").into())
+    }
+
     pub fn subscribe_scene_ws(&self, project_id: &str) -> mpsc::UnboundedReceiver<WsEvent> {
         self.stop_scene_ws();
         let (tx, rx) = mpsc::unbounded_channel();
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
         if let Ok(mut guard) = self.ws_cancel.lock() {
             *guard = Some(cancel_tx);
+        }
+        // Presence is worthless late, so little is held and the rest is dropped.
+        let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(16);
+        if let Ok(mut guard) = self.ws_out.lock() {
+            *guard = Some(out_tx);
         }
 
         let base_url = self.base_url.clone();
@@ -635,10 +944,16 @@ impl ApiClient {
                     res = connect_async(req) => res,
                 };
                 if let Ok((mut stream, _)) = connect_res {
+                    while out_rx.try_recv().is_ok() {}
                     loop {
                         tokio::select! {
                             _ = cancel_rx.changed() => {
                                 return;
+                            }
+                            Some(frame) = out_rx.recv() => {
+                                if stream.send(Message::Binary(frame.into())).await.is_err() {
+                                    break;
+                                }
                             }
                             msg = stream.next() => {
                                 match msg {
@@ -663,9 +978,16 @@ impl ApiClient {
                                                     let _ = tx.send(WsEvent::GraphChanged);
                                                 }
                                                 "changed" => {
-                                                    let _ = tx.send(WsEvent::SceneChanged);
+                                                    let _ = tx.send(WsEvent::SceneChanged(frame.revision));
                                                 }
                                                 _ => {}
+                                            }
+                                        }
+                                    }
+                                    Some(Ok(Message::Binary(frame))) => {
+                                        if let Some((&TAG_EPHEMERAL, payload)) = frame.split_first() {
+                                            if let Ok(msg) = Ephemeral::decode(payload) {
+                                                let _ = tx.send(WsEvent::Presence(msg));
                                             }
                                         }
                                     }
@@ -709,6 +1031,15 @@ impl ApiClient {
         });
 
         rx
+    }
+
+    /// Sends a binary frame on the open scene socket, if it has room.
+    pub fn send_scene_frame(&self, frame: Vec<u8>) {
+        if let Ok(guard) = self.ws_out.lock() {
+            if let Some(tx) = guard.as_ref() {
+                let _ = tx.try_send(frame);
+            }
+        }
     }
 
     pub fn stop_scene_ws(&self) {
@@ -858,6 +1189,37 @@ pub fn is_loopback_base_url(base_url: &str) -> bool {
         || host.parse::<IpAddr>().is_ok_and(|a| a.is_loopback())
 }
 
+/// Why a write was not confirmed.
+#[derive(Debug)]
+pub(crate) struct WriteError {
+    pub message: String,
+    /// The status of the server's answer, if one came.
+    status: Option<u16>,
+}
+
+impl WriteError {
+    /// Whether the server surely did not store the write. If `sent_before`, that takes an answer
+    /// about the operations themselves, which are the same each time: a 403 or 404 comes before the
+    /// server looks for the key.
+    pub fn refused(&self, sent_before: bool) -> bool {
+        match self.status {
+            Some(400 | 413) => true,
+            Some(408) => false,
+            Some(s) => !sent_before && (400..500).contains(&s),
+            None => false,
+        }
+    }
+}
+
+impl From<String> for WriteError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            status: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct ReadError {
     pub message: String,
@@ -885,9 +1247,127 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// Why a file transfer was refused: the HTTP status and the server's error code and message.
+/// `status` is None when the server could not be reached.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HttpFailure {
+    pub status: Option<u16>,
+    pub code: String,
+    pub message: String,
+}
+
+impl HttpFailure {
+    fn unreached(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
+
+    async fn of(res: reqwest::Response) -> Self {
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        let code = serde_json::from_str::<Value>(&text)
+            .ok()
+            .and_then(|v| v["error"]["code"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        Self {
+            status: Some(status.as_u16()),
+            code,
+            message: extract_error_from_text(status, &text),
+        }
+    }
+}
+
+/// A file can take longer than the 10 s of an ordinary request: the server parses or renders it.
+const FILE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Stored files and images: raw bytes rather than JSON.
+impl ApiClient {
+    /// `GET path` as bytes, such as a rendered page or an image named by its hash.
+    pub async fn fetch_bytes(&self, path: &str) -> Result<Vec<u8>, HttpFailure> {
+        self.fetch_session().await.map_err(HttpFailure::unreached)?;
+        let url = format!("{}{path}", self.base_url);
+        let mut req = self.http.get(&url).timeout(FILE_TIMEOUT);
+        if let Some(cookie) = self.current_cookie() {
+            req = req.header(COOKIE, cookie);
+        }
+        let unreached = |e| HttpFailure::unreached(format!("cannot reach {url}: {e}"));
+        let res = req.send().await.map_err(unreached)?;
+        if !res.status().is_success() {
+            return Err(HttpFailure::of(res).await);
+        }
+        res.bytes().await.map(|b| b.to_vec()).map_err(unreached)
+    }
+
+    /// [`Self::fetch_bytes`] for a thread that may wait, such as an export's.
+    pub fn fetch_bytes_blocking(&self, path: &str) -> Result<Vec<u8>, HttpFailure> {
+        match &self.runtime {
+            Some(rt) => rt.block_on(self.fetch_bytes(path)),
+            None => Err(HttpFailure::unreached("cboard is closing".to_owned())),
+        }
+    }
+
+    /// `POST path` with a file as the body. A stale session is renewed once.
+    pub async fn upload(
+        &self,
+        path: &str,
+        content_type: &str,
+        data: Vec<u8>,
+    ) -> Result<Value, HttpFailure> {
+        let data = std::sync::Arc::new(data);
+        for attempt in 0..2 {
+            let sess = self.fetch_session().await.map_err(HttpFailure::unreached)?;
+            let url = format!("{}{path}", self.base_url);
+            let res = self
+                .http
+                .post(&url)
+                .timeout(FILE_TIMEOUT)
+                .header(ORIGIN, &self.base_url)
+                .header(COOKIE, &sess.cookie_pair)
+                .header(CSRF_HEADER, &sess.csrf_token)
+                .header(reqwest::header::CONTENT_TYPE, content_type)
+                .body(data.to_vec())
+                .send()
+                .await
+                .map_err(|e| HttpFailure::unreached(format!("cannot reach {url}: {e}")))?;
+            if res.status().is_success() {
+                return res
+                    .json()
+                    .await
+                    .map_err(|e| HttpFailure::unreached(format!("invalid {path} JSON: {e}")));
+            }
+            let failure = HttpFailure::of(res).await;
+            let stale = failure.status == Some(401) || failure.code == "CSRF_REJECTED";
+            if attempt == 0 && stale {
+                self.clear_auth();
+                continue;
+            }
+            return Err(failure);
+        }
+        Err(HttpFailure::unreached("session refresh failed".into()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_clear_refusal_means_a_write_was_not_stored() {
+        let refused = |status, sent_before| {
+            let message = String::new();
+            WriteError { message, status }.refused(sent_before)
+        };
+        for status in [400, 403, 404, 409, 413] {
+            assert!(refused(Some(status), false), "{status}");
+            let about_the_ops = matches!(status, 400 | 413);
+            assert_eq!(refused(Some(status), true), about_the_ops, "{status}");
+        }
+        for status in [None, Some(408), Some(500), Some(503)] {
+            assert!(!refused(status, false) && !refused(status, true));
+        }
+    }
 
     #[test]
     fn converts_http_and_https_to_ws_urls() {

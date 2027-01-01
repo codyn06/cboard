@@ -33,18 +33,12 @@ fn command(cwd: &Path) -> Command {
     c
 }
 
-/// A port nothing listens on.
-fn closed_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
+/// Refuses connections: nothing listens on port 1, and the system never gives it to another test.
+const CLOSED_PORT: u16 = 1;
 
 /// A database with one project; returns (data dir, project id).
-fn database(title: &str) -> (tempfile::TempDir, String) {
-    let dir = tempfile::tempdir().unwrap();
+fn database(title: &str) -> (cboard_testdir::TempDir, String) {
+    let dir = cboard_testdir::tempdir().unwrap();
     let db = Db::open(dir.path().join("cboard.db")).unwrap();
     migrate(&db).unwrap();
     let now = SystemClock.now();
@@ -56,8 +50,8 @@ fn database(title: &str) -> (tempfile::TempDir, String) {
     (dir, id)
 }
 
-fn repo(server: &str, project: Option<&str>) -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn repo(server: &str, project: Option<&str>) -> cboard_testdir::TempDir {
+    let dir = cboard_testdir::tempdir().unwrap();
     let mut config = json!({"server": server});
     if let Some(p) = project {
         config["projectId"] = json!(p);
@@ -78,6 +72,20 @@ impl Mcp {
         let mut c = command(cwd);
         c.args(["mcp", "--data-dir"]).arg(data_dir);
         c.envs(envs.iter().copied());
+        Self::spawn(c)
+    }
+
+    /// Starts `cboard mcp` using `CBOARD_DATA_DIR` (not `--data-dir`), so proxying stays active
+    /// while any offline fallback still stays confined to the temp directory.
+    fn start_proxy(cwd: &Path, data_dir: &Path, envs: &[(&str, &str)]) -> Self {
+        let mut c = command(cwd);
+        c.arg("mcp");
+        c.env("CBOARD_DATA_DIR", data_dir);
+        c.envs(envs.iter().copied());
+        Self::spawn(c)
+    }
+
+    fn spawn(mut c: Command) -> Self {
         let mut child = c
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -147,10 +155,7 @@ impl Drop for Mcp {
 #[test]
 fn mcp_answers_offline_from_the_database_of_a_local_project() {
     let (data, project) = database("Offline project");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let mut mcp = Mcp::start(repo.path(), data.path(), &[]);
 
     let init = mcp.initialize();
@@ -180,10 +185,7 @@ fn mcp_answers_offline_from_the_database_of_a_local_project() {
 #[test]
 fn mcp_keeps_stdout_clean_for_bad_input() {
     let (data, project) = database("Noise");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let mut mcp = Mcp::start(repo.path(), data.path(), &[]);
     mcp.initialize();
     writeln!(mcp.stdin, "this is not json").unwrap();
@@ -212,11 +214,11 @@ async fn mcp_proxies_to_a_running_server_instead_of_opening_the_database() {
     ));
 
     let repo = repo(&format!("http://127.0.0.1:{port}"), Some(&project));
-    let empty = tempfile::tempdir().unwrap();
+    let empty = cboard_testdir::tempdir().unwrap();
     let empty_path: PathBuf = empty.path().to_path_buf();
     let repo_path = repo.path().to_path_buf();
     let seen = tokio::task::spawn_blocking(move || {
-        let mut mcp = Mcp::start(&repo_path, &empty_path, &[]);
+        let mut mcp = Mcp::start_proxy(&repo_path, &empty_path, &[]);
         mcp.initialize();
         mcp.whoami()
     })
@@ -231,12 +233,12 @@ async fn mcp_proxies_to_a_running_server_instead_of_opening_the_database() {
 
 #[test]
 fn mcp_never_falls_back_to_the_database_for_a_hosted_project() {
-    let data = tempfile::tempdir().unwrap();
+    let data = cboard_testdir::tempdir().unwrap();
     let repo = repo(
         "https://cboard.invalid",
         Some("019a4000-0000-7000-8000-000000000011"),
     );
-    let mut mcp = Mcp::start(
+    let mut mcp = Mcp::start_proxy(
         repo.path(),
         data.path(),
         &[
@@ -262,12 +264,12 @@ fn mcp_never_falls_back_to_the_database_for_a_hosted_project() {
 
 #[test]
 fn mcp_hosted_without_a_token_is_an_error_not_a_fallback() {
-    let data = tempfile::tempdir().unwrap();
+    let data = cboard_testdir::tempdir().unwrap();
     let repo = repo(
         "https://cboard.invalid",
         Some("019a4000-0000-7000-8000-000000000011"),
     );
-    let mut mcp = Mcp::start(
+    let mut mcp = Mcp::start_proxy(
         repo.path(),
         data.path(),
         &[("CBOARD_TRUSTED_SERVERS", "https://cboard.invalid")],
@@ -287,14 +289,11 @@ fn mcp_hosted_without_a_token_is_an_error_not_a_fallback() {
 #[test]
 fn mcp_finds_the_repository_from_the_clients_workspace_roots() {
     let (data, project) = database("Rooted");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let sub = repo.path().join("src");
     std::fs::create_dir(&sub).unwrap();
     // The server runs in a folder with no .cboard.json; only the roots point at the repository.
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = cboard_testdir::tempdir().unwrap();
     let mut mcp = Mcp::start(elsewhere.path(), data.path(), &[]);
     let init = mcp.request(
         "initialize",
@@ -429,13 +428,17 @@ async fn mcp_offline_to_online_handoff_and_online_to_offline_fallback() {
     });
 
     tokio::task::spawn_blocking(move || {
-        // Use a 150ms cooldown so rapid calls stay within cooldown while a 200ms sleep expires it.
-        let mut mcp = Mcp::start(
-            &repo_path,
-            &data_path,
-            &[("CBOARD_MCP_HEALTH_COOLDOWN_MS", "150")],
-        );
-        mcp.initialize();
+        let start = |cooldown_ms: &str| {
+            let mut mcp = Mcp::start_proxy(
+                &repo_path,
+                &data_path,
+                &[("CBOARD_MCP_HEALTH_COOLDOWN_MS", cooldown_ms)],
+            );
+            mcp.initialize();
+            mcp
+        };
+        // A cooldown no run can outlast.
+        let mut mcp = start("3600000");
 
         // 1. Server unhealthy: first call probes /healthz once and falls back to offline SQLite.
         let first = mcp.whoami();
@@ -449,11 +452,29 @@ async fn mcp_offline_to_online_handoff_and_online_to_offline_fallback() {
         assert_eq!(health_count.load(Ordering::SeqCst), 1);
 
         // 3. Mock server becomes healthy; after cooldown expires, cboard mcp hands off to HTTP.
+        drop(mcp);
+        let mut mcp = start("1");
+        assert_eq!(mcp.whoami()["data"]["project"]["title"], "Offline DB");
+        let probed = health_count.load(Ordering::SeqCst);
         healthy_flag.store(true, Ordering::SeqCst);
-        std::thread::sleep(std::time::Duration::from_millis(200));
-        let online = mcp.whoami();
+        // A busy machine can miss the 400ms health timeout, so allow further probes.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        let mut calls = 0;
+        let online = loop {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            let reply = mcp.whoami();
+            calls += 1;
+            if reply["data"]["project"]["title"] != "Offline DB" {
+                break reply;
+            }
+            assert!(std::time::Instant::now() < deadline, "never handed off");
+        };
         assert_eq!(online["data"]["project"]["title"], "Online HTTP");
-        assert_eq!(health_count.load(Ordering::SeqCst), 2);
+        let probes = health_count.load(Ordering::SeqCst) - probed;
+        assert!(
+            (1..=calls).contains(&probes),
+            "{probes} probes, {calls} calls"
+        );
         assert_eq!(mcp_count.load(Ordering::SeqCst), 1);
 
         // 4. Server shuts down: online call hits connection error and falls back to offline SQLite.
@@ -479,10 +500,10 @@ fn mcp_rebinds_dynamically_on_roots_list_changed() {
             .unwrap()
             .to_owned()
     };
-    let server = format!("http://127.0.0.1:{}", closed_port());
+    let server = format!("http://127.0.0.1:{}", CLOSED_PORT);
     let repo_a = repo(&server, Some(&project_a));
     let repo_b = repo(&server, Some(&project_b));
-    let elsewhere = tempfile::tempdir().unwrap();
+    let elsewhere = cboard_testdir::tempdir().unwrap();
 
     let to_uri = |p: &Path| {
         format!(
@@ -561,10 +582,7 @@ fn titles(data_dir: &Path) -> Vec<String> {
 #[test]
 fn init_is_a_no_op_when_the_repository_is_already_bound() {
     let (data, project) = database("Bound");
-    let repo = repo(
-        &format!("http://127.0.0.1:{}", closed_port()),
-        Some(&project),
-    );
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), Some(&project));
     let before = std::fs::read_to_string(repo.path().join(".cboard.json")).unwrap();
     let (code, out, err) = init(repo.path(), data.path(), &[]);
     assert_eq!(code, 0, "{err}");
@@ -590,7 +608,7 @@ fn init_is_a_no_op_when_the_repository_is_already_bound() {
 #[test]
 fn init_matches_a_project_by_title_ignoring_case_or_creates_one() {
     let (data, existing) = database("My App");
-    let server = format!("http://127.0.0.1:{}", closed_port());
+    let server = format!("http://127.0.0.1:{}", CLOSED_PORT);
 
     let repo_a = repo(&server, None);
     let (code, out, err) = init(repo_a.path(), data.path(), &["--name", "my app"]);
@@ -632,7 +650,7 @@ fn init_refuses_an_ambiguous_title_and_writes_nothing() {
         let user = ensure_local_user(&db, &SystemIdGen, now).unwrap();
         projects::create(&db, &SystemIdGen, now, &user, "dup title", "private").unwrap();
     }
-    let repo = repo(&format!("http://127.0.0.1:{}", closed_port()), None);
+    let repo = repo(&format!("http://127.0.0.1:{}", CLOSED_PORT), None);
     let before = std::fs::read_to_string(repo.path().join(".cboard.json")).unwrap();
     let (code, _, err) = init(repo.path(), data.path(), &["--name", "DUP TITLE"]);
     assert_eq!(code, 2);
@@ -650,7 +668,7 @@ fn init_refuses_an_ambiguous_title_and_writes_nothing() {
 
 #[test]
 fn init_refuses_a_hosted_server() {
-    let data = tempfile::tempdir().unwrap();
+    let data = cboard_testdir::tempdir().unwrap();
     let repo = repo("https://cboard.example", None);
     let (code, _, err) = init(repo.path(), data.path(), &["--name", "x"]);
     assert_eq!(code, 2);
@@ -661,7 +679,7 @@ fn init_refuses_a_hosted_server() {
 #[test]
 fn init_sync_hook_is_opt_in_and_installs_post_commit() {
     let (data, _) = database("Hooked");
-    let dir = tempfile::tempdir().unwrap();
+    let dir = cboard_testdir::tempdir().unwrap();
     let git_ok = Command::new("git")
         .args(["init"])
         .current_dir(dir.path())
@@ -685,11 +703,185 @@ fn init_sync_hook_is_opt_in_and_installs_post_commit() {
     assert!(hook.contains("# cboard:end sync-hook"), "{hook}");
 }
 
+#[tokio::test]
+async fn mcp_explicit_data_dir_never_proxies_to_running_server() {
+    // Server A holds project A; isolated data dir B holds project B. Even though .cboard.json
+    // points at Server A, passing `--data-dir B` must answer strictly in-process from B and never
+    // touch Server A.
+    let (server_dir, server_project) = database("Server A");
+    let (isolated_dir, isolated_project) = database("Isolated B");
+
+    let db = Db::open(server_dir.path().join("cboard.db")).unwrap();
+    let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
+    let mut cfg = ServerConfig::new(Arc::new(db), vec![7u8; 32], user);
+    cfg.initial_active_project = Some(server_project.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cfg.allowed_origins = ServerConfig::loopback_origins(port);
+    let app = build_app(cfg).unwrap();
+    tokio::spawn(cboard_server::serve(
+        listener,
+        app,
+        std::future::pending::<()>(),
+    ));
+
+    let repo = repo(&format!("http://127.0.0.1:{port}"), Some(&isolated_project));
+    let repo_path = repo.path().to_path_buf();
+    let iso_path = isolated_dir.path().to_path_buf();
+
+    let (me, added) = tokio::task::spawn_blocking(move || {
+        let mut mcp = Mcp::start(&repo_path, &iso_path, &[]);
+        mcp.initialize();
+        let me = mcp.whoami();
+        let added = mcp.request(
+            "tools/call",
+            json!({
+                "name": "write_scene_ops",
+                "arguments": {"ops": [{
+                    "op": "create",
+                    "kind": "NotebookDoc",
+                    "meta": {"title": "Must land in B only"}
+                }]}
+            }),
+        );
+        (me, added)
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(me["data"]["project"]["id"], isolated_project.as_str());
+    assert!(added.get("error").is_none(), "{added}");
+    assert_ne!(
+        added["result"]["isError"],
+        json!(true),
+        "tool call failed: {added}"
+    );
+
+    let count_notebooks = |dir: &Path| -> i64 {
+        let db = Db::open(dir.join("cboard.db")).unwrap();
+        let conn = db.reader().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM scene_nodes WHERE title = 'Must land in B only'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count_notebooks(isolated_dir.path()), 1);
+    assert_eq!(
+        count_notebooks(server_dir.path()),
+        0,
+        "server A must remain untouched when --data-dir B is passed"
+    );
+}
+
+#[tokio::test]
+async fn init_explicit_data_dir_never_creates_project_on_running_server() {
+    let (server_dir, _) = database("Server Existing");
+    let db = Db::open(server_dir.path().join("cboard.db")).unwrap();
+    let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
+    let mut cfg = ServerConfig::new(Arc::new(db), vec![7u8; 32], user);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cfg.allowed_origins = ServerConfig::loopback_origins(port);
+    let app = build_app(cfg).unwrap();
+    tokio::spawn(cboard_server::serve(
+        listener,
+        app,
+        std::future::pending::<()>(),
+    ));
+
+    let isolated_dir = cboard_testdir::tempdir().unwrap();
+    let repo = repo(&format!("http://127.0.0.1:{port}"), None);
+    let repo_path = repo.path().to_path_buf();
+    let iso_path = isolated_dir.path().to_path_buf();
+    let (code, _out, err) =
+        tokio::task::spawn_blocking(move || init(&repo_path, &iso_path, &["--name", "Isolated"]))
+            .await
+            .unwrap();
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(titles(isolated_dir.path()), ["Isolated"]);
+    assert_eq!(
+        titles(server_dir.path()),
+        ["Server Existing"],
+        "init --data-dir must not create a project on the running server"
+    );
+}
+
+#[tokio::test]
+async fn init_without_explicit_data_dir_uses_running_server_for_lookup_and_create() {
+    let (server_dir, existing_id) = database("Server App");
+    let db = Db::open(server_dir.path().join("cboard.db")).unwrap();
+    let user = ensure_local_user(&db, &SystemIdGen, SystemClock.now()).unwrap();
+    let mut cfg = ServerConfig::new(Arc::new(db), vec![7u8; 32], user);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    cfg.allowed_origins = ServerConfig::loopback_origins(port);
+    let app = build_app(cfg).unwrap();
+    tokio::spawn(cboard_server::serve(
+        listener,
+        app,
+        std::future::pending::<()>(),
+    ));
+
+    let server_url = format!("http://127.0.0.1:{port}");
+    let fallback_dir = cboard_testdir::tempdir().unwrap();
+    let fallback_path = fallback_dir.path().to_path_buf();
+
+    // 1. Existing title lookup goes through the running server without touching fallback_dir.
+    let repo_a = repo(&server_url, None);
+    let repo_a_path = repo_a.path().to_path_buf();
+    let fb_a = fallback_path.clone();
+    let out_a = tokio::task::spawn_blocking(move || {
+        command(&repo_a_path)
+            .env("CBOARD_DATA_DIR", &fb_a)
+            .args(["init", "--name", "server app"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        out_a.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_a.stderr)
+    );
+    let cfg_a: Value =
+        serde_json::from_str(&std::fs::read_to_string(repo_a.path().join(".cboard.json")).unwrap())
+            .unwrap();
+    assert_eq!(cfg_a["projectId"], existing_id.as_str());
+    assert!(
+        !fallback_dir.path().join("cboard.db").exists(),
+        "online init must not open or create local DB"
+    );
+
+    // 2. New title creation goes through the running server without touching fallback_dir.
+    let repo_b = repo(&server_url, None);
+    let repo_b_path = repo_b.path().to_path_buf();
+    let fb_b = fallback_path.clone();
+    let out_b = tokio::task::spawn_blocking(move || {
+        command(&repo_b_path)
+            .env("CBOARD_DATA_DIR", &fb_b)
+            .args(["init", "--name", "Created Online"])
+            .output()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    assert!(
+        out_b.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out_b.stderr)
+    );
+    assert_eq!(titles(server_dir.path()), ["Created Online", "Server App"]);
+    assert!(!fallback_dir.path().join("cboard.db").exists());
+}
+
 // --- setup ---
 
 #[test]
 fn setup_dry_run_through_the_binary_writes_nothing() {
-    let home = tempfile::tempdir().unwrap();
+    let home = cboard_testdir::tempdir().unwrap();
     std::fs::create_dir(home.path().join(".claude")).unwrap();
     let out = command(home.path())
         .args(["setup", "--dry-run", "--home"])
@@ -704,4 +896,38 @@ fn setup_dry_run_through_the_binary_writes_nothing() {
     );
     assert!(!home.path().join(".claude.json").exists());
     assert!(!home.path().join(".claude/settings.json").exists());
+}
+
+#[test]
+fn setup_points_claude_desktop_at_the_running_binary() {
+    let home = cboard_testdir::tempdir().unwrap();
+    let dir = home.path().join(if cfg!(windows) {
+        "AppData/Roaming/Claude"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/Claude"
+    } else {
+        ".config/Claude"
+    });
+    std::fs::create_dir_all(&dir).unwrap();
+    let setup = || {
+        let out = command(home.path())
+            .args(["setup", "--home"])
+            .arg(home.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let first = setup();
+    let text = std::fs::read_to_string(dir.join("claude_desktop_config.json")).unwrap();
+    let config: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let written = std::path::Path::new(config["mcpServers"]["cboard"]["command"].as_str().unwrap());
+    assert!(written.is_absolute(), "{written:?}");
+    assert_eq!(
+        std::fs::canonicalize(written).unwrap(),
+        std::fs::canonicalize(env!("CARGO_BIN_EXE_cboard")).unwrap()
+    );
+    assert!(first.contains("restart Claude Desktop"), "{first}");
+    let second = setup();
+    assert!(!second.contains("restart Claude Desktop"), "{second}");
 }

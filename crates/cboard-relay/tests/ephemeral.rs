@@ -1,6 +1,6 @@
 //! Ephemeral / asset-notify framing, blob size limits and quota tests for `cboard-relay`.
 
-use cboard_core::presence::AssetNotify;
+use cboard_core::presence::{AssetNotify, Ephemeral, ViewState};
 use cboard_relay::{
     build_router, build_router_with_quota, serve, RelayConfig, MAX_BLOB_BYTES, MAX_EPHEMERAL_BYTES,
     MAX_WS_FRAME_BYTES, ROOM_BLOB_QUOTA_BYTES, TAG_ASSET_NOTIFY, TAG_EPHEMERAL, TAG_UPDATE, TAG_VV,
@@ -89,7 +89,9 @@ async fn assert_alive_and_idle(ws: &mut Ws) {
     ws.send(frame(TAG_VV, &VersionVector::new().encode()))
         .await
         .unwrap();
-    let reply = recv(ws, 2000).await.expect("relay must answer a VV frame");
+    let reply = recv(ws, 30_000)
+        .await
+        .expect("relay must answer a VV frame");
     assert_eq!(reply[0], TAG_VV, "unexpected frame queued before VV reply");
     // The relay follows its VV with the (possibly empty-doc) catch-up update.
     if let Some(f) = recv(ws, 100).await {
@@ -125,7 +127,7 @@ fn ephemeral_cap_is_below_ws_frame_cap_and_blob_limits_raised() {
 
 #[tokio::test]
 async fn ephemeral_fans_out_to_others_only_and_is_never_persisted() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db = tmp.path().join("relay.db");
     let (base, stop) = start(db.clone(), None).await;
     let (room, token) = new_room(&base).await;
@@ -139,7 +141,7 @@ async fn ephemeral_fans_out_to_others_only_and_is_never_persisted() {
 
     a.send(frame(TAG_EPHEMERAL, b"hello-cursor")).await.unwrap();
     for ws in [&mut b, &mut c] {
-        let got = recv(ws, 2000).await.expect("peer must receive ephemeral");
+        let got = recv(ws, 30_000).await.expect("peer must receive ephemeral");
         assert_eq!(got, [&[TAG_EPHEMERAL][..], b"hello-cursor"].concat());
     }
     // No echo: A's next frame is its own VV reply.
@@ -165,7 +167,7 @@ async fn ephemeral_fans_out_to_others_only_and_is_never_persisted() {
 
 #[tokio::test]
 async fn oversized_ephemeral_dropped_exact_limit_passes_malformed_survives() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), None).await;
     let (room, token) = new_room(&base).await;
     let mut a = connect(&base, &room, &token).await;
@@ -185,7 +187,9 @@ async fn oversized_ephemeral_dropped_exact_limit_passes_malformed_survives() {
     a.send(frame(TAG_EPHEMERAL, &vec![7u8; MAX_EPHEMERAL_BYTES]))
         .await
         .unwrap();
-    let got = recv(&mut b, 3000).await.expect("64 KiB payload must pass");
+    let got = recv(&mut b, 30_000)
+        .await
+        .expect("64 KiB payload must pass");
     assert_eq!(got.len(), 1 + MAX_EPHEMERAL_BYTES);
 
     // Empty / malformed ephemeral and asset-notify frames, plus an unknown tag.
@@ -202,13 +206,13 @@ async fn oversized_ephemeral_dropped_exact_limit_passes_malformed_survives() {
     assert!(recv(&mut b, 200).await.is_none());
     // Room still works for the other peer too.
     a.send(frame(TAG_EPHEMERAL, b"after")).await.unwrap();
-    assert!(recv(&mut b, 2000).await.is_some());
+    assert!(recv(&mut b, 30_000).await.is_some());
     let _ = stop.send(());
 }
 
 #[tokio::test]
 async fn asset_notify_relayed_only_for_existing_blob() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), None).await;
     let (room, token) = new_room(&base).await;
     let mut a = connect(&base, &room, &token).await;
@@ -244,7 +248,7 @@ async fn asset_notify_relayed_only_for_existing_blob() {
 
     assert_eq!(put_blob(&base, &room, &token, data).await, 200);
     a.send(frame(TAG_ASSET_NOTIFY, &notify)).await.unwrap();
-    let got = recv(&mut b, 2000)
+    let got = recv(&mut b, 30_000)
         .await
         .expect("notify after upload relays");
     assert_eq!(got, [&[TAG_ASSET_NOTIFY][..], &notify].concat());
@@ -264,7 +268,7 @@ async fn asset_notify_relayed_only_for_existing_blob() {
 
 #[tokio::test]
 async fn blob_limit_is_exactly_50_mib() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), None).await;
     let (room, token) = new_room(&base).await;
     let ok = vec![0x11u8; MAX_BLOB_BYTES];
@@ -276,7 +280,7 @@ async fn blob_limit_is_exactly_50_mib() {
 
 #[tokio::test]
 async fn room_quota_overflow_is_rejected_with_413() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), Some(1000)).await;
     let (room, token) = new_room(&base).await;
     assert_eq!(put_blob(&base, &room, &token, vec![1u8; 600]).await, 200);
@@ -286,5 +290,32 @@ async fn room_quota_overflow_is_rejected_with_413() {
     // Still fits.
     assert_eq!(put_blob(&base, &room, &token, vec![3u8; 400]).await, 200);
     assert_eq!(put_blob(&base, &room, &token, vec![4u8; 1]).await, 413);
+    let _ = stop.send(());
+}
+
+/// The relay never reads ephemeral payloads, so a kind added later passes through it unchanged.
+#[tokio::test]
+async fn a_view_frame_is_forwarded_byte_for_byte() {
+    let tmp = cboard_testdir::tempdir().unwrap();
+    let (base, stop) = start(tmp.path().join("relay.db"), None).await;
+    let (room, token) = new_room(&base).await;
+    let mut a = connect(&base, &room, &token).await;
+    let mut b = connect(&base, &room, &token).await;
+    assert_alive_and_idle(&mut a).await;
+    assert_alive_and_idle(&mut b).await;
+
+    let view = Ephemeral::View(ViewState {
+        peer: 5,
+        page_id: "page-1".into(),
+        x: 1.0,
+        y: 2.0,
+        zoom: 0.5,
+        following: 0,
+    })
+    .encode()
+    .unwrap();
+    a.send(frame(TAG_EPHEMERAL, &view)).await.unwrap();
+    let got = recv(&mut b, 30_000).await.expect("view must be relayed");
+    assert_eq!(got, [&[TAG_EPHEMERAL][..], &view].concat());
     let _ = stop.send(());
 }

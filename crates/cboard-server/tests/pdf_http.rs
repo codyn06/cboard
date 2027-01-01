@@ -1,5 +1,5 @@
-//! PDF import and page rendering over HTTP (#285). The `pdf` tests need the feature (on under
-//! `--workspace`, where cboard-desktop enables it); `cargo test -p cboard-server` runs the 501 path.
+//! PDF import and page rendering over HTTP (#285). The `pdf` tests need the feature:
+//! `cargo test -p cboard-server --features pdf`. Without it only the 501 path runs.
 
 mod common;
 use axum::{body::Body, http::header};
@@ -46,6 +46,9 @@ mod with_pdf {
     use serde_json::{json, Value};
     use std::{sync::Arc, time::Duration};
 
+    /// For tests that are not about the time limit: a busy computer draws slowly.
+    const LONG: Duration = Duration::from_secs(300);
+
     async fn owner_app() -> (TestApp, String) {
         let mut app = TestApp::new();
         app.login().await;
@@ -81,6 +84,7 @@ mod with_pdf {
     #[tokio::test]
     async fn import_builds_the_document_and_pages_render_from_the_cache() {
         let (mut app, p) = owner_app().await;
+        svc(&app).set_timeout(LONG);
         let r = app
             .post(
                 &format!("/v1/projects/{p}/scene/ops"),
@@ -325,17 +329,33 @@ mod with_pdf {
         assert_eq!((r.status, r.error().0.as_str()), (422, "PDF_INVALID"));
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT);
 
-        svc(&app).set_hook(Some(Hook::Sleep(Duration::from_millis(600))));
+        svc(&app).set_hook(Some(Hook::Sleep(Duration::from_secs(3))));
         svc(&app).set_timeout(Duration::from_millis(100));
         let r = app.get(&format!("{url}?scale=2")).await;
         assert_eq!((r.status, r.error().0.as_str()), (503, "PDF_BUSY"));
         // The stuck thread still holds its permit.
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT - 1);
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        // Asking again does not take the other one, so other files can still be read.
+        let r = app.get(&format!("{url}?scale=1")).await;
+        assert_eq!((r.status, r.error().0.as_str()), (503, "PDF_SLOW"));
+        assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT - 1);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        while svc(&app).available_permits() < srv::MAX_CONCURRENT
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert_eq!(svc(&app).available_permits(), srv::MAX_CONCURRENT);
 
         svc(&app).set_hook(None);
-        svc(&app).set_timeout(srv::RENDER_TIMEOUT);
+        svc(&app).set_timeout(LONG);
+        // What was done too late is there for the next request.
+        let (renders, hits) = (svc(&app).renders(), svc(&app).page_hits());
+        assert_eq!(app.get(&format!("{url}?scale=2")).await.status, 200);
+        assert_eq!(
+            (svc(&app).renders(), svc(&app).page_hits()),
+            (renders, hits + 1)
+        );
         assert_eq!(app.get(&url).await.status, 200);
     }
 
@@ -363,5 +383,23 @@ mod with_pdf {
         assert!(one.cached_page("a", 0, 100).is_none());
         assert!(one.cached_page("a", 1, 100).is_some());
         assert_eq!((one.renders(), one.page_hits()), (2, 2));
+    }
+    #[tokio::test]
+    async fn the_caches_are_freed_only_after_an_idle_time() {
+        let doc = Arc::new(srv::parse(Arc::new(tiny_pdf(&[(100.0, 100.0)]))).unwrap());
+        let svc = PdfService::default();
+        svc.keep_doc("a", Arc::clone(&doc));
+        let png = svc.render("a", Arc::clone(&doc), 0, 100).await.unwrap();
+        let held = svc.cached_bytes();
+        assert!(held > 0);
+        assert_eq!(svc.free_idle(std::time::Duration::from_secs(3600)), 0);
+        assert_eq!(svc.cached_bytes(), held);
+        assert_eq!(svc.free_idle(std::time::Duration::ZERO), held);
+        assert_eq!(svc.cached_bytes(), 0);
+        assert!(svc.doc("a").is_none() && svc.cached_page("a", 0, 100).is_none());
+        // What is in use stays usable, and is cached again.
+        assert!(png.starts_with(b"\x89PNG"));
+        svc.render("a", doc, 0, 100).await.unwrap();
+        assert!(svc.cached_page("a", 0, 100).is_some());
     }
 }

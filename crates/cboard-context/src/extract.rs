@@ -345,6 +345,21 @@ fn absolute_root(root: &Path) -> PathBuf {
     std::path::absolute(root).unwrap_or_else(|_| root.to_path_buf())
 }
 
+/// Resolves `dir` to the enclosing Git working tree's toplevel (`git rev-parse --show-toplevel`),
+/// falling back to `absolute_root(dir)` outside a work tree (for example bare repositories or
+/// non-git paths, which downstream git calls report with their usual errors).
+pub fn git_toplevel(dir: &Path, git_program: &Path) -> PathBuf {
+    let abs = absolute_root(dir);
+    let git = Git {
+        program: git_program,
+        root: &abs,
+    };
+    match git.text(&["rev-parse", "--show-toplevel"]) {
+        Ok(top) if !top.is_empty() => absolute_root(Path::new(&top)),
+        _ => abs,
+    }
+}
+
 /// Repository identity at `HEAD` using `git` from PATH.
 pub fn repository(root: &Path) -> Result<Identity, ExtractError> {
     repository_at(root, "HEAD", Path::new("git"))
@@ -352,7 +367,7 @@ pub fn repository(root: &Path) -> Result<Identity, ExtractError> {
 
 /// Repository identity at a revision, with an explicit git program.
 pub fn repository_at(root: &Path, rev: &str, git_program: &Path) -> Result<Identity, ExtractError> {
-    let root = absolute_root(root);
+    let root = git_toplevel(root, git_program);
     let git = Git {
         program: git_program,
         root: &root,
@@ -508,6 +523,11 @@ fn source_snippet(text: &str) -> String {
     text[..end].to_string()
 }
 
+/// The graph's limits for a client key, a title and a provenance path, in UTF-16 units.
+const MAX_KEY: usize = 1024;
+const MAX_TITLE: usize = 300;
+const MAX_PATH: usize = 2048;
+
 /// JS string length (UTF-16 code units).
 fn js_len(text: &str) -> usize {
     text.encode_utf16().count()
@@ -573,12 +593,18 @@ struct Builder {
 }
 
 impl Builder {
+    /// INV: at most `MAX_KEY` units; a longer key is cut and ends in the hash of the whole one.
     fn key(&self, path: &str, symbol: &str) -> String {
-        if symbol.is_empty() {
+        let key = if symbol.is_empty() {
             format!("{}:{path}", self.namespace)
         } else {
             format!("{}:{path}#{symbol}", self.namespace)
+        };
+        if js_len(&key) <= MAX_KEY {
+            return key;
         }
+        let hash = &sha256_hex(&key)[..16];
+        format!("{}~{hash}", js_head(&key, MAX_KEY - 17))
     }
 
     fn provenance(&self, path: &str, start: usize, end: usize) -> Vec<Location> {
@@ -606,8 +632,14 @@ impl Builder {
         let client_key = self.key(path, symbol);
         // Qualified paths plus a stable suffix distinguish punctuation-normalized paths
         // and identical layouts in different repository roots.
-        let title = format!("{title} [{}]", &sha256_hex(&client_key)[..16]);
-        if js_len(&client_key) > 1024 || js_len(&title) > 300 {
+        let hash = format!(" [{}]", &sha256_hex(&client_key)[..16]);
+        let room = MAX_TITLE - hash.len();
+        let title = if js_len(title) > room {
+            format!("{}…{hash}", js_head(title, room - 1))
+        } else {
+            format!("{title}{hash}")
+        };
+        if js_len(path) > MAX_PATH {
             return Err(ExtractError::Identity(path.to_string()));
         }
         let node = NodeInput {
@@ -655,7 +687,7 @@ pub fn extract_with_git(
     config: &CodeConfig,
     git_program: &Path,
 ) -> Result<Extracted, ExtractError> {
-    let root = absolute_root(root);
+    let root = git_toplevel(root, git_program);
     let git = Git {
         program: git_program,
         root: &root,

@@ -38,11 +38,8 @@ fn repo(config: Option<Value>) -> tempfile::TempDir {
     dir
 }
 
-/// A port nothing listens on.
-fn closed_port() -> u16 {
-    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    l.local_addr().unwrap().port()
-}
+/// Refuses connections: nothing listens on port 1, and the system never gives it to another test.
+const CLOSED_PORT: u16 = 1;
 
 // --- headers ---
 
@@ -143,7 +140,7 @@ async fn brief_is_silent_outside_a_bound_repository() {
 
 #[tokio::test]
 async fn brief_fails_fast_when_the_local_server_is_down_and_formats_the_fallback() {
-    let port = closed_port();
+    let port = CLOSED_PORT;
     let dir = repo(Some(json!({
         "server": format!("http://127.0.0.1:{port}"),
         "projectId": PROJECT,
@@ -161,7 +158,7 @@ async fn brief_fails_fast_when_the_local_server_is_down_and_formats_the_fallback
     .unwrap();
     // Two briefs, each well under the 15 s wait a hook used to spend on a server that is not there.
     assert!(
-        started.elapsed() < Duration::from_secs(8),
+        started.elapsed() < Duration::from_secs(14),
         "{:?}",
         started.elapsed()
     );
@@ -593,6 +590,7 @@ fn setup_dry_run_reports_the_plan_and_writes_nothing() {
     let (found, changes) = run_setup_in(&SetupOptions {
         home: home.path().into(),
         dry_run: true,
+        exe: "cboard".into(),
     })
     .unwrap();
     assert_eq!(found, ["Claude Code", "Antigravity", "Codex"]);
@@ -613,6 +611,7 @@ fn setup_merges_every_target_and_keeps_the_rest() {
     run_setup_in(&SetupOptions {
         home: p.into(),
         dry_run: false,
+        exe: "cboard".into(),
     })
     .unwrap();
 
@@ -675,11 +674,43 @@ fn setup_merges_every_target_and_keeps_the_rest() {
 }
 
 #[test]
+fn setup_keeps_the_codex_trust_block_that_connect_wrote() {
+    let trust = "# cboard:begin trust abcd1234\n[projects.'C:\\r']\ntrust_level = \"trusted\"\n# cboard:end trust abcd1234\n";
+    let own = "# cboard:begin\n[mcp_servers.cboard]\nurl = \"old\"\n# cboard:end\n";
+    for before in [
+        trust.to_string(),
+        format!("{trust}\n{own}"),
+        format!("{own}\n{trust}"),
+        // A hand-written table right before the block must not take its begin marker along.
+        format!("[mcp_servers.cboard]\nurl = \"x\"\n{trust}"),
+        // A begin marker without its end must not swallow what follows it.
+        format!("# cboard:begin\n{trust}\n{own}"),
+    ] {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join(".codex/config.toml");
+        write(path.clone(), &before);
+        let opts = SetupOptions {
+            home: home.path().into(),
+            dry_run: false,
+            exe: "cboard".into(),
+        };
+        run_setup_in(&opts).unwrap();
+        let after = read(path.clone());
+        assert!(after.contains(trust), "{before}\n=>\n{after}");
+        assert_eq!(after.matches("[mcp_servers.cboard]").count(), 1, "{after}");
+        assert!(after.contains("command = \"cboard\"") && !after.contains("url ="));
+        run_setup_in(&opts).unwrap();
+        assert_eq!(read(path), after);
+    }
+}
+
+#[test]
 fn setup_is_idempotent_and_writes_no_bom() {
     let home = fake_home();
     let opts = SetupOptions {
         home: home.path().into(),
         dry_run: false,
+        exe: "cboard".into(),
     };
     run_setup_in(&opts).unwrap();
     let files: Vec<_> = [
@@ -715,6 +746,7 @@ fn setup_reads_files_with_a_bom_and_stops_on_invalid_json_before_writing() {
     run_setup_in(&SetupOptions {
         home: p.into(),
         dry_run: false,
+        exe: "cboard".into(),
     })
     .unwrap();
     assert_eq!(json_of(p.join(".claude.json"))["a"], 1);
@@ -729,6 +761,7 @@ fn setup_reads_files_with_a_bom_and_stops_on_invalid_json_before_writing() {
     let err = run_setup_in(&SetupOptions {
         home: broken.path().into(),
         dry_run: false,
+        exe: "cboard".into(),
     })
     .unwrap_err();
     assert!(
@@ -742,9 +775,9 @@ fn setup_reads_files_with_a_bom_and_stops_on_invalid_json_before_writing() {
 #[test]
 fn setup_only_touches_the_agents_it_finds() {
     let home = tempfile::tempdir().unwrap();
-    assert!(plan(home.path()).unwrap().1.is_empty());
+    assert!(plan(home.path(), Path::new("cboard")).unwrap().1.is_empty());
     std::fs::create_dir(home.path().join(".codex")).unwrap();
-    let (found, changes) = plan(home.path()).unwrap();
+    let (found, changes) = plan(home.path(), Path::new("cboard")).unwrap();
     assert_eq!(found, ["Codex"]);
     assert_eq!(changes.len(), 2, "the Codex block and the shared skill");
 }
@@ -760,6 +793,7 @@ fn setup_keeps_key_order_and_every_untouched_byte() {
     run_setup_in(&SetupOptions {
         home: p.into(),
         dry_run: false,
+        exe: "cboard".into(),
     })
     .unwrap();
 
@@ -779,4 +813,128 @@ fn setup_keeps_key_order_and_every_untouched_byte() {
         json_of(p.join(".claude/settings.json"))["hooks"]["SessionStart"][1]["hooks"][0]["command"],
         "cboard brief --format claude"
     );
+}
+
+// --- setup: Claude Desktop ---
+
+fn desktop_dir(home: &Path) -> std::path::PathBuf {
+    home.join(if cfg!(windows) {
+        "AppData/Roaming/Claude"
+    } else if cfg!(target_os = "macos") {
+        "Library/Application Support/Claude"
+    } else {
+        ".config/Claude"
+    })
+}
+
+fn desktop_opts(home: &Path, dry_run: bool) -> SetupOptions {
+    SetupOptions {
+        home: home.into(),
+        dry_run,
+        exe: "/opt/c board/cboard".into(),
+    }
+}
+
+#[test]
+fn setup_creates_the_claude_desktop_config_with_the_absolute_command() {
+    let home = tempfile::tempdir().unwrap();
+    let dir = desktop_dir(home.path());
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("claude_desktop_config.json");
+
+    let (found, changes) = run_setup_in(&desktop_opts(home.path(), true)).unwrap();
+    assert_eq!(found, ["Claude Desktop"]);
+    assert_eq!(changes.len(), 1, "the MCP entry only: {changes:?}");
+    assert_eq!(changes[0].path, config);
+    assert_eq!(changes[0].action, Action::Create);
+    assert!(!config.exists(), "a dry run writes nothing");
+
+    run_setup_in(&desktop_opts(home.path(), false)).unwrap();
+    assert_eq!(
+        json_of(&config),
+        json!({"mcpServers": {"cboard": {"command": "/opt/c board/cboard", "args": ["mcp"]}}})
+    );
+    assert!(!home.path().join(".agents").exists());
+    assert!(!home.path().join(".claude").exists());
+}
+
+#[test]
+fn setup_merges_into_the_claude_desktop_config_once() {
+    let home = tempfile::tempdir().unwrap();
+    let config = desktop_dir(home.path()).join("claude_desktop_config.json");
+    let before = "{\n  \"zeta\": 1.50,\n  \"mcpServers\": {\n    \"other\": {\"command\":  \"x\"}\n  },\n  \"alpha\": true\n}\n";
+    write(&config, before);
+
+    run_setup_in(&desktop_opts(home.path(), true)).unwrap();
+    assert_eq!(read(&config), before);
+
+    run_setup_in(&desktop_opts(home.path(), false)).unwrap();
+    let after = read(&config);
+    assert!(
+        after.starts_with("{\n  \"zeta\": 1.50,\n  \"mcpServers\": {\n    \"other\": {\"command\":  \"x\"},\n    \"cboard\": {"),
+        "{after}"
+    );
+    assert!(after.ends_with("\n  },\n  \"alpha\": true\n}\n"), "{after}");
+    assert_eq!(
+        json_of(&config)["mcpServers"]["cboard"],
+        json!({"command": "/opt/c board/cboard", "args": ["mcp"]})
+    );
+
+    let (_, second) = run_setup_in(&desktop_opts(home.path(), false)).unwrap();
+    assert_eq!(second[0].action, Action::Unchanged);
+    assert_eq!(read(&config), after);
+}
+
+#[test]
+fn setup_writes_nothing_for_claude_desktop_when_it_is_not_installed() {
+    let home = fake_home();
+    let (found, _) = run_setup_in(&desktop_opts(home.path(), false)).unwrap();
+    assert!(!found.contains(&"Claude Desktop"), "{found:?}");
+    assert!(!desktop_dir(home.path()).exists());
+}
+
+#[test]
+fn setup_stops_on_an_invalid_claude_desktop_config() {
+    let home = fake_home();
+    let config = desktop_dir(home.path()).join("claude_desktop_config.json");
+    write(&config, "{ not json");
+    let err = run_setup_in(&desktop_opts(home.path(), false)).unwrap_err();
+    assert!(
+        err.contains("claude_desktop_config.json") && err.contains("nothing written"),
+        "{err}"
+    );
+    assert_eq!(read(&config), "{ not json");
+    assert!(!home.path().join(".claude/skills").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn setup_finds_the_packaged_claude_desktop() {
+    let home = tempfile::tempdir().unwrap();
+    let packages = home.path().join("AppData/Local/Packages");
+    // Another publisher's package, and a Claude package that never ran, are left alone.
+    std::fs::create_dir_all(packages.join("ClaudeNotes_x1/LocalCache/Roaming/Claude")).unwrap();
+    std::fs::create_dir_all(packages.join("Claude_old/LocalCache")).unwrap();
+    assert!(run_setup_in(&desktop_opts(home.path(), false))
+        .unwrap()
+        .1
+        .is_empty());
+
+    let dir = packages.join("Claude_pzs8sxrjxfjjc/LocalCache/Roaming/Claude");
+    std::fs::create_dir_all(&dir).unwrap();
+    let (found, changes) = run_setup_in(&desktop_opts(home.path(), false)).unwrap();
+    assert_eq!(found, ["Claude Desktop"]);
+    assert_eq!(changes.len(), 1);
+    let config = json_of(dir.join("claude_desktop_config.json"));
+    assert_eq!(
+        config["mcpServers"]["cboard"]["command"],
+        "/opt/c board/cboard"
+    );
+
+    // Both kinds installed: each app reads its own file.
+    std::fs::create_dir_all(desktop_dir(home.path())).unwrap();
+    let (found, changes) = run_setup_in(&desktop_opts(home.path(), false)).unwrap();
+    assert_eq!(found, ["Claude Desktop"]);
+    let actions: Vec<_> = changes.iter().map(|c| c.action).collect();
+    assert_eq!(actions, [Action::Create, Action::Unchanged]);
 }

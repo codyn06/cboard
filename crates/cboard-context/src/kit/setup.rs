@@ -1,14 +1,15 @@
 //! `cboard setup` (once per machine): registers `cboard mcp` as a global stdio MCP server, installs
 //! the `cboard-graph` skill and adds one SessionStart hook that runs `cboard brief`, for each agent
-//! found on the machine (Claude Code, Antigravity, Codex). Every edit is a merge that keeps the other
-//! keys of the file, reruns change nothing, and `--dry-run` shows the plan without writing.
+//! found on the machine (Claude Code, Antigravity, Codex). Claude Desktop gets the MCP server only.
+//! Every edit is a merge that keeps the other keys of the file, reruns change nothing, and
+//! `--dry-run` shows the plan without writing.
 //! Files are written as UTF-8 without a byte order mark.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use super::connect::{with_block, CODEX_END, CODEX_START};
+use super::connect::{find_block, with_block, CODEX_END, CODEX_START};
 use super::json_edit::{push_element, set_member};
 use super::SKILL_MD;
 
@@ -20,6 +21,9 @@ Once per machine: for each agent found (Claude Code ~/.claude, Antigravity ~/.ge
   - installs the cboard-graph skill: ~/.claude/skills and ~/.agents/skills,
   - adds one SessionStart hook running `cboard brief` (Claude Code: ~/.claude/settings.json, Antigravity:
     ~/.gemini/config/hooks.json). Codex hooks are not touched.
+Claude Desktop (when its config folder exists) gets the MCP server only, in claude_desktop_config.json,
+with the full path of this `cboard` executable. It has no repository folder, so it uses the project open in
+the cboard app, which must be running. Restart Claude Desktop after setup.
 Everything else in those files is kept and a rerun changes nothing. --dry-run prints the plan only; back up
 the files first if you want a copy. Repositories are bound separately, by `cboard init`.";
 
@@ -34,6 +38,8 @@ const SKILL_REL: [&str; 2] = ["cboard-graph", "SKILL.md"];
 pub struct SetupOptions {
     pub home: PathBuf,
     pub dry_run: bool,
+    /// The running `cboard` executable, written where a bare `cboard` may not be found.
+    pub exe: PathBuf,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,10 +125,39 @@ fn edited(
         .unwrap_or_else(|| json_text(fresh))
 }
 
-/// `mcpServers.cboard` of a JSON config set to the stdio entry.
-fn plan_stdio_entry(path: PathBuf) -> Result<Change, String> {
+/// The config folders of the Claude Desktop installs under `home`.
+fn claude_desktop_dirs(home: &Path) -> Vec<PathBuf> {
+    let parts: &[&str] = if cfg!(windows) {
+        &["AppData", "Roaming", "Claude"]
+    } else if cfg!(target_os = "macos") {
+        &["Library", "Application Support", "Claude"]
+    } else {
+        &[".config", "Claude"]
+    };
+    let mut dirs = vec![parts
+        .iter()
+        .fold(home.to_path_buf(), |p, part| p.join(part))];
+    if cfg!(windows) {
+        // Windows gives the packaged (MSIX) app its own copy of `AppData/Roaming`.
+        let packages = home.join("AppData").join("Local").join("Packages");
+        let mut packaged: Vec<PathBuf> = std::fs::read_dir(packages)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().starts_with("Claude_"))
+            .map(|e| e.path().join("LocalCache").join("Roaming").join("Claude"))
+            .collect();
+        packaged.sort();
+        dirs.extend(packaged);
+    }
+    dirs.retain(|d| d.is_dir());
+    dirs
+}
+
+/// `mcpServers.cboard` of a JSON config set to the stdio entry that runs `command`.
+fn plan_stdio_entry(path: PathBuf, command: &str) -> Result<Change, String> {
     let (before, mut doc) = read_json(&path)?;
-    let desired = json!({"command": MCP_COMMAND, "args": MCP_ARGS});
+    let desired = json!({"command": command, "args": MCP_ARGS});
     let note = "MCP server cboard (stdio: cboard mcp)";
     if doc.get("mcpServers").and_then(|s| s.get("cboard")) == Some(&desired) {
         return Ok(change(
@@ -336,13 +371,15 @@ fn toml_header(line: &str) -> Option<String> {
 }
 
 /// `text` without any `[mcp_servers.cboard]` table (and its sub-tables): a second one would make the
-/// file invalid TOML next to ours.
-fn strip_cboard_tables(text: &str) -> String {
+/// file invalid TOML next to ours. Any other table header or `# cboard:` marker line ends the table.
+pub(super) fn strip_cboard_tables(text: &str) -> String {
     let mut out = String::new();
     let mut skipping = false;
     for line in text.split_inclusive('\n') {
         if let Some(name) = toml_header(line) {
             skipping = name == "mcp_servers.cboard" || name.starts_with("mcp_servers.cboard.");
+        } else if line.starts_with("# cboard:") {
+            skipping = false;
         }
         if !skipping {
             out.push_str(line);
@@ -355,17 +392,14 @@ fn plan_codex_config(path: PathBuf) -> Result<Change, String> {
     let before = read_text(&path)?;
     let current = before.clone().unwrap_or_default();
     // Keep our own block where it is; strip any hand-written cboard table around it.
-    let cleaned = match (current.find(CODEX_START), current.find(CODEX_END)) {
-        (Some(s), Some(e)) if e > s => {
-            let end = e + CODEX_END.len();
-            format!(
-                "{}{}{}",
-                strip_cboard_tables(&current[..s]),
-                &current[s..end],
-                strip_cboard_tables(&current[end..])
-            )
-        }
-        _ => strip_cboard_tables(&current),
+    let cleaned = match find_block(&current, CODEX_START, CODEX_END) {
+        Some(own) => format!(
+            "{}{}{}",
+            strip_cboard_tables(&current[..own.start]),
+            &current[own.clone()],
+            strip_cboard_tables(&current[own.end..])
+        ),
+        None => strip_cboard_tables(&current),
     };
     let lines = [
         "[mcp_servers.cboard]".to_string(),
@@ -396,7 +430,7 @@ fn plan_skill(dir: PathBuf) -> Result<Change, String> {
 }
 
 /// What setup would do for `home`, in the order it writes.
-pub fn plan(home: &Path) -> Result<(Vec<&'static str>, Vec<Change>), String> {
+pub fn plan(home: &Path, exe: &Path) -> Result<(Vec<&'static str>, Vec<Change>), String> {
     let claude = home.join(".claude").is_dir() || home.join(".claude.json").is_file();
     let agy = home.join(".gemini").is_dir();
     let codex = home.join(".codex").is_dir();
@@ -404,7 +438,7 @@ pub fn plan(home: &Path) -> Result<(Vec<&'static str>, Vec<Change>), String> {
     let mut changes = Vec::new();
     if claude {
         found.push("Claude Code");
-        changes.push(plan_stdio_entry(home.join(".claude.json"))?);
+        changes.push(plan_stdio_entry(home.join(".claude.json"), MCP_COMMAND)?);
         changes.push(plan_skill(home.join(".claude").join("skills"))?);
         changes.push(plan_claude_settings(
             home.join(".claude").join("settings.json"),
@@ -413,7 +447,10 @@ pub fn plan(home: &Path) -> Result<(Vec<&'static str>, Vec<Change>), String> {
     if agy {
         found.push("Antigravity");
         let config = home.join(".gemini").join("config");
-        changes.push(plan_stdio_entry(config.join("mcp_config.json"))?);
+        changes.push(plan_stdio_entry(
+            config.join("mcp_config.json"),
+            MCP_COMMAND,
+        )?);
         changes.push(plan_agy_hooks(config.join("hooks.json"))?);
     }
     if codex {
@@ -422,6 +459,17 @@ pub fn plan(home: &Path) -> Result<(Vec<&'static str>, Vec<Change>), String> {
     }
     if agy || codex {
         changes.push(plan_skill(home.join(".agents").join("skills"))?);
+    }
+    let desktops = claude_desktop_dirs(home);
+    if !desktops.is_empty() {
+        found.push("Claude Desktop");
+    }
+    for desktop in desktops {
+        // Desktop apps often start without the shell's PATH.
+        changes.push(plan_stdio_entry(
+            desktop.join("claude_desktop_config.json"),
+            &exe.to_string_lossy(),
+        )?);
     }
     Ok((found, changes))
 }
@@ -444,7 +492,7 @@ fn write_atomic(path: &Path, text: &str) -> Result<(), String> {
 /// Plans, then (unless `dry_run`) writes every change that differs from what is on disk. A file that
 /// cannot be read or parsed stops the run before anything is written.
 pub fn run_setup_in(options: &SetupOptions) -> Result<(Vec<&'static str>, Vec<Change>), String> {
-    let (found, changes) = plan(&options.home)?;
+    let (found, changes) = plan(&options.home, &options.exe)?;
     if !options.dry_run {
         for c in changes.iter().filter(|c| c.action != Action::Unchanged) {
             write_atomic(&c.path, &c.after)?;
@@ -503,14 +551,15 @@ pub async fn run_setup(argv: &[String]) -> i32 {
         eprintln!("cboard setup: no home directory (set USERPROFILE or HOME, or pass --home)");
         return 2;
     };
-    match run_setup_in(&SetupOptions { home, dry_run }) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(MCP_COMMAND));
+    match run_setup_in(&SetupOptions { home, dry_run, exe }) {
         Err(e) => {
             eprintln!("cboard setup: {e}");
             1
         }
         Ok((found, changes)) => {
             if found.is_empty() {
-                println!("cboard setup: no agent found (looked for ~/.claude, ~/.gemini, ~/.codex); nothing to do");
+                println!("cboard setup: no agent found (looked for ~/.claude, ~/.gemini, ~/.codex and the Claude Desktop config folder); nothing to do");
                 return 0;
             }
             println!("agents found: {}", found.join(", "));
@@ -519,6 +568,10 @@ pub async fn run_setup(argv: &[String]) -> i32 {
             }
             if dry_run {
                 println!("dry run: nothing written");
+            } else if changes.iter().any(|c| {
+                c.action != Action::Unchanged && c.path.ends_with("claude_desktop_config.json")
+            }) {
+                println!("restart Claude Desktop to load cboard");
             }
             0
         }

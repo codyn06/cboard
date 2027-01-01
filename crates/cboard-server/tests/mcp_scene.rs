@@ -52,7 +52,7 @@ async fn mcp_scene_write_query_read_and_resources() {
     };
     let (nb, block, frame) = (id_of("nb"), id_of("b"), id_of("f"));
 
-    // D-17: scene writes never touch the agent graph.
+    // Scene writes never touch the agent graph.
     assert_eq!(count(&w, "SELECT count(*) FROM graph_nodes"), graph_before);
 
     let r = tool(&mut w, "query_scene", json!({"text": "Research"})).await;
@@ -200,7 +200,28 @@ async fn mcp_scene_rejections_are_atomic() {
     assert_eq!(code(&r), "NO_ACTIVE_PROJECT");
 }
 
-/// #286: a frame drawn in /next stores `w`/`h` (S1) and frame-local child x/y; `inspect_ui_frame`
+/// People and agents share the scene: an agent may delete what a person made.
+#[tokio::test]
+async fn an_agent_may_delete_a_scene_node_a_person_made() {
+    let mut w = world().await;
+    let path = format!("/v1/projects/{}/scene/ops", w.p);
+    let ops = json!([{"op": "create", "kind": "NotebookDoc", "client_id": "nb", "meta": {"title": "Mine"}}]);
+    let r = w.app.post(&path, ops).await;
+    assert_eq!(r.status, 200, "{}", String::from_utf8_lossy(&r.body));
+    let id = r.json()["created"][0]["node_id"].clone();
+
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [{"op": "delete", "node": id.clone()}]}),
+    )
+    .await;
+    assert_eq!(data(&r)["applied"], 1);
+    let r = tool(&mut w, "read_scene_node", json!({"node_id": id})).await;
+    assert_eq!(code(&r), "NODE_NOT_FOUND");
+}
+
+/// #286: a frame drawn in the app stores `w`/`h` and frame-local child x/y; `inspect_ui_frame`
 /// reports that geometry.
 #[tokio::test]
 async fn inspect_ui_frame_reads_frames_made_over_http() {
@@ -242,4 +263,37 @@ async fn inspect_ui_frame_reads_frames_made_over_http() {
     );
     assert_eq!(nodes[1]["meta"]["shape"], "ellipse");
     assert_eq!(nodes[1]["meta"]["fill"], "#ff0000");
+}
+
+#[tokio::test]
+async fn agents_apply_styles_by_name_and_read_them_resolved() {
+    let mut w = world().await;
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [
+            {"op": "create", "kind": "SpatialCanvas", "client_id": "c"},
+            {"op": "create", "kind": "VectorPath", "parent": "$c", "client_id": "r"},
+            {"op": "set_style", "name": "Brand", "value": "#111111"},
+            {"op": "apply_style", "node": "$r", "slot": "fill", "name": "Brand"},
+            {"op": "set_style", "name": "Brand", "value": "#222222"}
+        ]}),
+    )
+    .await;
+    let rect = data(&r)["created"][1]["node_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let r = tool(&mut w, "get_design_tokens", json!({})).await;
+    assert_eq!(data(&r)["modes"]["default"]["Brand"]["value"], "#222222");
+    let r = tool(&mut w, "inspect_ui_frame", json!({"node_id": rect})).await;
+    assert_eq!(data(&r)["nodes"][0]["meta"]["fill"], "#222222");
+
+    let r = tool(
+        &mut w,
+        "write_scene_ops",
+        json!({"ops": [{"op": "apply_style", "node": rect, "slot": "fill", "name": "Nope"}]}),
+    )
+    .await;
+    assert!(r.json().to_string().contains("STYLE_NOT_FOUND"));
 }

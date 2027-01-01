@@ -467,3 +467,31 @@ async fn legacy_full_body_nodes_get_one_pointer_revision_each_then_none() {
         "a second sync writes nothing"
     );
 }
+
+#[tokio::test]
+async fn docs_sync_from_subdirectory_extracts_full_repository_from_git_toplevel() {
+    let root = linked_repo();
+    let subdir = root.path().join("docs");
+    let expected = extract_docs(root.path(), &docs_config(root.path())).unwrap();
+    let from_sub = extract_docs(&subdir, &docs_config(&subdir)).unwrap();
+    assert_eq!(
+        from_sub.snapshot.nodes.len(),
+        expected.snapshot.nodes.len(),
+        "extract_docs from subdirectory must include the whole repository"
+    );
+
+    let g = graph().await;
+    g.push_node(issue_node("issue-7", 7));
+    with_code(root.path(), &g).await;
+    let cache = tempfile::tempdir().unwrap();
+    let mut out: Vec<u8> = Vec::new();
+    docs_sync(&argv(&subdir, &g, &[]), &env, heads(&cache), &mut out)
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(String::from_utf8(out).unwrap().trim()).unwrap();
+    assert_eq!(parsed["nodes"], expected.snapshot.nodes.len());
+    assert_eq!(
+        parsed["summary"],
+        json!({"files": 2, "sections": 2, "truncated": 0})
+    );
+}
