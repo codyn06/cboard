@@ -96,6 +96,8 @@ impl Location {
 pub struct NodeInput {
     #[serde(rename = "ref", skip_serializing_if = "Option::is_none", default)]
     pub reference: Option<String>,
+    /// Empty for a node written without one: the server then leaves the field out.
+    #[serde(default)]
     pub client_key: String,
     pub namespace: String,
     #[serde(rename = "type")]
