@@ -940,7 +940,8 @@ fn walk(
     panic!("{what}: the walk does not end");
 }
 
-fn same_changes(r: &Reader<'_>, head: i64, stride: usize) {
+/// `(group, groups)` takes every `groups`-th revision of the list, starting at `group`.
+fn same_changes(r: &Reader<'_>, head: i64, stride: usize, (group, groups): (usize, usize)) {
     // A change feed holds inactive revisions, so both refuse a reader without project context.
     if !r.ctx {
         assert_eq!(
@@ -953,6 +954,8 @@ fn same_changes(r: &Reader<'_>, head: i64, stride: usize) {
     let docs = vec!["documents".to_owned()];
     for rev in [0, 1, 5, head - 3, head - 1, head, head + 1, i64::MAX]
         .into_iter()
+        .skip(group)
+        .step_by(groups)
         .filter(|r| *r >= 0)
     {
         for layers in [None, Some(docs.as_slice())] {
@@ -1160,6 +1163,22 @@ fn same(db: &Db, compare: impl Fn(&Reader<'_>, &[String])) {
 
 /// One test for each comparison, so that the slow ones run side by side.
 macro_rules! old_and_new_reads_agree {
+    // One list of names makes both the tests and the number of groups, so none can be left out.
+    (@changes $db:expr, $head:expr, $stride:expr; $($test:ident)*) => {
+        #[allow(non_camel_case_types)]
+        enum Group {
+            $($test),*
+        }
+        const GROUPS: usize = [$(Group::$test),*].len();
+
+        $(
+            #[test]
+            fn $test() {
+                let group = (Group::$test as usize, GROUPS);
+                same(&$db, |r, _| same_changes(r, $head, $stride, group));
+            }
+        )*
+    };
     ($on:ident, $db:expr, $head:expr, $stride:expr) => {
         mod $on {
             use super::*;
@@ -1169,10 +1188,8 @@ macro_rules! old_and_new_reads_agree {
                 same(&$db, same_nodes);
             }
 
-            #[test]
-            fn changes() {
-                same(&$db, |r, _| same_changes(r, $head, $stride));
-            }
+            // The revisions of the change feed, shared out to keep each test short.
+            old_and_new_reads_agree!(@changes $db, $head, $stride; changes_a changes_b changes_c);
 
             #[test]
             fn queries() {
@@ -1218,7 +1235,7 @@ fn old_and_new_reads_agree_on_an_empty_graph() {
         .unwrap();
     same(&db, |r, ids| {
         same_nodes(r, ids);
-        same_changes(r, 2, 1);
+        same_changes(r, 2, 1, (0, 1));
         same_queries(r, 2, ids);
         same_edges(r, ids);
     });
