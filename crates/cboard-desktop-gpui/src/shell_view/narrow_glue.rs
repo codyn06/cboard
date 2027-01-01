@@ -38,6 +38,8 @@ impl CboardApp {
             }
             self.sync_sidebar_entities(cx);
         }
+        // After `resize`: it asks which class the window has now.
+        self.follow_phone(class == SizeClass::Phone, window, cx);
     }
 
     /// Opens or closes a panel over the page. False in a wide window, where the caller changes
@@ -50,6 +52,10 @@ impl CboardApp {
     ) -> bool {
         if !self.narrow.active() {
             return false;
+        }
+        // A phone's canvas and graph have sheets instead.
+        if self.sheets_for_panels() {
+            return true;
         }
         if self.narrow.open() == Some(side) {
             self.close_narrow_panel(window, cx);
@@ -78,7 +84,11 @@ impl CboardApp {
         self.narrow.active() && has_panels && self.toggle_narrow_panel(side, window, cx)
     }
 
-    fn close_narrow_panel(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn close_narrow_panel(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let side = self.narrow.open();
         if !self.narrow.close() {
             return false;
@@ -120,7 +130,10 @@ impl CboardApp {
     /// Shows the graph's node panel for a jump to a node: over the page while narrow, so the
     /// saved layout stays. False in a wide window.
     pub(super) fn reveal_right_panel_if_narrow(&mut self) -> bool {
-        if self.narrow.active() && self.narrow.open() != Some(ResizeSide::Right) {
+        if self.narrow.active()
+            && !self.sheets_for_panels()
+            && self.narrow.open() != Some(ResizeSide::Right)
+        {
             self.narrow.toggle(ResizeSide::Right);
         }
         self.narrow.active()

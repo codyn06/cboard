@@ -1,6 +1,8 @@
 mod changes;
+mod phone;
 mod plot;
 pub(crate) use self::changes::GraphSeen;
+pub use self::phone::GraphSheetWanted;
 use self::plot::{Pick, Plot};
 use crate::{
     api::{AbortOnDrop, ApiClient},
@@ -8,6 +10,7 @@ use crate::{
     markdown::markdown,
     prefs::GraphDisplay,
     theme::{hex, palette, AppThemeMode, Palette},
+    touch_input::TARGET,
 };
 use cboard_graph_layout::*;
 use gpui_kit::{
@@ -108,6 +111,8 @@ pub(crate) struct GraphView {
     inspector_open: bool,
     inspector_width: f32,
     changes: changes::Changes,
+    /// The window is a phone's, see [`phone`].
+    phone: bool,
 }
 
 impl GraphView {
@@ -290,6 +295,7 @@ impl GraphView {
             inspector_open: true,
             inspector_width: 320.0,
             changes: Default::default(),
+            phone: false,
         }
     }
 
@@ -407,8 +413,12 @@ impl GraphView {
 
     /// Puts the cursor in the search box (the `/` shortcut), opening the drawer & Filters if needed.
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drawer_open = true;
-        self.drawer_collapsed = false;
+        if self.phone {
+            cx.emit(GraphSheetWanted::Filters);
+        } else {
+            self.drawer_open = true;
+            self.drawer_collapsed = false;
+        }
         self.sec_filters_open = true;
         self.input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
@@ -675,6 +685,7 @@ impl GraphView {
             self.navigation_pending = self.plot.read(cx).layout.index_of(&id).is_none();
         } else {
             self.selected = Some(id);
+            cx.emit(GraphSheetWanted::Node);
         }
     }
 
@@ -693,6 +704,10 @@ impl GraphView {
         self.request += 1;
 
         cx.notify();
+        cx.emit(match id {
+            Some(_) => GraphSheetWanted::Node,
+            None => GraphSheetWanted::NodeClosed,
+        });
         let Some(id) = id else { return };
         self.request_detail(id, cx);
     }
@@ -801,7 +816,7 @@ impl GraphView {
             .id("graph-rev-chip")
             .test_support()
             .absolute()
-            .bottom(px(if stack_chip { 60. } else { 16. }))
+            .bottom(px(if stack_chip && !self.phone { 60. } else { 16. }))
             .left(px(16.))
             .h(px(32.))
             .px(px(12.))
@@ -812,7 +827,7 @@ impl GraphView {
             .shadow_md()
             .flex()
             .items_center()
-            .text_size(px(11.5))
+            .text_size(self.small(11.5))
             .text_color(chip_color)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
@@ -826,12 +841,14 @@ impl GraphView {
         open: bool,
         p: Palette,
         on_click: impl Fn(&mut Self, &gpui_kit::ClickEvent, &mut Window, &mut Context<Self>) + 'static,
+        phone: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         div()
             .id(id)
             .test_support()
             .w_full()
+            .when(phone, |this| this.min_h(px(TARGET)))
             .cursor_pointer()
             .flex()
             .items_center()
@@ -860,6 +877,7 @@ impl GraphView {
         label: &'static str,
         checked: bool,
         p: Palette,
+        phone: bool,
         on_change: impl Fn(&mut Self, bool, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -872,15 +890,12 @@ impl GraphView {
             .justify_between()
             .gap(px(8.))
             .child(div().text_size(px(12.5)).text_color(p.text_2).child(label))
-            .child(
-                div()
-                    .id(id)
-                    .test_support()
+            .child({
+                let knob = div()
                     .w(px(30.))
                     .h(px(16.))
                     .p(px(2.))
                     .rounded_full()
-                    .cursor_pointer()
                     .border_1()
                     .border_color(if checked { p.accent } else { p.border_strong })
                     .bg(if checked { p.accent } else { off_bg })
@@ -888,71 +903,36 @@ impl GraphView {
                     .items_center()
                     .when(checked, |this| this.justify_end())
                     .when(!checked, |this| this.justify_start())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        on_change(this, !checked, cx);
-                    }))
                     .child(div().size(px(10.)).rounded_full().bg(if checked {
                         hex(0xffffff)
                     } else {
                         off_thumb
-                    })),
-            )
+                    }));
+                div()
+                    .id(id)
+                    .test_support()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .cursor_pointer()
+                    .when(phone, |this| this.size(px(TARGET)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        on_change(this, !checked, cx);
+                    }))
+                    .child(knob)
+            })
     }
 
-    fn render_settings_drawer(
+    /// Filters, groups and display, for the drawer and for a phone's sheet.
+    fn settings_sections(
         &self,
         mode: AppThemeMode,
         p: Palette,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        if !self.drawer_open {
-            return div()
-                .id("graph-drawer-open")
-                .test_support()
-                .absolute()
-                .top(px(16.))
-                .right(px(16.))
-                .h(px(32.))
-                .px(px(12.))
-                .rounded(px(10.))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.border)
-                .shadow_md()
-                .cursor_pointer()
-                .hover(|st| st.bg(p.surface_2))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-                .on_scroll(|_, _, cx| cx.stop_propagation())
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.drawer_open = true;
-                    cx.notify();
-                }))
-                .child(
-                    Icon::new(AssetIcon::SlidersHorizontal)
-                        .xsmall()
-                        .text_color(p.text_2),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(p.text)
-                        .child("Graph settings"),
-                )
-                .into_any_element();
-        }
-
+    ) -> gpui_kit::Div {
         let dark = mode.is_dark();
-        let stage_h = self.plot.read(cx).viewport_height();
-        let max_body_h = if stage_h > 0. {
-            (stage_h - 124.).clamp(48., 700.)
-        } else {
-            480.
-        };
+        let phone = self.phone;
+        let side = px(if phone { 0. } else { 14. });
 
         let mut kind_rows = Vec::with_capacity(3);
         let mut group_rows = Vec::with_capacity(3);
@@ -965,7 +945,7 @@ impl GraphView {
                     .test_support()
                     .flex_1()
                     .min_w_0()
-                    .h(px(26.))
+                    .h(px(if phone { TARGET } else { 26. }))
                     .px(px(10.))
                     .rounded_full()
                     .border_1()
@@ -987,7 +967,7 @@ impl GraphView {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(self.small(11.5))
                             .font_weight(if on {
                                 FontWeight::MEDIUM
                             } else {
@@ -1011,6 +991,7 @@ impl GraphView {
                     .min_w_0()
                     .px(px(4.))
                     .py(px(3.))
+                    .when(phone, |this| this.min_h(px(TARGET)))
                     .rounded(px(4.))
                     .opacity(if on { 1.0 } else { 0.45 })
                     .cursor_pointer()
@@ -1037,7 +1018,7 @@ impl GraphView {
                     )
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(self.small(11.5))
                             .text_color(p.text_3)
                             .child(count.to_string()),
                     )
@@ -1047,6 +1028,303 @@ impl GraphView {
 
         let thresh_pct = format!("{:.0}%", self.filters.label_threshold * 100.);
         let size_lbl = format!("{:.1}×", self.filters.node_size_scale);
+
+        div()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(side)
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(Self::render_section_header(
+                        "graph-sec-filters",
+                        "Filters",
+                        self.sec_filters_open,
+                        p,
+                        |this, _, _, cx| {
+                            this.sec_filters_open = !this.sec_filters_open;
+                            cx.notify();
+                        },
+                        phone,
+                        cx,
+                    ))
+                    .when(self.sec_filters_open, |this| {
+                        this.child(
+                            Input::new(&self.input)
+                                .id("graph-search")
+                                .small()
+                                .map(|i| crate::touch_input::sized(i, phone)),
+                        )
+                        .child(Self::render_switch_row(
+                            "graph-flag-hide-superseded",
+                            "Hide superseded",
+                            self.filters.hide_superseded,
+                            p,
+                            phone,
+                            |this, checked, cx| {
+                                let before = this.filters.needs_inactive();
+                                this.filters.hide_superseded = checked;
+                                if this.filters.needs_inactive() != before {
+                                    this.reload_snapshot(cx);
+                                } else {
+                                    this.refilter(false, cx);
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(Self::render_switch_row(
+                            "graph-flag-hide-archived",
+                            "Hide archived",
+                            self.filters.hide_archived,
+                            p,
+                            phone,
+                            |this, checked, cx| {
+                                let before = this.filters.needs_inactive();
+                                this.filters.hide_archived = checked;
+                                if this.filters.needs_inactive() != before {
+                                    this.reload_snapshot(cx);
+                                } else {
+                                    this.refilter(false, cx);
+                                }
+                            },
+                            cx,
+                        ))
+                        .child(Self::render_switch_row(
+                            "graph-flag-include-code",
+                            "Show code layer",
+                            self.filters.include_code,
+                            p,
+                            phone,
+                            |this, checked, cx| {
+                                this.filters.include_code = checked;
+                                this.reload_snapshot(cx);
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_2)
+                                        .child("Status"),
+                                )
+                                .child(
+                                    div().w(px(142.)).child(
+                                        Select::new(&self.status_select)
+                                            .id("graph-status-select")
+                                            .small()
+                                            .map(|s| crate::touch_input::sized(s, phone))
+                                            .menu_width(px(156.)),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .pt(px(2.))
+                                .text_size(self.small(10.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.text_3)
+                                .child("KINDS"),
+                        )
+                        .child(div().flex().flex_col().gap(px(6.)).children(kind_rows))
+                    }),
+            )
+            .child(
+                div()
+                    .px(side)
+                    .py(px(10.))
+                    .border_b_1()
+                    .border_color(p.border)
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(Self::render_section_header(
+                        "graph-sec-groups",
+                        "Groups",
+                        self.sec_groups_open,
+                        p,
+                        |this, _, _, cx| {
+                            this.sec_groups_open = !this.sec_groups_open;
+                            cx.notify();
+                        },
+                        phone,
+                        cx,
+                    ))
+                    .when(self.sec_groups_open, |this| {
+                        this.child(div().flex().flex_col().gap(px(4.)).children(group_rows))
+                    }),
+            )
+            .child(
+                div()
+                    .px(side)
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(Self::render_section_header(
+                        "graph-sec-display",
+                        "Display",
+                        self.sec_display_open,
+                        p,
+                        |this, _, _, cx| {
+                            this.sec_display_open = !this.sec_display_open;
+                            cx.notify();
+                        },
+                        phone,
+                        cx,
+                    ))
+                    .when(self.sec_display_open, |this| {
+                        this.child(Self::render_switch_row(
+                            "graph-flag-show-arrows",
+                            "Arrows",
+                            self.filters.show_arrows,
+                            p,
+                            phone,
+                            |this, checked, cx| {
+                                this.set_arrows(checked, cx);
+                                this.emit_display(cx);
+                            },
+                            cx,
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_2)
+                                        .child("Label threshold"),
+                                )
+                                .child(
+                                    div()
+                                        .id("graph-thresh-val")
+                                        .test_support()
+                                        .text_size(self.small(11.5))
+                                        .text_color(p.text_3)
+                                        .child(thresh_pct),
+                                ),
+                        )
+                        .child(
+                            Slider::new(&self.label_slider)
+                                .horizontal()
+                                .bg(p.accent)
+                                .accessibility_label("Label threshold"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_size(px(12.5))
+                                        .text_color(p.text_2)
+                                        .child("Node size"),
+                                )
+                                .child(
+                                    div()
+                                        .id("graph-size-val")
+                                        .test_support()
+                                        .text_size(self.small(11.5))
+                                        .text_color(p.text_3)
+                                        .child(size_lbl),
+                                ),
+                        )
+                        .child(
+                            Slider::new(&self.size_slider)
+                                .horizontal()
+                                .bg(p.accent)
+                                .accessibility_label("Node size"),
+                        )
+                        .child(
+                            Button::new("graph-relayout")
+                                .small()
+                                .map(|b| crate::touch_input::sized(b, phone))
+                                .outline()
+                                .w_full()
+                                .icon(Icon::new(AssetIcon::RefreshCw))
+                                .label("Re-run layout")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.plot.update(cx, |plot, cx| {
+                                        plot.rerun_layout();
+                                        cx.notify();
+                                    });
+                                })),
+                        )
+                    }),
+            )
+    }
+
+    fn render_settings_drawer(
+        &self,
+        mode: AppThemeMode,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.drawer_open || self.phone {
+            let phone = self.phone;
+            return div()
+                .id("graph-drawer-open")
+                .test_support()
+                .absolute()
+                .top(px(16.))
+                .right(px(16.))
+                .h(px(if phone { TARGET } else { 32. }))
+                .px(px(12.))
+                .rounded(px(10.))
+                .bg(p.surface)
+                .border_1()
+                .border_color(p.border)
+                .shadow_md()
+                .cursor_pointer()
+                .hover(|st| st.bg(p.surface_2))
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                .on_scroll(|_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.phone {
+                        cx.emit(GraphSheetWanted::Filters);
+                    } else {
+                        this.drawer_open = true;
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    Icon::new(AssetIcon::SlidersHorizontal)
+                        .xsmall()
+                        .text_color(p.text_2),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(p.text)
+                        .child("Graph settings"),
+                )
+                .into_any_element();
+        }
+
+        let stage_h = self.plot.read(cx).viewport_height();
+        let max_body_h = if stage_h > 0. {
+            (stage_h - 124.).clamp(48., 700.)
+        } else {
+            480.
+        };
 
         let header = div()
             .px(px(12.))
@@ -1105,227 +1383,7 @@ impl GraphView {
             .id("graph-drawer-body")
             .overflow_y_scroll()
             .max_h(px(max_body_h))
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .border_b_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(Self::render_section_header(
-                        "graph-sec-filters",
-                        "Filters",
-                        self.sec_filters_open,
-                        p,
-                        |this, _, _, cx| {
-                            this.sec_filters_open = !this.sec_filters_open;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .when(self.sec_filters_open, |this| {
-                        this.child(Input::new(&self.input).id("graph-search").small())
-                            .child(Self::render_switch_row(
-                                "graph-flag-hide-superseded",
-                                "Hide superseded",
-                                self.filters.hide_superseded,
-                                p,
-                                |this, checked, cx| {
-                                    let before = this.filters.needs_inactive();
-                                    this.filters.hide_superseded = checked;
-                                    if this.filters.needs_inactive() != before {
-                                        this.reload_snapshot(cx);
-                                    } else {
-                                        this.refilter(false, cx);
-                                    }
-                                },
-                                cx,
-                            ))
-                            .child(Self::render_switch_row(
-                                "graph-flag-hide-archived",
-                                "Hide archived",
-                                self.filters.hide_archived,
-                                p,
-                                |this, checked, cx| {
-                                    let before = this.filters.needs_inactive();
-                                    this.filters.hide_archived = checked;
-                                    if this.filters.needs_inactive() != before {
-                                        this.reload_snapshot(cx);
-                                    } else {
-                                        this.refilter(false, cx);
-                                    }
-                                },
-                                cx,
-                            ))
-                            .child(Self::render_switch_row(
-                                "graph-flag-include-code",
-                                "Show code layer",
-                                self.filters.include_code,
-                                p,
-                                |this, checked, cx| {
-                                    this.filters.include_code = checked;
-                                    this.reload_snapshot(cx);
-                                },
-                                cx,
-                            ))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap(px(8.))
-                                    .child(
-                                        div()
-                                            .text_size(px(12.5))
-                                            .text_color(p.text_2)
-                                            .child("Status"),
-                                    )
-                                    .child(
-                                        div().w(px(142.)).child(
-                                            Select::new(&self.status_select)
-                                                .id("graph-status-select")
-                                                .small()
-                                                .menu_width(px(156.)),
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .pt(px(2.))
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.text_3)
-                                    .child("KINDS"),
-                            )
-                            .child(div().flex().flex_col().gap(px(6.)).children(kind_rows))
-                    }),
-            )
-            .child(
-                div()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .border_b_1()
-                    .border_color(p.border)
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(Self::render_section_header(
-                        "graph-sec-groups",
-                        "Groups",
-                        self.sec_groups_open,
-                        p,
-                        |this, _, _, cx| {
-                            this.sec_groups_open = !this.sec_groups_open;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .when(self.sec_groups_open, |this| {
-                        this.child(div().flex().flex_col().gap(px(4.)).children(group_rows))
-                    }),
-            )
-            .child(
-                div()
-                    .px(px(14.))
-                    .py(px(10.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(Self::render_section_header(
-                        "graph-sec-display",
-                        "Display",
-                        self.sec_display_open,
-                        p,
-                        |this, _, _, cx| {
-                            this.sec_display_open = !this.sec_display_open;
-                            cx.notify();
-                        },
-                        cx,
-                    ))
-                    .when(self.sec_display_open, |this| {
-                        this.child(Self::render_switch_row(
-                            "graph-flag-show-arrows",
-                            "Arrows",
-                            self.filters.show_arrows,
-                            p,
-                            |this, checked, cx| {
-                                this.set_arrows(checked, cx);
-                                this.emit_display(cx);
-                            },
-                            cx,
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(p.text_2)
-                                        .child("Label threshold"),
-                                )
-                                .child(
-                                    div()
-                                        .id("graph-thresh-val")
-                                        .test_support()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_3)
-                                        .child(thresh_pct),
-                                ),
-                        )
-                        .child(
-                            Slider::new(&self.label_slider)
-                                .horizontal()
-                                .bg(p.accent)
-                                .accessibility_label("Label threshold"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(12.5))
-                                        .text_color(p.text_2)
-                                        .child("Node size"),
-                                )
-                                .child(
-                                    div()
-                                        .id("graph-size-val")
-                                        .test_support()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_3)
-                                        .child(size_lbl),
-                                ),
-                        )
-                        .child(
-                            Slider::new(&self.size_slider)
-                                .horizontal()
-                                .bg(p.accent)
-                                .accessibility_label("Node size"),
-                        )
-                        .child(
-                            Button::new("graph-relayout")
-                                .small()
-                                .outline()
-                                .w_full()
-                                .icon(Icon::new(AssetIcon::RefreshCw))
-                                .label("Re-run layout")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.plot.update(cx, |plot, cx| {
-                                        plot.rerun_layout();
-                                        cx.notify();
-                                    });
-                                })),
-                        )
-                    }),
-            );
+            .child(self.settings_sections(mode, p, cx));
 
         div()
             .id("graph-drawer")
@@ -1462,14 +1520,19 @@ impl GraphView {
     fn inspector(&self, mode: AppThemeMode, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(mode);
         let dark = mode.is_dark();
+        let phone = self.phone;
         let rail = div()
             .id("graph-inspector")
             .test_support()
-            .w(px(self.inspector_width))
             .max_w_full()
-            .h_full()
             .flex_shrink_0()
             .bg(p.surface);
+        // A phone's sheet has the width, and scrolls.
+        let rail = if phone {
+            rail.w_full()
+        } else {
+            rail.w(px(self.inspector_width)).h_full()
+        };
 
         let Some(selected_id) = self.selected.clone() else {
             return rail
@@ -1514,7 +1577,7 @@ impl GraphView {
                         .child(
                             div()
                                 .pt(px(4.))
-                                .text_size(px(11.5))
+                                .text_size(self.small(11.5))
                                 .text_color(p.text_3)
                                 .text_align(TextAlign::Center)
                                 .child("Read-only · Structurally checked, not verified."),
@@ -1523,7 +1586,10 @@ impl GraphView {
                 .into_any_element();
         };
 
-        let rail = rail.overflow_y_scroll().p_4().text_sm().text_color(p.text);
+        let rail = rail
+            .when(!phone, |this| this.overflow_y_scroll().p_4())
+            .text_sm()
+            .text_color(p.text);
         let skel = self.snapshot.nodes.iter().find(|n| n.id == selected_id);
         let detail = self.detail.as_ref().filter(|d| d.id == selected_id);
         if skel.is_none() && detail.is_none() {
@@ -1545,13 +1611,14 @@ impl GraphView {
                             )
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(self.small(11.5))
                                     .text_color(p.text_3)
                                     .child(selected_id),
                             )
                             .child(div().text_size(px(12.5)).text_color(p.danger).child(err))
                             .child(
                                 Button::new("graph-clear-missing")
+                                    .map(|b| crate::touch_input::sized(b, phone))
                                     .small()
                                     .outline()
                                     .label("Clear selection")
@@ -1619,7 +1686,7 @@ impl GraphView {
                             .rounded_full()
                             .bg(badge_bg)
                             .text_color(badge_fg)
-                            .text_size(px(11.5))
+                            .text_size(self.small(11.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(group.label()),
                     )
@@ -1631,21 +1698,23 @@ impl GraphView {
                                 .rounded_full()
                                 .bg(p.surface_2)
                                 .text_color(p.text_2)
-                                .text_size(px(11.))
+                                .text_size(self.small(11.))
                                 .child(node_type.to_owned()),
                         )
                     }),
             )
-            .child(
-                Button::new("graph-inspector-close")
-                    .small()
-                    .ghost()
-                    .icon(Icon::new(AssetIcon::X))
-                    .tooltip("Close inspector")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.clear_selection(cx);
-                    })),
-            );
+            .when(!phone, |this| {
+                this.child(
+                    Button::new("graph-inspector-close")
+                        .small()
+                        .ghost()
+                        .icon(Icon::new(AssetIcon::X))
+                        .tooltip("Close inspector")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.clear_selection(cx);
+                        })),
+                )
+            });
 
         let mut meta_parts = vec![status.to_owned(), format!("rev {rev}")];
         if !derivation.is_empty() {
@@ -1660,13 +1729,15 @@ impl GraphView {
             .flex_col()
             .gap_3()
             .child(header)
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child(title),
-            )
+            .when(!phone, |this| {
+                this.child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.text)
+                        .child(title),
+                )
+            })
             .child(
                 div()
                     .text_size(px(12.))
@@ -1705,7 +1776,7 @@ impl GraphView {
         content = content
             .child(
                 div()
-                    .text_size(px(10.5))
+                    .text_size(self.small(10.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.text_3)
                     .child("BODY"),
@@ -1744,6 +1815,7 @@ impl GraphView {
                         prov_rows.push(
                             div()
                                 .id(("graph-prov-ws", i))
+                                .when(phone, |this| this.min_h(px(TARGET)))
                                 .cursor_pointer()
                                 .rounded_md()
                                 .p_2()
@@ -1769,7 +1841,12 @@ impl GraphView {
                                         .text_color(p.accent_text)
                                         .child(loc),
                                 )
-                                .child(div().text_size(px(11.)).text_color(p.text_3).child(sha))
+                                .child(
+                                    div()
+                                        .text_size(self.small(11.))
+                                        .text_color(p.text_3)
+                                        .child(sha),
+                                )
                                 .into_any_element(),
                         );
                     } else {
@@ -1791,7 +1868,12 @@ impl GraphView {
                                         .text_color(p.text_2)
                                         .child(loc),
                                 )
-                                .child(div().text_size(px(11.)).text_color(p.text_3).child(sha))
+                                .child(
+                                    div()
+                                        .text_size(self.small(11.))
+                                        .text_color(p.text_3)
+                                        .child(sha),
+                                )
                                 .into_any_element(),
                         );
                     }
@@ -1801,6 +1883,7 @@ impl GraphView {
                     prov_rows.push(
                         div()
                             .id(("source", i))
+                            .when(phone, |this| this.min_h(px(TARGET)))
                             .cursor_pointer()
                             .rounded_md()
                             .p_2()
@@ -1836,6 +1919,7 @@ impl GraphView {
                     prov_rows.push(
                         div()
                             .id(("graph-prov-node", i))
+                            .when(phone, |this| this.min_h(px(TARGET)))
                             .cursor_pointer()
                             .rounded_md()
                             .p_2()
@@ -1898,6 +1982,7 @@ impl GraphView {
                     prov_rows.push(
                         div()
                             .id(("graph-prov-board", i))
+                            .when(phone, |this| this.min_h(px(TARGET)))
                             .test_support()
                             .cursor_pointer()
                             .rounded_md()
@@ -1947,7 +2032,7 @@ impl GraphView {
 
         content = content.child(
             div()
-                .text_size(px(10.5))
+                .text_size(self.small(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_3)
                 .child("LINKED & EVIDENCE"),
@@ -1980,6 +2065,7 @@ impl GraphView {
                 sup_rows.push(
                     div()
                         .id(("graph-sup", idx))
+                        .when(phone, |this| this.min_h(px(TARGET)))
                         .cursor_pointer()
                         .rounded_md()
                         .p_2()
@@ -1991,7 +2077,12 @@ impl GraphView {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.jump(jump_id.clone(), cx);
                         }))
-                        .child(div().text_size(px(11.)).text_color(p.text_3).child(rel))
+                        .child(
+                            div()
+                                .text_size(self.small(11.))
+                                .text_color(p.text_3)
+                                .child(rel),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -2006,7 +2097,7 @@ impl GraphView {
             content = content
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_size(self.small(10.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(p.text_3)
                         .child("SUPERSEDE HISTORY"),
@@ -2039,7 +2130,7 @@ impl GraphView {
         };
         content = content.child(
             div()
-                .text_size(px(10.5))
+                .text_size(self.small(10.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(p.text_3)
                 .child(format!("NEIGHBORS ({neighbor_total})")),
@@ -2080,6 +2171,7 @@ impl GraphView {
                 links.push(
                     div()
                         .id(edge_row_id)
+                        .when(phone, |this| this.min_h(px(TARGET)))
                         .test_support()
                         .cursor_pointer()
                         .rounded_md()
@@ -2109,13 +2201,15 @@ impl GraphView {
                                         .text_color(p.text)
                                         .child(title.to_owned()),
                                 )
-                                .child(div().text_size(px(11.)).text_color(p.text_2).child(
-                                    format!(
-                                        "{} · {}",
-                                        e.edge_type.replace('_', " "),
-                                        nb_group.label()
+                                .child(
+                                    div().text_size(self.small(11.)).text_color(p.text_2).child(
+                                        format!(
+                                            "{} · {}",
+                                            e.edge_type.replace('_', " "),
+                                            nb_group.label()
+                                        ),
                                     ),
-                                )),
+                                ),
                         )
                         .on_click(cx.listener(move |this, _, _, cx| this.jump(id.clone(), cx))),
                 );
@@ -2124,7 +2218,7 @@ impl GraphView {
                 content = content
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(self.small(11.5))
                             .text_color(p.text_2)
                             .child(if outgoing { "Outgoing" } else { "Incoming" }),
                     )
@@ -2133,6 +2227,7 @@ impl GraphView {
                     content = content.child(
                         div()
                             .id(("edge-page", direction))
+                            .when(phone, |this| this.min_h(px(TARGET)))
                             .text_size(px(12.))
                             .text_color(p.accent_text)
                             .cursor_pointer()
@@ -2165,6 +2260,7 @@ impl GraphView {
         if let Some(doc_path) = primary_doc {
             actions = actions.child(
                 Button::new("graph-open-doc")
+                    .map(|b| crate::touch_input::sized(b, phone))
                     .small()
                     .primary()
                     .w_full()
@@ -2178,6 +2274,7 @@ impl GraphView {
         actions = actions
             .child(
                 Button::new("graph-copy-id")
+                    .map(|b| crate::touch_input::sized(b, phone))
                     .small()
                     .outline()
                     .flex_1()
@@ -2190,6 +2287,7 @@ impl GraphView {
             )
             .child(
                 Button::new("graph-focus-node")
+                    .map(|b| crate::touch_input::sized(b, phone))
                     .small()
                     .outline()
                     .flex_1()
@@ -2207,7 +2305,7 @@ impl GraphView {
         content = content.child(actions).child(
             div()
                 .pt(px(2.))
-                .text_size(px(11.))
+                .text_size(self.small(11.))
                 .text_color(p.text_3)
                 .child("Read-only: agents write via MCP · Structurally checked, not verified."),
         );
@@ -2223,7 +2321,8 @@ impl Render for GraphView {
         let width = f32::from(window.viewport_size().width);
         let narrow = crate::narrow::SizeClass::of_window(window).is_narrow();
         self.narrow_drawer.apply(narrow, &mut self.drawer_open);
-        let drawer_shade = (narrow && self.drawer_open).then(|| {
+        let phone = self.phone;
+        let drawer_shade = (narrow && !phone && self.drawer_open).then(|| {
             let close = cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.close_narrow_overlay(cx);
             });
@@ -2253,7 +2352,7 @@ impl Render for GraphView {
                     .child(self.render_settings_drawer(mode, p, cx))
                     .children(changes),
             )
-            .when(self.inspector_open && !narrow, |this| {
+            .when(self.inspector_open && !narrow && !phone, |this| {
                 this.child(
                     div()
                         .id("resize-right-rail")
@@ -2273,7 +2372,7 @@ impl Render for GraphView {
                 )
                 .child(self.inspector(mode, cx))
             })
-            .when(self.inspector_open && narrow, |this| {
+            .when(self.inspector_open && narrow && !phone, |this| {
                 let w = crate::narrow::panel_width(self.inspector_width, width);
                 let side = crate::shell_view::ResizeSide::Right;
                 this.relative()

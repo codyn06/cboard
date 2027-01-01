@@ -940,7 +940,8 @@ fn walk(
     panic!("{what}: the walk does not end");
 }
 
-fn same_changes(r: &Reader<'_>, head: i64, stride: usize) {
+/// Of the revisions, those of one group (see `shared_out`).
+fn same_changes(r: &Reader<'_>, head: i64, stride: usize, (group, groups): (usize, usize)) {
     // A change feed holds inactive revisions, so both refuse a reader without project context.
     if !r.ctx {
         assert_eq!(
@@ -953,6 +954,8 @@ fn same_changes(r: &Reader<'_>, head: i64, stride: usize) {
     let docs = vec!["documents".to_owned()];
     for rev in [0, 1, 5, head - 3, head - 1, head, head + 1, i64::MAX]
         .into_iter()
+        .skip(group)
+        .step_by(groups)
         .filter(|r| *r >= 0)
     {
         for layers in [None, Some(docs.as_slice())] {
@@ -998,7 +1001,8 @@ fn same_changes(r: &Reader<'_>, head: i64, stride: usize) {
     }
 }
 
-fn same_queries(r: &Reader<'_>, head: i64, ids: &[String]) {
+/// Of the queries, those of one group (see `shared_out`).
+fn same_queries(r: &Reader<'_>, head: i64, ids: &[String], (group, groups): (usize, usize)) {
     let q = GraphQuery::default;
     let mut queries = vec![q()];
     for since in [0, 1, 5, head - 1, head, head + 1]
@@ -1077,7 +1081,7 @@ fn same_queries(r: &Reader<'_>, head: i64, ids: &[String]) {
             ..q()
         });
     }
-    for query in queries {
+    for query in queries.into_iter().skip(group).step_by(groups) {
         let limits: &[Option<i64>] = if ids.len() > 20 {
             &[None, Some(300)]
         } else {
@@ -1169,14 +1173,22 @@ macro_rules! old_and_new_reads_agree {
                 same(&$db, same_nodes);
             }
 
-            #[test]
-            fn changes() {
-                same(&$db, |r, _| same_changes(r, $head, $stride));
+            mod changes {
+                use super::*;
+
+                fn compare(group: (usize, usize)) {
+                    same(&$db, |r, _| same_changes(r, $head, $stride, group));
+                }
+                shared_out!(compare; a b c);
             }
 
-            #[test]
-            fn queries() {
-                same(&$db, |r, ids| same_queries(r, $head, ids));
+            mod queries {
+                use super::*;
+
+                fn compare(group: (usize, usize)) {
+                    same(&$db, |r, ids| same_queries(r, $head, ids, group));
+                }
+                shared_out!(compare; a b c);
             }
 
             #[test]
@@ -1218,8 +1230,8 @@ fn old_and_new_reads_agree_on_an_empty_graph() {
         .unwrap();
     same(&db, |r, ids| {
         same_nodes(r, ids);
-        same_changes(r, 2, 1);
-        same_queries(r, 2, ids);
+        same_changes(r, 2, 1, (0, 1));
+        same_queries(r, 2, ids, (0, 1));
         same_edges(r, ids);
     });
 }

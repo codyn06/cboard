@@ -813,8 +813,8 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn ranked_statement_returns_the_ids_and_order_of_the_one_it_replaced() {
+    /// Of the queries, those of one group (see `shared_out`).
+    fn same_ranked_ids((group, groups): (usize, usize)) {
         let db = crate::Db::open_in_memory().unwrap();
         crate::migrate::migrate(&db).unwrap();
         let pid = "11111111-1111-7111-8111-111111111111";
@@ -846,7 +846,11 @@ mod tests {
             "limit4",
             "limit5",
             "limit4 -walrus",
-        ] {
+        ]
+        .into_iter()
+        .skip(group)
+        .step_by(groups)
+        {
             let fts = build(query);
             let (wq, negs) = match &fts.strict {
                 Strict::Expr(e) => (Some(e.as_str()), None),
@@ -908,5 +912,9 @@ mod tests {
             }
         }
         assert!(found > 500, "the queries must match: {found}");
+    }
+
+    mod ranked_statement_returns_the_ids_and_order_of_the_one_it_replaced {
+        shared_out!(super::same_ranked_ids; a b c);
     }
 }

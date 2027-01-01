@@ -3,7 +3,7 @@
 use crate::{
     api::{Member, SyncInfo},
     model::format_activity_label,
-    shell_view::CboardApp,
+    shell_view::{phone_dialogs, CboardApp},
     theme::Palette,
 };
 use gpui_kit::{
@@ -158,6 +158,7 @@ pub fn render_share(
     st: &ShareState,
     relay_url_input: &Entity<InputState>,
     relay_admin_input: &Entity<InputState>,
+    phone: bool,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let (headline, detail) = visibility_copy(st.public);
@@ -172,427 +173,456 @@ pub fn render_share(
         .sync
         .as_ref()
         .and_then(|s| format_sync_updated_at(s.updated_at.as_deref()));
-    div()
-        .id("share-backdrop")
-        .test_support()
-        .absolute()
-        .inset_0()
-        .bg(rgba(0x0000_0088))
+    let visibility = div()
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(p.surface_2)
+        .border_1()
+        .border_color(p.border)
         .flex()
         .items_center()
-        .justify_center()
-        .p(px(24.0))
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, _, cx| this.close_share(cx)),
-        )
+        .justify_between()
+        .gap(px(12.0))
         .child(
             div()
-                .id("share-dialog")
-                .test_support()
-                .w(px(500.0))
-                .max_w_full()
-                .max_h_full()
-                .overflow_y_scroll()
-                .p(px(20.0))
-                .rounded(px(12.0))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.border_strong)
-                .shadow_lg()
+                .flex_1()
+                .min_w_0()
                 .flex()
                 .flex_col()
-                .gap(px(12.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .gap(px(2.0))
                 .child(
                     div()
-                        .text_size(px(17.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .id("share-visibility-label")
+                        .test_support()
+                        .text_size(px(13.0))
+                        .font_weight(gpui_kit::FontWeight::MEDIUM)
                         .text_color(p.text)
-                        .child(format!("Share \"{}\"", st.title)),
+                        .child(headline),
                 )
                 .child(
                     div()
-                        .p(px(12.0))
-                        .rounded(px(8.0))
-                        .bg(p.surface_2)
-                        .border_1()
-                        .border_color(p.border)
+                        .text_size(phone_dialogs::small_text(phone, 11.5))
+                        .text_color(p.text_3)
+                        .child(if st.can_change {
+                            detail
+                        } else {
+                            "Only the owner can change this."
+                        }),
+                ),
+        )
+        .child(
+            phone_dialogs::button(Button::new("share-visibility-toggle"), phone)
+                .secondary()
+                .label(if st.public {
+                    "Make private"
+                } else {
+                    "Make public"
+                })
+                .disabled(!st.can_change || st.busy)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_share_visibility(next, cx);
+                })),
+        );
+    let members = div()
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .text_size(px(12.0))
+                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                .text_color(p.text_2)
+                .child("People with access"),
+        )
+        .child(match &st.members {
+            None => div()
+                .id("share-members-loading")
+                .test_support()
+                .text_size(px(12.5))
+                .text_color(p.text_3)
+                .child("Loading…")
+                .into_any_element(),
+            Some(list) if list.is_empty() => div()
+                .text_size(px(12.5))
+                .text_color(p.text_3)
+                .child("Only you.")
+                .into_any_element(),
+            Some(list) => div()
+                .id("share-members")
+                .test_support()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .children(list.iter().map(|m| {
+                    div()
+                        .id(format!("share-member-{}", m.user_id))
+                        .test_support()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .gap(px(12.0))
+                        .text_size(px(12.5))
+                        .child(
+                            div()
+                                .text_color(p.text)
+                                .truncate()
+                                .child(m.label().to_owned()),
+                        )
+                        .child(div().text_color(p.text_3).child(role_label(&m.role)))
+                }))
+                .into_any_element(),
+        });
+    let relay = div()
+        .p(px(12.0))
+        .rounded(px(8.0))
+        .bg(p.surface_2)
+        .border_1()
+        .border_color(p.border)
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                        .text_color(p.text_2)
+                        .child("Relay sync"),
+                )
+                .when(sync_active, |this| {
+                    this.child(
+                        div()
+                            .px(px(7.0))
+                            .py(px(2.0))
+                            .rounded(px(999.0))
+                            .bg(p.accent_soft)
+                            .border_1()
+                            .border_color(p.accent)
+                            .text_size(phone_dialogs::small_text(phone, 11.0))
+                            .font_weight(gpui_kit::FontWeight::MEDIUM)
+                            .text_color(p.accent_text)
+                            .child("Collaborative read-write"),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id("share-relay")
+                .test_support()
+                .text_size(px(12.5))
+                .text_color(p.text)
+                .child(relay_line(st.sync.as_ref())),
+        )
+        .when(
+            sync_active && (room_short.is_some() || sync_updated.is_some()),
+            |this| {
+                let mut meta = Vec::new();
+                if let Some(room) = room_short {
+                    meta.push(format!("Room {room}"));
+                }
+                if let Some(ts) = sync_updated {
+                    meta.push(format!("Updated {ts}"));
+                }
+                this.child(
+                    div()
+                        .text_size(phone_dialogs::small_text(phone, 11.5))
+                        .text_color(p.text_3)
+                        .child(meta.join(" · ")),
+                )
+            },
+        )
+        .when_some(
+            st.sync.as_ref().and_then(|s| s.invite_uri.clone()),
+            |this, invite| {
+                let invite_btn = invite.clone();
+                this.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.0))
-                                .child(
-                                    div()
-                                        .id("share-visibility-label")
-                                        .test_support()
-                                        .text_size(px(13.0))
-                                        .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                        .text_color(p.text)
-                                        .child(headline),
-                                )
-                                .child(div().text_size(px(11.5)).text_color(p.text_3).child(
-                                    if st.can_change {
-                                        detail
-                                    } else {
-                                        "Only the owner can change this."
-                                    },
-                                )),
+                                .px(px(10.0))
+                                .py(px(6.0))
+                                .rounded(px(6.0))
+                                .bg(p.surface)
+                                .border_1()
+                                .border_color(p.border)
+                                .text_size(px(12.0))
+                                .text_color(p.text_2)
+                                .truncate()
+                                .child(invite),
                         )
                         .child(
-                            Button::new("share-visibility-toggle")
+                            phone_dialogs::button(Button::new("share-copy-invite"), phone)
                                 .secondary()
-                                .small()
-                                .label(if st.public {
-                                    "Make private"
+                                .label(if st.invite_copied {
+                                    "Copied"
                                 } else {
-                                    "Make public"
+                                    "Copy invite"
                                 })
-                                .disabled(!st.can_change || st.busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_share_visibility(next, cx);
+                                    this.copy_share_invite(invite_btn.clone(), cx);
                                 })),
                         ),
                 )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.0))
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                .text_color(p.text_2)
-                                .child("People with access"),
-                        )
-                        .child(match &st.members {
-                            None => div()
-                                .id("share-members-loading")
-                                .test_support()
-                                .text_size(px(12.5))
-                                .text_color(p.text_3)
-                                .child("Loading…")
-                                .into_any_element(),
-                            Some(list) if list.is_empty() => div()
-                                .text_size(px(12.5))
-                                .text_color(p.text_3)
-                                .child("Only you.")
-                                .into_any_element(),
-                            Some(list) => div()
-                                .id("share-members")
-                                .test_support()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .children(list.iter().map(|m| {
-                                    div()
-                                        .id(format!("share-member-{}", m.user_id))
-                                        .test_support()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .text_size(px(12.5))
-                                        .child(
-                                            div()
-                                                .text_color(p.text)
-                                                .truncate()
-                                                .child(m.label().to_owned()),
-                                        )
-                                        .child(
-                                            div().text_color(p.text_3).child(role_label(&m.role)),
-                                        )
-                                }))
-                                .into_any_element(),
-                        }),
-                )
-                .child(
-                    div()
-                        .p(px(12.0))
-                        .rounded(px(8.0))
-                        .bg(p.surface_2)
-                        .border_1()
-                        .border_color(p.border)
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.0))
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .text_size(px(12.0))
-                                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                        .text_color(p.text_2)
-                                        .child("Relay sync"),
-                                )
-                                .when(sync_active, |this| {
-                                    this.child(
-                                        div()
-                                            .px(px(7.0))
-                                            .py(px(2.0))
-                                            .rounded(px(999.0))
-                                            .bg(p.accent_soft)
-                                            .border_1()
-                                            .border_color(p.accent)
-                                            .text_size(px(11.0))
-                                            .font_weight(gpui_kit::FontWeight::MEDIUM)
-                                            .text_color(p.accent_text)
-                                            .child("Collaborative read-write"),
-                                    )
-                                }),
-                        )
-                        .child(
-                            div()
-                                .id("share-relay")
-                                .test_support()
-                                .text_size(px(12.5))
-                                .text_color(p.text)
-                                .child(relay_line(st.sync.as_ref())),
-                        )
-                        .when(
-                            sync_active && (room_short.is_some() || sync_updated.is_some()),
-                            |this| {
-                                let mut meta = Vec::new();
-                                if let Some(room) = room_short {
-                                    meta.push(format!("Room {room}"));
-                                }
-                                if let Some(ts) = sync_updated {
-                                    meta.push(format!("Updated {ts}"));
-                                }
-                                this.child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(p.text_3)
-                                        .child(meta.join(" · ")),
-                                )
-                            },
-                        )
-                        .when_some(
-                            st.sync.as_ref().and_then(|s| s.invite_uri.clone()),
-                            |this, invite| {
-                                let invite_btn = invite.clone();
-                                this.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(
-                                            div()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .px(px(10.0))
-                                                .py(px(6.0))
-                                                .rounded(px(6.0))
-                                                .bg(p.surface)
-                                                .border_1()
-                                                .border_color(p.border)
-                                                .text_size(px(12.0))
-                                                .text_color(p.text_2)
-                                                .truncate()
-                                                .child(invite),
-                                        )
-                                        .child(
-                                            Button::new("share-copy-invite")
-                                                .secondary()
-                                                .small()
-                                                .label(if st.invite_copied {
-                                                    "Copied"
-                                                } else {
-                                                    "Copy invite"
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.copy_share_invite(invite_btn.clone(), cx);
-                                                })),
-                                        ),
-                                )
-                            },
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .child(
-                                    Input::new(relay_url_input)
-                                        .id("share-relay-url")
-                                        .aria_label("Relay URL"),
-                                )
-                                .child(
-                                    Input::new(relay_admin_input)
-                                        .id("share-relay-admin-key")
-                                        .aria_label("Relay admin key (optional)"),
-                                ),
-                        )
-                        // Above the buttons: a double-click on one lands on this text, not on the yes.
-                        .when_some(asking, |this, action| {
-                            this.child(
-                                div()
-                                    .id("share-relay-question")
-                                    .test_support()
-                                    .text_size(px(12.0))
-                                    .text_color(p.warn)
-                                    .child(action.copy().0),
-                            )
-                        })
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .gap(px(8.0))
-                                .when_some(asking, |row, action| {
-                                    row.child(
-                                        Button::new("share-relay-cancel")
-                                            .secondary()
-                                            .small()
-                                            .label("Cancel")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ask_share_relay(None, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("share-relay-confirm")
-                                            .danger()
-                                            .small()
-                                            .label(action.copy().1)
-                                            .disabled(!st.can_change || st.relay_busy)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.confirm_share_relay(cx);
-                                            })),
-                                    )
-                                })
-                                .when(!sync_active, |row| {
-                                    row.child(
-                                        Button::new("share-relay-create")
-                                            .primary()
-                                            .small()
-                                            .label(if st.relay_busy {
-                                                "Creating…"
-                                            } else {
-                                                "Create share link"
-                                            })
-                                            .disabled(
-                                                !st.can_change
-                                                    || st.relay_busy
-                                                    || st.sync.is_none(),
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.create_share_relay(cx);
-                                            })),
-                                    )
-                                })
-                                .when(sync_active && asking.is_none(), |row| {
-                                    row.child(
-                                        Button::new("share-relay-regenerate")
-                                            .secondary()
-                                            .small()
-                                            .label(if st.relay_busy {
-                                                "Rotating…"
-                                            } else {
-                                                "Regenerate link"
-                                            })
-                                            .disabled(!st.can_change || st.relay_busy)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ask_share_relay(
-                                                    Some(RelayAction::Regenerate),
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("share-relay-revoke")
-                                            .danger()
-                                            .small()
-                                            .label(if st.relay_busy {
-                                                "Revoking…"
-                                            } else {
-                                                "Revoke link"
-                                            })
-                                            .disabled(!st.can_change || st.relay_busy)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.ask_share_relay(Some(RelayAction::Revoke), cx);
-                                            })),
-                                    )
-                                }),
-                        )
-                        .when_some(st.relay_warning.as_deref(), |this, warn| {
-                            this.child(
-                                div()
-                                    .id("share-relay-warning")
-                                    .test_support()
-                                    .px(px(10.0))
-                                    .py(px(7.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.surface)
-                                    .border_1()
-                                    .border_color(p.warn)
-                                    .text_size(px(12.0))
-                                    .text_color(p.warn)
-                                    .child(warn.to_owned()),
-                            )
-                        })
-                        .when_some(st.relay_error.as_deref(), |this, err| {
-                            this.child(
-                                div()
-                                    .id("share-relay-error")
-                                    .test_support()
-                                    .px(px(10.0))
-                                    .py(px(7.0))
-                                    .rounded(px(6.0))
-                                    .bg(p.surface)
-                                    .border_1()
-                                    .border_color(p.danger)
-                                    .text_size(px(12.0))
-                                    .text_color(p.danger)
-                                    .child(err.to_owned()),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .id("share-planned")
-                        .test_support()
-                        .text_size(px(11.5))
-                        .text_color(p.text_3)
-                        .child("Email invites and per-member roles are planned for hosted sync."),
-                )
-                .when_some(st.error.as_deref(), |this, err| {
-                    this.child(
-                        div()
-                            .id("share-error")
-                            .test_support()
-                            .px(px(10.0))
-                            .py(px(7.0))
-                            .rounded(px(6.0))
-                            .bg(p.surface_2)
-                            .border_1()
-                            .border_color(p.danger)
-                            .text_size(px(12.0))
-                            .text_color(p.danger)
-                            .child(err.to_owned()),
+            },
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .when(phone, |this| this.child(field_label(p, "Relay URL")))
+                .child(phone_dialogs::field(
+                    Input::new(relay_url_input)
+                        .id("share-relay-url")
+                        .aria_label("Relay URL"),
+                    phone,
+                ))
+                .when(phone, |this| {
+                    this.child(field_label(p, "Admin key (optional)"))
+                })
+                .child(phone_dialogs::field(
+                    Input::new(relay_admin_input)
+                        .id("share-relay-admin-key")
+                        .aria_label("Relay admin key (optional)"),
+                    phone,
+                )),
+        )
+        .when(phone && !sync_active, |this| {
+            this.child(
+                div()
+                    .id("share-warning")
+                    .test_support()
+                    .text_size(px(12.0))
+                    .text_color(p.text_2)
+                    .child("Everyone with the link can edit this project."),
+            )
+        })
+        // Above the buttons: a double-click on one lands on this text, not on the yes.
+        .when_some(asking, |this, action| {
+            this.child(
+                div()
+                    .id("share-relay-question")
+                    .test_support()
+                    .text_size(px(12.0))
+                    .text_color(p.warn)
+                    .child(action.copy().0),
+            )
+        })
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap(px(8.0))
+                .when_some(asking, |row, action| {
+                    row.child(
+                        phone_dialogs::button(Button::new("share-relay-cancel"), phone)
+                            .secondary()
+                            .label("Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ask_share_relay(None, cx);
+                            })),
+                    )
+                    .child(
+                        phone_dialogs::button(Button::new("share-relay-confirm"), phone)
+                            .danger()
+                            .label(action.copy().1)
+                            .disabled(!st.can_change || st.relay_busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_share_relay(cx);
+                            })),
                     )
                 })
-                .child(
-                    div().pt(px(4.0)).flex().justify_end().child(
-                        Button::new("share-close")
+                .when(!sync_active, |row| {
+                    row.child(
+                        phone_dialogs::button(Button::new("share-relay-create"), phone)
+                            .primary()
+                            .map(|b| if phone { b.w_full() } else { b })
+                            .label(if st.relay_busy {
+                                "Creating…"
+                            } else {
+                                "Create share link"
+                            })
+                            .disabled(!st.can_change || st.relay_busy || st.sync.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.create_share_relay(cx);
+                            })),
+                    )
+                })
+                .when(sync_active && asking.is_none(), |row| {
+                    row.child(
+                        phone_dialogs::button(Button::new("share-relay-regenerate"), phone)
                             .secondary()
-                            .small()
-                            .label("Done")
-                            .on_click(cx.listener(|this, _, _, cx| this.close_share(cx))),
-                    ),
-                ),
+                            .label(if st.relay_busy {
+                                "Rotating…"
+                            } else {
+                                "Regenerate link"
+                            })
+                            .disabled(!st.can_change || st.relay_busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ask_share_relay(Some(RelayAction::Regenerate), cx);
+                            })),
+                    )
+                    .child(
+                        phone_dialogs::button(Button::new("share-relay-revoke"), phone)
+                            .danger()
+                            .label(if st.relay_busy {
+                                "Revoking…"
+                            } else {
+                                "Revoke link"
+                            })
+                            .disabled(!st.can_change || st.relay_busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.ask_share_relay(Some(RelayAction::Revoke), cx);
+                            })),
+                    )
+                }),
         )
+        .when_some(st.relay_warning.as_deref(), |this, warn| {
+            this.child(
+                div()
+                    .id("share-relay-warning")
+                    .test_support()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.warn)
+                    .text_size(px(12.0))
+                    .text_color(p.warn)
+                    .child(warn.to_owned()),
+            )
+        })
+        .when_some(st.relay_error.as_deref(), |this, err| {
+            this.child(
+                div()
+                    .id("share-relay-error")
+                    .test_support()
+                    .px(px(10.0))
+                    .py(px(7.0))
+                    .rounded(px(6.0))
+                    .bg(p.surface)
+                    .border_1()
+                    .border_color(p.danger)
+                    .text_size(px(12.0))
+                    .text_color(p.danger)
+                    .child(err.to_owned()),
+            )
+        });
+    let planned = div()
+        .id("share-planned")
+        .test_support()
+        .text_size(px(11.5))
+        .text_color(p.text_3)
+        .child("Email invites and per-member roles are planned for hosted sync.");
+    let error = st.error.as_deref().map(|err| {
+        div()
+            .id("share-error")
+            .test_support()
+            .px(px(10.0))
+            .py(px(7.0))
+            .rounded(px(6.0))
+            .bg(p.surface_2)
+            .border_1()
+            .border_color(p.danger)
+            .text_size(px(12.0))
+            .text_color(p.danger)
+            .child(err.to_owned())
+    });
+
+    let shade = div()
+        .id("share-backdrop")
+        .test_support()
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x0000_0088));
+    let dialog = phone_dialogs::frame(
+        div().id("share-dialog").test_support(),
+        phone,
+        500.0,
+        20.0,
+        p,
+    )
+    .max_h_full()
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+    let title = div()
+        .text_size(px(17.0))
+        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        .text_color(p.text)
+        .child(format!("Share \"{}\"", st.title));
+    // On a phone the fields come first, to stay above the keyboard, and the sheet has a close
+    // button at its top.
+    let dialog = if phone {
+        let close = phone_dialogs::close_button("share-sheet-close", p)
+            .on_click(cx.listener(|this, _, _, cx| this.close_share(cx)));
+        dialog
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(title.flex_1().min_w_0().truncate())
+                    .child(close),
+            )
+            .child(
+                div()
+                    .id("share-body")
+                    .test_support()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.0))
+                    .child(relay)
+                    .child(visibility)
+                    .child(members)
+                    .child(planned)
+                    .children(error),
+            )
+    } else {
+        dialog
+            .overflow_y_scroll()
+            .gap(px(12.0))
+            .child(title)
+            .child(visibility)
+            .child(members)
+            .child(relay)
+            .child(planned)
+            .children(error)
+            .child(
+                div().pt(px(4.0)).flex().justify_end().child(
+                    Button::new("share-close")
+                        .secondary()
+                        .small()
+                        .label("Done")
+                        .on_click(cx.listener(|this, _, _, cx| this.close_share(cx))),
+                ),
+            )
+    };
+    phone_dialogs::place(shade, phone)
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| this.close_share(cx)),
+        )
+        .child(dialog)
+        .into_any_element()
+}
+
+fn field_label(p: Palette, text: &'static str) -> AnyElement {
+    div()
+        .text_size(px(12.0))
+        .text_color(p.text_2)
+        .child(text)
         .into_any_element()
 }
 

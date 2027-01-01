@@ -13,8 +13,8 @@ use crate::{
     device::device,
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
     graph_view::{
-        GraphDisplayChanged, GraphSeen, GraphView, OpenBoardElement, OpenWorkspaceDoc,
-        SavedGraphState, StartGraphSidebarResize,
+        GraphDisplayChanged, GraphSeen, GraphSheetWanted, GraphView, OpenBoardElement,
+        OpenWorkspaceDoc, SavedGraphState, StartGraphSidebarResize,
     },
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
@@ -95,6 +95,8 @@ use tokio::sync::mpsc;
 
 mod narrow_glue;
 mod phone;
+mod phone_canvas;
+pub(crate) mod phone_dialogs;
 mod presence_glue;
 
 actions!(
@@ -619,6 +621,7 @@ pub struct CboardApp {
     presenting: Option<present::Presentation>,
     narrow: crate::narrow::Panels,
     sheet: Option<crate::sheet::Sheet<phone::PhoneSheet>>,
+    phone_canvas: phone_canvas::PhoneCanvas,
     /// Where Settings goes back to.
     before_settings: Surface,
     #[cfg(any(test, feature = "test-seams"))]
@@ -641,6 +644,8 @@ pub struct CboardApp {
     pending_root_focus: bool,
 
     settings_section: SettingsSection,
+    /// On a phone: the page of `settings_section` is open, not the list.
+    settings_page_open: bool,
     settings_scroll: ScrollHandle,
     server_healthy: Option<bool>,
     session_name: String,
@@ -1072,6 +1077,7 @@ impl CboardApp {
             sidebar_drag: None,
             presenting: None,
             narrow: Default::default(),
+            phone_canvas: Default::default(),
             sheet: None,
             before_settings: Surface::Home,
             #[cfg(any(test, feature = "test-seams"))]
@@ -1091,6 +1097,7 @@ impl CboardApp {
             pending_modal_input_init: None,
             pending_root_focus: false,
             settings_section: SettingsSection::General,
+            settings_page_open: false,
             settings_scroll: ScrollHandle::new(),
             server_healthy: None,
             session_name: "You".to_owned(),
@@ -1687,6 +1694,7 @@ impl CboardApp {
 
     pub fn set_settings_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
         self.settings_section = section;
+        self.settings_page_open = true;
         self.settings_scroll
             .scroll_to_top_of_item(section.scroll_index());
         cx.notify();
@@ -3295,6 +3303,7 @@ impl CboardApp {
         }
         self.surface = surface;
         if surface == Surface::Settings {
+            self.settings_page_open = false;
             self.mcp_copied = false;
             self.refresh_session_and_health(cx);
             self.refresh_projects(cx);
@@ -4087,6 +4096,8 @@ impl CboardApp {
         if ops.is_empty() {
             return;
         }
+        // Undo would now take back this, not what a message is about.
+        self.phone_canvas.forget_deleted();
         if ops.len() > MAX_OPS_PER_CALL {
             self.toast(
                 ToastKind::Warn,
@@ -4131,6 +4142,7 @@ impl CboardApp {
         if !self.is_canvas_editable() || self.is_write_pending() {
             return;
         }
+        self.phone_canvas.forget_deleted();
         self.flush_pending_canvas_edits(cx);
         self.viewport.update(cx, |vp, cx| {
             vp.cancel_drag(cx);
@@ -4331,6 +4343,10 @@ impl CboardApp {
         let mut new_selection: Option<Vec<String>> = None;
         let mut inline_text_id: Option<String> = None;
         self.edit_refused = false;
+        if matches!(kind, WriteKind::Normal { pending: None, .. }) {
+            // The history does not hold this edit: Undo would take back an older one.
+            self.phone_canvas.forget_deleted();
+        }
 
         match kind {
             WriteKind::Normal {
@@ -4354,6 +4370,7 @@ impl CboardApp {
                     }
                     let history = self.undo_histories.entry(page_id.to_owned()).or_default();
                     if let Err(e) = history.record(p, created) {
+                        self.phone_canvas.forget_deleted();
                         self.toast(ToastKind::Warn, format!("Undo record failed: {e}"), cx);
                     }
                 }
@@ -4405,6 +4422,8 @@ impl CboardApp {
         err: &str,
         cx: &mut Context<Self>,
     ) {
+        // The delete may be what failed: Undo would then take back an older edit.
+        self.phone_canvas.forget_deleted();
         if let Some(history) = self.undo_histories.get_mut(page_id) {
             match kind {
                 WriteKind::Normal { .. } => {}
@@ -5592,7 +5611,7 @@ impl Render for CboardApp {
         if std::mem::take(&mut self.pending_root_focus) {
             self.focus_handle.focus(window, cx);
         }
-        if let Some(presentation) = self.render_presentation(cx) {
+        if let Some(presentation) = self.render_presentation(window, cx) {
             return presentation;
         }
         if let Some(initial_url) = self.pending_share_relay_url_init.take() {
@@ -5755,15 +5774,22 @@ impl Render for CboardApp {
                             this.start_sidebar_resize(ResizeSide::Right, ev.0, cx);
                         })
                         .detach();
+                        cx.subscribe(&view, |this, _, ev: &GraphSheetWanted, cx| {
+                            this.follow_graph_sheet(*ev, cx);
+                        })
+                        .detach();
                         view
                     });
+                    let phone = self.narrow.class() == SizeClass::Phone;
                     graph.update(cx, |g, cx| {
                         g.set_mode(self.theme_mode, cx);
+                        g.set_phone(phone, cx);
                         g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
                         if let Some(id) = self.jump.take() {
                             g.jump(id, cx);
                         }
                     });
+                    self.keep_node_sheet(cx);
                 }
                 // Only for the Workspace tab: made while My documents shows, it would be dropped and
                 // made again on every frame.
@@ -5871,6 +5897,8 @@ impl Render for CboardApp {
                     cli_tool: self.cli_keeper.as_ref().map(|k| k.read(cx).view()),
                     draw_with_finger: self.prefs.draw_with_finger,
                     scroll_handle: &self.settings_scroll,
+                    phone: self.size_class() == SizeClass::Phone,
+                    page_open: self.settings_page_open,
                 },
                 cx,
             ),
@@ -5919,6 +5947,7 @@ impl Render for CboardApp {
         };
 
         let modal_open = self.modal.is_some() || self.share.is_some();
+        let phone = self.size_class() == SizeClass::Phone;
         let body = self.narrow_body(body, p, self.page_width(window), cx);
         let banner = (self.active_project_id.is_some() && self.conn == ConnState::ReadOnly)
             .then(|| read_only_banner(p));
@@ -6411,6 +6440,7 @@ impl Render for CboardApp {
                     &st,
                     &self.share_relay_url_input,
                     &self.share_relay_admin_input,
+                    phone,
                     cx,
                 ))
             })
@@ -6426,11 +6456,12 @@ impl Render for CboardApp {
                     &self.palette_query,
                     self.palette_index,
                     self.palette_results(),
+                    phone,
                     cx,
                 ))
             })
             .when_some(self.restore_dialog.as_ref(), |this, dialog| {
-                this.child(restore::render(p, dialog, cx))
+                this.child(restore::render(p, dialog, phone, cx))
             })
             .when_some(self.modal.as_ref(), |this, modal| {
                 this.child(render_modal(
@@ -6440,6 +6471,7 @@ impl Render for CboardApp {
                     &modal_input_value,
                     self.modal_busy,
                     self.modal_error.as_deref(),
+                    phone,
                     cx,
                 ))
             });

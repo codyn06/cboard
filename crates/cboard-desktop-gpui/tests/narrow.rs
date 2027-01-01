@@ -1,182 +1,10 @@
 //! Narrow windows: the side panels lie over the page, and widening brings the layout back.
 
-use cboard_desktop_gpui::{
-    model::{ProjectEntry, SidebarState, Surface},
-    narrow::{SizeClass, MIN_WINDOW},
-    scene::{DesignPage, SceneNode, SceneResponse},
-    shell_view::{register_keybindings, CboardApp, LaunchConfig},
-};
-use gpui_kit::{
-    base::Root, point, px, size, test::TestWindowExt, AppContext as _, BackGestureEvent,
-    BackGesturePhase, Bounds, Edges, Entity, Modifiers, MouseButton, Pixels, TestAppContext,
-    TouchEvent, TouchId, TouchPhase, VisualTestContext, WindowHandle, WindowInsets,
-};
-use serde_json::json;
+mod phone;
 
-const PROJECT: &str = "019a4000-0000-7000-8000-000000000099";
-
-struct Ui {
-    window: WindowHandle<Root>,
-    app: Entity<CboardApp>,
-}
-
-fn scene() -> SceneResponse {
-    SceneResponse {
-        styles: Default::default(),
-        nodes: vec![SceneNode {
-            id: "box".into(),
-            kind: "Frame".into(),
-            parent: Some("page-1".into()),
-            position: 0,
-            title: "Box".into(),
-            text: String::new(),
-            meta: json!({"x": 40.0, "y": 40.0, "w": 200.0, "h": 100.0}),
-        }],
-        truncated: false,
-        canvases: vec!["page-1".into()],
-        designs: vec!["page-1".into()],
-        design_pages: vec![DesignPage {
-            id: "page-1".into(),
-            title: "One".into(),
-        }],
-        revision: None,
-    }
-}
-
-fn notebooks() -> cboard_notes::model::SceneResponse {
-    serde_json::from_value(json!({"nodes": [
-        {"id": "1@1", "kind": "NotebookDoc", "parent": null, "position": 0, "title": "Alpha", "meta": {"title": "Alpha", "format": "notebook"}},
-        {"id": "4@1", "kind": "SpatialCanvas", "parent": "1@1", "position": 0, "meta": {"template": "ruled"}}
-    ]}))
-    .unwrap()
-}
-
-fn open(cx: &mut TestAppContext, width: f32, height: f32) -> Ui {
-    open_live(cx, width, height, false)
-}
-
-/// `live` gives the app a client, which the Graph tab needs to exist.
-fn open_live(cx: &mut TestAppContext, width: f32, height: f32, live: bool) -> Ui {
-    if live {
-        // The client's requests run on a thread of their own.
-        cx.executor().allow_parking();
-    }
-    cx.update(|cx| {
-        gpui_kit::init(cx);
-        register_keybindings(cx);
-    });
-    let mut app = None;
-    let window = cx.open_window(size(px(width), px(height)), |window, cx| {
-        // Nothing listens on port 1: the default address is a real app's.
-        let config = LaunchConfig {
-            server_url: "http://127.0.0.1:1".into(),
-            ..LaunchConfig::default()
-        };
-        let view = cx.new(|cx| CboardApp::new(config, live, window, cx));
-        app = Some(view.clone());
-        Root::new(view, window, cx)
-    });
-    let ui = Ui {
-        window,
-        app: app.unwrap(),
-    };
-    let project = ProjectEntry {
-        id: PROJECT.into(),
-        title: "A project with a long name".into(),
-        visibility: "private".into(),
-        owner_id: "u-local".into(),
-        ..ProjectEntry::default()
-    };
-    ui.app.update(cx, |a, cx| {
-        a.seed_for_test(vec![project], Some(PROJECT.into()), Some(scene()), cx);
-        a.seed_notebooks_for_test(notebooks(), cx);
-    });
-    frame(cx, &ui);
-    ui
-}
-
-fn frame(cx: &mut TestAppContext, ui: &Ui) {
-    for _ in 0..2 {
-        cx.update_window(ui.window.into(), |_, window, cx| window.render_frame(cx))
-            .unwrap();
-        cx.run_until_parked();
-    }
-}
-
-fn resize(cx: &mut TestAppContext, ui: &Ui, width: f32) {
-    resize_to(cx, ui, width, 700.0);
-}
-
-fn resize_to(cx: &mut TestAppContext, ui: &Ui, width: f32, height: f32) {
-    cx.simulate_window_resize(ui.window.into(), size(px(width), px(height)));
-    cx.run_until_parked();
-    frame(cx, ui);
-}
-
-fn go(cx: &mut TestAppContext, ui: &Ui, surface: Surface) {
-    cx.update_window(ui.window.into(), |_, window, cx| {
-        ui.app
-            .update(cx, |a, cx| a.switch_surface(surface, Some(window), cx));
-    })
-    .unwrap();
-    frame(cx, ui);
-}
-
-fn find(cx: &mut TestAppContext, ui: &Ui, id: &str) -> Option<Bounds<Pixels>> {
-    let id = id.to_owned();
-    cx.update_window(ui.window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.try_find(id).map(|e| e.bounds())
-    })
-    .unwrap()
-}
-
-#[track_caller]
-fn bounds(cx: &mut TestAppContext, ui: &Ui, id: &str) -> Bounds<Pixels> {
-    match find(cx, ui, id) {
-        Some(b) => b,
-        None => panic!("no {id}"),
-    }
-}
-
-fn click(cx: &mut TestAppContext, ui: &Ui, id: &str) {
-    let id = id.to_owned();
-    cx.update_window(ui.window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(id, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    frame(cx, ui);
-}
-
-/// A click at a point of the window, on whatever lies on top there.
-fn click_at(cx: &mut TestAppContext, ui: &Ui, x: f32, y: f32) {
-    let mut vcx = VisualTestContext::from_window(ui.window.into(), cx);
-    let at = point(px(x), px(y));
-    vcx.simulate_mouse_down(at, MouseButton::Left, Modifiers::default());
-    vcx.simulate_mouse_up(at, MouseButton::Left, Modifiers::default());
-    cx.run_until_parked();
-    frame(cx, ui);
-}
-
-fn press(cx: &mut TestAppContext, ui: &Ui, key: &str) {
-    let key = key.to_owned();
-    cx.update_window(ui.window.into(), |_, window, cx| {
-        window.press(&key, cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    frame(cx, ui);
-}
-
-fn saved(cx: &mut TestAppContext, ui: &Ui) -> SidebarState {
-    cx.read(|cx| ui.app.read(cx).sidebar_state())
-}
-
-fn width_of(b: Bounds<Pixels>) -> f32 {
-    f32::from(b.size.width)
-}
+use cboard_desktop_gpui::{model::Surface, narrow::SizeClass};
+use gpui_kit::{px, Bounds, Edges, Pixels, TestAppContext, WindowInsets};
+use phone::*;
 
 #[gpui_kit::test]
 fn canvas_panels_lie_over_the_page_in_a_narrow_window(cx: &mut TestAppContext) {
@@ -358,54 +186,6 @@ fn settings_and_dialogs_fit_the_smallest_window(cx: &mut TestAppContext) {
     inside(bounds(cx, &ui, "settings-body"), "settings");
 }
 
-const TABS: [&str; 4] = [
-    "nav-tab-Canvas",
-    "nav-tab-Notebooks",
-    "nav-tab-Documents",
-    "nav-tab-Graph",
-];
-
-/// An upright phone, one on its side, and the smallest window.
-const PHONES: [(f32, f32); 3] = [(390.0, 844.0), (844.0, 390.0), MIN_WINDOW];
-
-fn surface(cx: &mut TestAppContext, ui: &Ui) -> Surface {
-    cx.read(|cx| ui.app.read(cx).place().surface)
-}
-
-/// Moves one finger along `path`, down at its first point and up at its last.
-fn finger(cx: &mut TestAppContext, ui: &Ui, path: &[(f32, f32)]) {
-    let last = path.len() - 1;
-    for (i, &(x, y)) in path.iter().enumerate() {
-        let phase = match i {
-            0 => TouchPhase::Started,
-            i if i == last => TouchPhase::Ended,
-            _ => TouchPhase::Moved,
-        };
-        let mut vcx = VisualTestContext::from_window(ui.window.into(), cx);
-        vcx.simulate_event(TouchEvent {
-            id: TouchId(1),
-            phase,
-            position: point(px(x), px(y)),
-            ..TouchEvent::default()
-        });
-        cx.run_until_parked();
-        frame(cx, ui);
-    }
-}
-
-fn swipe_back(cx: &mut TestAppContext, ui: &Ui) {
-    for phase in [BackGesturePhase::Started, BackGesturePhase::Committed] {
-        let mut vcx = VisualTestContext::from_window(ui.window.into(), cx);
-        vcx.simulate_event(BackGestureEvent {
-            phase,
-            start_position: point(px(2.0), px(200.0)),
-            progress: 1.0,
-        });
-        cx.run_until_parked();
-    }
-    frame(cx, ui);
-}
-
 #[gpui_kit::test]
 fn a_phone_has_its_tabs_in_reach_and_the_page_beside_them(cx: &mut TestAppContext) {
     // Without a client, a graph tab has no graph and notebooks show their seeded page.
@@ -507,7 +287,8 @@ fn the_menu_sheet_has_two_heights_and_closes_every_way(cx: &mut TestAppContext) 
     click_at(cx, &ui, 200.0, f32::from(bar.bottom()) + 20.0);
     assert!(find(cx, &ui, "sheet").is_none(), "the shade");
 
-    // A panel and a sheet are never open together.
+    // A panel and a sheet are never open together. The canvas has no panels on a phone.
+    go(cx, &ui, Surface::Notebooks);
     click(cx, &ui, "toggle-left-sidebar-btn");
     assert!(find(cx, &ui, "narrow-panel").is_some());
     click(cx, &ui, "phone-menu");
@@ -613,10 +394,12 @@ fn a_back_swipe_closes_what_lies_over_the_page_and_then_leaves_it(cx: &mut TestA
     assert!(find(cx, &ui, "sheet").is_none());
     assert_eq!(surface(cx, &ui), Surface::Canvas);
 
+    go(cx, &ui, Surface::Notebooks);
     click(cx, &ui, "toggle-left-sidebar-btn");
     swipe_back(cx, &ui);
     assert!(find(cx, &ui, "narrow-panel").is_none());
-    assert_eq!(surface(cx, &ui), Surface::Canvas);
+    assert_eq!(surface(cx, &ui), Surface::Notebooks);
+    go(cx, &ui, Surface::Canvas);
 
     go(cx, &ui, Surface::Settings);
     swipe_back(cx, &ui);
@@ -741,14 +524,10 @@ fn a_sheet_makes_way_for_another_tab_or_a_panel(cx: &mut TestAppContext) {
     assert_eq!(surface(cx, &ui), Surface::Notebooks);
     assert!(find(cx, &ui, "sheet").is_none(), "the tabs lie beside it");
 
-    go(cx, &ui, Surface::Canvas);
-    for button in ["toggle-left-sidebar-btn", "toggle-right-sidebar-btn"] {
-        click(cx, &ui, "phone-menu");
-        click(cx, &ui, button);
-        assert!(find(cx, &ui, "sheet").is_none(), "{button}");
-        assert!(find(cx, &ui, "narrow-panel").is_some(), "{button}");
-        press(cx, &ui, "escape");
-    }
+    click(cx, &ui, "phone-menu");
+    click(cx, &ui, "toggle-left-sidebar-btn");
+    assert!(find(cx, &ui, "sheet").is_none());
+    assert!(find(cx, &ui, "narrow-panel").is_some());
 }
 
 /// The inspector is hidden in the wide layout, so its field goes away with the panel.

@@ -106,7 +106,8 @@ your agents edit the same content, and an agent can change or delete something y
 the reason given for a change. A number on the button and **New** marks show what arrived since you
 last looked; click a node, or press Enter on it, to open it.
 
-To find something in the open project, press Ctrl+K and type at least two characters. Below the matching
+To find something in the open project, press Ctrl+K, or choose **Search** in the menu of the phone layout, and
+type at least two characters. Below the matching
 commands, the palette lists text in notebooks, documents, canvases and graph nodes (not code or
 handwriting); press Enter or click a result to open that place.
 
@@ -253,10 +254,20 @@ back; a narrow one changes no saved setting.
 
 Below 600 wide, or below 960 wide and 480 high, the window has the layout of a phone. Canvas, Notebooks,
 Documents and Graph are at the bottom, or at the left when the window is low. The menu button at the top
-right opens a sheet with all projects, Share, Settings, the theme, the connection and, when there is one,
-a new version. Pull its handle up or click it for the full height; pull it down, click beside it or press
-`Escape` to close it. Some screens, such as Settings and the notebook toolbar, are still made for a wider
-window.
+right opens a sheet with Search, all projects, Share, Settings, the theme, the connection and, when there is
+one, a new version. Pull its handle up or click it for the full height; pull it down, click beside it or press
+`Escape` to close it. The notebook toolbar is still made for a wider window.
+
+In the layout of a phone:
+
+- **Canvas.** You can look at a canvas and make light edits, but not draw, resize or add layers. **Layers** opens
+  a sheet with the page's layers and the project's pages. With a layer selected, the bar at the bottom has
+  **Move**, **Edit text**, **Colour** and **Delete**. A drag pans the canvas; choose **Move** first to drag the
+  layer. **Delete** acts at once and offers **Undo** for a few seconds.
+- **Graph.** Click a node to read its details in a sheet; the graph above it can still be moved. The graph's
+  settings open in a sheet too.
+- **Settings.** A list of General, Appearance, Remote / Relay and Join a project. Each opens a page of its own.
+  The workspace, the keyboard shortcuts and Server & MCP need a wider window.
 
 ## Touch and pen
 

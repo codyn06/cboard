@@ -3,9 +3,10 @@
 
 use crate::{narrow::backdrop, theme::Palette, touch_input::TARGET};
 use gpui_kit::{
-    accesskit::Role, assets::IconName as AssetIcon, component::Icon, div, px, relative, AnyElement,
-    App, ClickEvent, InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _,
-    Pixels, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
+    accesskit::Role, assets::IconName as AssetIcon, component::Icon, div,
+    prelude::FluentBuilder as _, px, relative, AnyElement, App, ClickEvent,
+    InteractiveElement as _, IntoElement, MouseDownEvent, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window,
 };
 
 /// How far a finger pulls the handle before the sheet changes.
@@ -22,6 +23,8 @@ pub enum Height {
 pub struct Sheet<K> {
     pub kind: K,
     height: Height,
+    /// A modal sheet shades the page behind it; a press on the shade closes it.
+    modal: bool,
     /// Where a finger took the handle, and how far down it is from there.
     pull: Option<(Pixels, f32)>,
 }
@@ -31,8 +34,15 @@ impl<K> Sheet<K> {
         Self {
             kind,
             height: Height::Half,
+            modal: true,
             pull: None,
         }
+    }
+
+    /// No shade: the page beside the sheet can be used.
+    pub fn without_shade(mut self) -> Self {
+        self.modal = false;
+        self
     }
 
     pub fn toggle_height(&mut self) {
@@ -77,14 +87,14 @@ impl<K> Sheet<K> {
         }
     }
 
-    /// The sheet over its `relative` parent, with a shade that closes it. `finger` lies on the
+    /// The sheet over its `relative` parent, with a shade that closes it if the sheet is modal. `finger` lies on the
     /// handle and tells the sheet of a finger there. A `low` window shows it at full height only.
     #[allow(clippy::too_many_arguments)]
     pub fn render(
         &self,
         low: bool,
         p: Palette,
-        title: &'static str,
+        title: impl Into<SharedString>,
         finger: impl IntoElement,
         toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
         close: impl Fn(&mut Window, &mut App) + Clone + 'static,
@@ -98,12 +108,14 @@ impl<K> Sheet<K> {
             .left_0()
             .size_full()
             .overflow_hidden()
-            .child(backdrop(
-                "sheet-backdrop",
-                0.0,
-                0.0,
-                move |_: &MouseDownEvent, window, cx| shade(window, cx),
-            ))
+            .when(self.modal, |this| {
+                this.child(backdrop(
+                    "sheet-backdrop",
+                    0.0,
+                    0.0,
+                    move |_: &MouseDownEvent, window, cx| shade(window, cx),
+                ))
+            })
             .child(
                 div()
                     .id("sheet")
@@ -165,7 +177,7 @@ impl<K> Sheet<K> {
                                     .truncate()
                                     .text_size(px(16.0))
                                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                                    .child(title),
+                                    .child(title.into()),
                             )
                             .child(
                                 div()

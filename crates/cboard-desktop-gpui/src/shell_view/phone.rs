@@ -5,6 +5,7 @@
 use super::*;
 use crate::{
     narrow::{is_low, SizeClass},
+    settings_view::has_page,
     sheet::Sheet,
     touch_input::{gestures, Gesture, TARGET},
 };
@@ -17,11 +18,17 @@ const TAB_RAIL: f32 = 84.0;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PhoneSheet {
     Menu,
+    /// The page's layers, or the project's pages.
+    Layers,
+    Colour,
+    /// The graph's selected node.
+    Node,
+    Filters,
 }
 
 /// Where the tabs are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Tabs {
+pub(super) enum Tabs {
     Bottom,
     Left,
 }
@@ -31,7 +38,7 @@ impl CboardApp {
         self.narrow.class()
     }
 
-    fn on_phone(&self) -> bool {
+    pub(super) fn on_phone(&self) -> bool {
         self.size_class() == SizeClass::Phone
     }
 
@@ -51,7 +58,7 @@ impl CboardApp {
     }
 
     /// No tabs without a project. At the bottom they make room for the on-screen keyboard.
-    fn tabs(&self, window: &Window) -> Option<Tabs> {
+    pub(super) fn tabs(&self, window: &Window) -> Option<Tabs> {
         if !self.on_phone() || self.active_project_id.is_none() {
             return None;
         }
@@ -74,10 +81,11 @@ impl CboardApp {
 
     /// How far messages stay above the lower edge.
     pub(super) fn below_toasts(&self, window: &Window) -> f32 {
-        match self.tabs(window) {
-            Some(Tabs::Bottom) => 16.0 + TAB_BAR,
-            _ => 16.0,
-        }
+        let tabs = match self.tabs(window) {
+            Some(Tabs::Bottom) => TAB_BAR,
+            _ => 0.0,
+        };
+        16.0 + tabs + self.edit_bar_height()
     }
 
     /// The top bar, `body` and the tabs, with the open sheet over the lower two.
@@ -91,6 +99,7 @@ impl CboardApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tabs = self.tabs(window);
+        let body = self.phone_body(p, body, tabs, cx);
         let page = div()
             .relative()
             .flex_1()
@@ -126,7 +135,7 @@ impl CboardApp {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(self.phone_top_bar(p, title, cx))
+                    .child(self.phone_top_bar(p, title, tabs, cx))
                     .children(banner)
                     .child(page),
             )
@@ -142,6 +151,7 @@ impl CboardApp {
         &self,
         p: crate::theme::Palette,
         title: Option<&str>,
+        tabs: Option<Tabs>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let place = match self.surface {
@@ -152,6 +162,11 @@ impl CboardApp {
                 .find(|page| Some(&page.id) == self.active_page_id.as_ref())
                 .map_or_else(|| "Canvas".to_owned(), |page| page.title.clone()),
             Surface::Graph => "Knowledge graph".to_owned(),
+            Surface::Settings if self.settings_page_open => SettingsSection::ALL
+                .iter()
+                .find(|(section, _)| *section == self.settings_section && has_page(*section))
+                .map_or("Settings", |(_, label)| label)
+                .to_owned(),
             other => other.label().to_owned(),
         };
         let shown = self.shown_sidebar();
@@ -220,32 +235,44 @@ impl CboardApp {
                             .child(place),
                     ),
             )
-            .when(self.surface.has_left_sidebar(), |this| {
-                this.child(
-                    button(
-                        "toggle-left-sidebar-btn",
-                        "List",
-                        Icon::new(IconName::PanelLeft),
-                        shown.left_open,
+            .when(
+                self.surface.has_left_sidebar() && !self.sheets_for_panels(),
+                |this| {
+                    this.child(
+                        button(
+                            "toggle-left-sidebar-btn",
+                            "List",
+                            Icon::new(IconName::PanelLeft),
+                            shown.left_open,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_left_sidebar(Some(window), cx);
+                        })),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_left_sidebar(Some(window), cx);
-                    })),
-                )
-            })
-            .when(self.surface.has_right_sidebar(), |this| {
-                this.child(
-                    button(
-                        "toggle-right-sidebar-btn",
-                        "Details",
-                        Icon::new(IconName::PanelRight),
-                        shown.right_open,
+                },
+            )
+            .when(
+                self.surface.has_right_sidebar() && !self.sheets_for_panels(),
+                |this| {
+                    this.child(
+                        button(
+                            "toggle-right-sidebar-btn",
+                            "Details",
+                            Icon::new(IconName::PanelRight),
+                            shown.right_open,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_right_sidebar(Some(window), cx);
+                        })),
                     )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_right_sidebar(Some(window), cx);
-                    })),
-                )
-            })
+                },
+            )
+            // On its side, a phone has no height to spare over the canvas.
+            .children(
+                (tabs == Some(Tabs::Left))
+                    .then(|| self.layers_chip(p, cx))
+                    .flatten(),
+            )
             .child(
                 button("phone-menu", menu, Icon::new(IconName::Menu), false)
                     .relative()
@@ -325,17 +352,30 @@ impl CboardApp {
         self.close_narrow_overlay(window, cx);
         // Also sends the on-screen keyboard away.
         self.focus_handle.focus(window, cx);
-        self.sheet = Some(Sheet::new(kind));
+        self.show_phone_sheet(kind, cx);
+    }
+
+    /// Puts a sheet in the place of the one that is open. One of the same kind keeps its height.
+    pub(super) fn show_phone_sheet(&mut self, kind: PhoneSheet, cx: &mut Context<Self>) {
+        let open = self.sheet.as_ref().map(|s| s.kind);
+        if open != Some(kind) {
+            self.close_phone_sheet(cx);
+            self.sheet = Some(match kind {
+                PhoneSheet::Node | PhoneSheet::Filters => Sheet::new(kind).without_shade(),
+                _ => Sheet::new(kind),
+            });
+        }
         cx.notify();
     }
 
     /// True when a sheet was open.
     pub(super) fn close_phone_sheet(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.sheet.take().is_some();
-        if open {
-            cx.notify();
-        }
-        open
+        let Some(sheet) = self.sheet.take() else {
+            return false;
+        };
+        self.phone_sheet_closed(sheet.kind, cx);
+        cx.notify();
+        true
     }
 
     fn phone_sheet(
@@ -346,7 +386,8 @@ impl CboardApp {
     ) -> Option<AnyElement> {
         let sheet = self.sheet.as_ref()?;
         let (title, body) = match sheet.kind {
-            PhoneSheet::Menu => ("Menu", self.phone_menu(p, cx)),
+            PhoneSheet::Menu => ("Menu".into(), self.phone_menu(p, cx)),
+            kind => self.phone_sheet_content(kind, p, cx)?,
         };
         let finger = gestures(cx, |this, gesture, _, cx| {
             let Some(sheet) = &mut this.sheet else {
@@ -361,7 +402,7 @@ impl CboardApp {
                 Gesture::DragCancel => sheet.cancel(),
                 Gesture::DragEnd(_) => {
                     if !sheet.release() {
-                        this.sheet = None;
+                        this.close_phone_sheet(cx);
                     }
                 }
                 _ => return false,
@@ -370,8 +411,9 @@ impl CboardApp {
             true
         });
         let app = cx.entity();
+        // A node's sheet leaves the graph in view beside it, also in a low window.
         Some(sheet.render(
-            low,
+            low && sheet.kind != PhoneSheet::Node,
             p,
             title,
             finger,
@@ -413,6 +455,18 @@ impl CboardApp {
         div()
             .flex()
             .flex_col()
+            .child(
+                row(
+                    "phone-menu-search",
+                    Icon::new(IconName::Search),
+                    "Search",
+                    "",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_phone_sheet(cx);
+                    this.open_palette(window, cx);
+                })),
+            )
             .children(update.map(|button| {
                 let icon = Icon::new(AssetIcon::RefreshCw).into_any_element();
                 menu_row(p, icon, "New version", "").child(div().flex_none().child(button))
@@ -537,7 +591,7 @@ impl CboardApp {
         } else if self.close_phone_sheet(cx) {
         } else if self.color_picker_target.is_some() {
             self.close_color_picker(Some(window), cx);
-        } else if self.close_narrow_overlay(window, cx) {
+        } else if self.close_narrow_overlay(window, cx) || self.close_settings_page(cx) {
         } else if self.surface == Surface::Settings {
             let to = match (&self.active_project_id, self.before_settings) {
                 (None, _) => Surface::Home,
@@ -548,6 +602,16 @@ impl CboardApp {
         } else if self.surface != Surface::Home {
             self.switch_surface(Surface::Home, Some(window), cx);
         }
+    }
+
+    /// A phone's page of Settings goes back to the list of them. True when one was open.
+    fn close_settings_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.surface == Surface::Settings && self.on_phone() && self.settings_page_open;
+        if open {
+            self.settings_page_open = false;
+            cx.notify();
+        }
+        open
     }
 
     /// False on the list of projects with nothing over it: the system then has the swipe.
