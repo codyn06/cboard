@@ -1,9 +1,11 @@
 use crate::{
     model::{filter_commands, CommandKind, PaletteCommand},
     palette_search::{self, SearchStatus},
-    shell_view::CboardApp,
+    shell_view::{phone_dialogs, CboardApp},
     theme::Palette,
+    touch_input::TARGET,
 };
+use gpui_kit::{accesskit::Role, assets::IconName as AssetIcon, prelude::FluentBuilder as _};
 use gpui_kit::{
     component::{
         input::{Input, InputState},
@@ -27,12 +29,19 @@ pub fn render_palette(
     query: &str,
     selected_idx: usize,
     results: &SearchStatus,
+    phone: bool,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let shown = filter_commands(&all, query);
     let rows = shown.len() + results.hits().len();
     let clamped_sel = selected_idx.min(rows.saturating_sub(1));
-    let found = palette_search::render(palette, results, clamped_sel.checked_sub(shown.len()), cx);
+    let found = palette_search::render(
+        palette,
+        results,
+        clamped_sel.checked_sub(shown.len()),
+        phone,
+        cx,
+    );
     let searching = !matches!(results, SearchStatus::Off);
 
     div()
@@ -46,8 +55,8 @@ pub fn render_palette(
         .flex_col()
         .justify_start()
         .items_center()
-        .pt(px(88.0))
-        .pb(px(12.0))
+        // The whole window on a phone.
+        .when(!phone, |this| this.pt(px(88.0)).pb(px(12.0)))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
@@ -57,15 +66,22 @@ pub fn render_palette(
         .child(
             div()
                 .id("palette-modal")
-                .w(px(540.0))
-                .max_w_full()
-                .max_h(px(440.0))
+                .test_support()
+                .map(|this| {
+                    if phone {
+                        this.size_full()
+                    } else {
+                        this.w(px(540.0))
+                            .max_w_full()
+                            .max_h(px(440.0))
+                            .rounded(px(12.0))
+                            .border_1()
+                            .border_color(palette.border_strong)
+                            .shadow_lg()
+                    }
+                })
                 .min_h_0()
-                .rounded(px(12.0))
                 .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border_strong)
-                .shadow_lg()
                 .flex()
                 .flex_col()
                 .overflow_hidden()
@@ -77,16 +93,43 @@ pub fn render_palette(
                         .p(px(12.0))
                         .border_b_1()
                         .border_color(palette.border)
+                        .flex()
+                        .items_center()
+                        .gap(px(4.0))
                         .child(
-                            Input::new(input)
-                                .id("palette-input")
-                                .aria_label("Command palette")
-                                .prefix(
-                                    Icon::new(IconName::Search)
-                                        .small()
-                                        .text_color(palette.text_3),
-                                ),
-                        ),
+                            div().flex_1().min_w_0().child(phone_dialogs::field(
+                                Input::new(input)
+                                    .id("palette-input")
+                                    .aria_label("Command palette")
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(palette.text_3),
+                                    ),
+                                phone,
+                            )),
+                        )
+                        // A phone has no Escape key.
+                        .when(phone, |this| {
+                            this.child(
+                                div()
+                                    .id("palette-close")
+                                    .test_support()
+                                    .role(Role::Button)
+                                    .aria_label("Close")
+                                    .flex_none()
+                                    .size(px(TARGET))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(10.0))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.close_palette(window, cx);
+                                    }))
+                                    .child(Icon::new(AssetIcon::X).text_color(palette.text_2)),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -172,6 +215,7 @@ pub fn render_palette(
                                         .items_center()
                                         .justify_between()
                                         .gap(px(10.0))
+                                        .when(phone, |this| this.flex_none().min_h(px(TARGET)))
                                         .on_click(cx.listener(move |this, _, window, cx| {
                                             this.execute_command_with_window(
                                                 kind.clone(),
@@ -194,7 +238,11 @@ pub fn render_palette(
                                                 ))
                                                 .child(
                                                     div()
-                                                        .text_size(px(13.0))
+                                                        .text_size(px(if phone {
+                                                            16.0
+                                                        } else {
+                                                            13.0
+                                                        }))
                                                         .text_color(if active {
                                                             palette.accent_text
                                                         } else {
@@ -206,9 +254,15 @@ pub fn render_palette(
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(11.0))
+                                                .flex_none()
+                                                .text_size(phone_dialogs::small_text(phone, 11.0))
                                                 .text_color(palette.text_3)
-                                                .child(format!("{} · {}", cmd.group, cmd.hint)),
+                                                // Hints name keys, which a phone has not.
+                                                .child(if phone {
+                                                    cmd.group.to_owned()
+                                                } else {
+                                                    format!("{} · {}", cmd.group, cmd.hint)
+                                                }),
                                         )
                                         .into_any_element()
                                 })

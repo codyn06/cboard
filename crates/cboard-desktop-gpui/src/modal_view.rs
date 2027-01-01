@@ -1,9 +1,13 @@
-use crate::{shell_view::CboardApp, theme::Palette};
+use crate::{
+    shell_view::{phone_dialogs, CboardApp},
+    theme::Palette,
+    touch_input::TARGET,
+};
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputState},
-        Disableable as _, Sizable as _,
+        Disableable as _,
     },
     div,
     prelude::FluentBuilder as _,
@@ -92,6 +96,7 @@ pub fn new_modal_input(window: &mut Window, cx: &mut Context<CboardApp>) -> Enti
     cx.new(|cx| InputState::new(window, cx).placeholder("Enter name…"))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn render_modal(
     p: Palette,
     modal: &AppModal,
@@ -99,6 +104,7 @@ pub fn render_modal(
     input_value: &str,
     busy: bool,
     error: Option<&str>,
+    phone: bool,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let (title, subtitle, confirm_label) = match modal {
@@ -179,16 +185,13 @@ pub fn render_modal(
     };
     let is_settings = settings_target.is_some();
 
-    div()
+    let shade = div()
         .id("modal-backdrop")
         .test_support()
         .absolute()
         .inset_0()
-        .bg(rgba(0x0000_0088))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.0))
+        .bg(rgba(0x0000_0088));
+    phone_dialogs::place(shade, phone)
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| {
@@ -196,22 +199,17 @@ pub fn render_modal(
             }),
         )
         .child(
-            div()
-                .id("modal-dialog")
-                .test_support()
-                .w(px(460.0))
-                .max_w_full()
+            phone_dialogs::frame(
+                div().id("modal-dialog").test_support(),
+                phone,
+                460.0,
+                22.0,
+                p,
+            )
                 // A tall dialog scrolls in a small window.
                 .max_h_full()
                 .overflow_y_scroll()
-                .p(px(22.0))
-                .rounded(px(12.0))
-                .bg(p.surface)
-                .border_1()
-                .border_color(if is_danger { p.danger } else { p.border_strong })
-                .shadow_lg()
-                .flex()
-                .flex_col()
+                .when(is_danger, |this| this.border_color(p.danger))
                 .gap(px(14.0))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| {
                     cx.stop_propagation();
@@ -230,13 +228,15 @@ pub fn render_modal(
                         .child(subtitle),
                 )
                 .when(modal.has_input() && !is_settings, |this| {
-                    this.child(Input::new(input).id("modal-input").aria_label(title))
+                    let field = Input::new(input).id("modal-input").aria_label(title);
+                    this.child(phone_dialogs::field(field, phone))
                 })
                 .when_some(settings_target, |this, (proj_id, proj_title, proj_archived)| {
                     let export = crate::shell_view::export_row(
                         p,
                         proj_id.clone(),
                         proj_title.clone(),
+                        phone,
                         cx,
                     );
                     let archive_id = proj_id.clone();
@@ -274,15 +274,20 @@ pub fn render_modal(
                                             .gap(px(8.0))
                                             .child(
                                                 div().flex_1().min_w_0().child(
-                                                    Input::new(input)
-                                                        .id("modal-input")
-                                                        .aria_label("Project Name"),
+                                                    phone_dialogs::field(
+                                                        Input::new(input)
+                                                            .id("modal-input")
+                                                            .aria_label("Project Name"),
+                                                        phone,
+                                                    ),
                                                 ),
                                             )
                                             .child(
-                                                Button::new("project-settings-rename-btn")
+                                                phone_dialogs::button(
+                                                    Button::new("project-settings-rename-btn"),
+                                                    phone,
+                                                )
                                                     .primary()
-                                                    .small()
                                                     .label(if busy { "Saving…" } else { "Save" })
                                                     .disabled(busy || !can_submit || !rename_changed)
                                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -323,7 +328,7 @@ pub fn render_modal(
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.5))
+                                                    .text_size(phone_dialogs::small_text(phone, 11.5))
                                                     .text_color(p.text_3)
                                                     .child(if proj_archived {
                                                         "Move back to active projects."
@@ -336,7 +341,8 @@ pub fn render_modal(
                                         div()
                                             .id("project-settings-restore-btn")
                                             .test_support()
-                                            .h(px(28.0))
+                                            .flex_none()
+                                            .h(px(if phone { TARGET } else { 28.0 }))
                                             .px(px(12.0))
                                             .rounded(px(6.0))
                                             .bg(p.surface_3)
@@ -367,7 +373,8 @@ pub fn render_modal(
                                         div()
                                             .id("project-settings-archive-btn")
                                             .test_support()
-                                            .h(px(28.0))
+                                            .flex_none()
+                                            .h(px(if phone { TARGET } else { 28.0 }))
                                             .px(px(12.0))
                                             .rounded(px(6.0))
                                             .bg(p.surface_3)
@@ -427,15 +434,17 @@ pub fn render_modal(
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.5))
+                                                    .text_size(phone_dialogs::small_text(phone, 11.5))
                                                     .text_color(p.text_3)
                                                     .child("Permanently remove project and scenes."),
                                             ),
                                     )
                                     .child(
-                                        Button::new("project-settings-delete-btn")
+                                        phone_dialogs::button(
+                                            Button::new("project-settings-delete-btn"),
+                                            phone,
+                                        )
                                             .danger()
-                                            .small()
                                             .label("Delete…")
                                             .disabled(busy)
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -476,6 +485,9 @@ pub fn render_modal(
                                     .py(px(4.0))
                                     .rounded(px(5.0))
                                     .cursor_pointer()
+                                    .when(phone, |this| {
+                                        this.min_h(px(TARGET)).flex().items_center()
+                                    })
                                     .bg(if is_public { p.accent_soft } else { p.surface })
                                     .border_1()
                                     .border_color(if is_public { p.accent } else { p.border })
@@ -513,9 +525,8 @@ pub fn render_modal(
                         .gap(px(8.0))
                         .when(is_settings, |this| {
                             this.child(
-                                Button::new("modal-close-btn")
+                                phone_dialogs::button(Button::new("modal-close-btn"), phone)
                                     .secondary()
-                                    .small()
                                     .label("Close")
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -525,9 +536,8 @@ pub fn render_modal(
                         })
                         .when(!is_settings, |this| {
                             this.child(
-                                Button::new("modal-cancel-btn")
+                                phone_dialogs::button(Button::new("modal-cancel-btn"), phone)
                                     .secondary()
-                                    .small()
                                     .label("Cancel")
                                     .disabled(busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -535,8 +545,8 @@ pub fn render_modal(
                                     })),
                             )
                             .child({
-                                let btn = Button::new("modal-confirm-btn")
-                                    .small()
+                                let btn =
+                                    phone_dialogs::button(Button::new("modal-confirm-btn"), phone)
                                     .label(if busy { "Working…" } else { confirm_label })
                                     .disabled(!can_submit);
                                 let btn = if is_danger {

@@ -23,6 +23,7 @@ pub(crate) fn export_row(
     p: Palette,
     id: String,
     title: String,
+    phone: bool,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     div()
@@ -51,15 +52,14 @@ pub(crate) fn export_row(
                 )
                 .child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(super::phone_dialogs::small_text(phone, 11.5))
                         .text_color(p.text_3)
                         .child("Everything in one file. The file is not encrypted."),
                 ),
         )
         .child(
-            Button::new("project-settings-export-btn")
+            super::phone_dialogs::button(Button::new("project-settings-export-btn"), phone)
                 .secondary()
-                .small()
                 .label("Export…")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.close_modal(Some(window), cx);
