@@ -4417,6 +4417,8 @@ impl CboardApp {
         err: &str,
         cx: &mut Context<Self>,
     ) {
+        // The delete may be what failed: Undo would then take back an older edit.
+        self.phone_canvas.forget_deleted();
         if let Some(history) = self.undo_histories.get_mut(page_id) {
             match kind {
                 WriteKind::Normal { .. } => {}

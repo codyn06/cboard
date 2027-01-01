@@ -249,10 +249,25 @@ pub(super) fn render(
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()
-                    .text_size(px(17.0))
-                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .text_color(p.text)
-                    .child(title),
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(17.0))
+                            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                            .text_color(p.text)
+                            .child(title),
+                    )
+                    .when(phone, |this| {
+                        this.child(phone_dialogs::close_button("restore-close", p).on_click(
+                            cx.listener(|this, _, window, cx| {
+                                this.close_restore_dialog(window, cx)
+                            }),
+                        ))
+                    }),
             )
             .child(body),
         )

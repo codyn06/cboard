@@ -4,9 +4,13 @@
 
 use crate::{theme::Palette, touch_input::TARGET};
 use gpui_kit::{
-    component::{button::Button, input::Input, Sizable as _},
+    accesskit::Role,
+    assets::IconName as AssetIcon,
+    component::{button::Button, input::Input, Icon, Sizable as _},
+    div,
     prelude::FluentBuilder,
-    px, Styled,
+    px, InteractiveElement as _, IntoElement, ParentElement as _, StatefulInteractiveElement,
+    Styled, TestSupportExt as _,
 };
 
 /// Left clear above a sheet, for the top bar.
@@ -76,4 +80,24 @@ pub(crate) fn field(input: Input, phone: bool) -> Input {
 /// Small print, which on a phone is at least 12 px.
 pub(crate) fn small_text(phone: bool, size: f32) -> gpui_kit::Pixels {
     px(if phone { size.max(12.0) } else { size })
+}
+
+/// For a sheet or page that nothing else on it closes: a phone has no Escape key.
+pub(crate) fn close_button(
+    id: &'static str,
+    p: Palette,
+) -> impl StatefulInteractiveElement + IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .role(Role::Button)
+        .aria_label("Close")
+        .flex_none()
+        .size(px(TARGET))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(10.0))
+        .cursor_pointer()
+        .child(Icon::new(AssetIcon::X).text_color(p.text_2))
 }

@@ -273,9 +273,11 @@ impl CboardApp {
     }
 
     fn phone_delete(&mut self, cx: &mut Context<Self>) {
+        let going = self.selected_layers.clone();
         self.delete_selected_layers(cx);
-        // Nothing left the selection when the delete was refused.
-        if !self.selected_layers.is_empty() {
+        // A delete that was refused leaves them on the page.
+        let scene = self.scene.as_ref();
+        if scene.is_none_or(|s| going.iter().any(|id| s.get(id).is_some())) {
             return;
         }
         // The inspector, the layer list and the canvas hear of it.
@@ -694,4 +696,103 @@ fn row(
         .child(div().text_size(px(12.0)).text_color(p.text_3).child(note))
         .on_click(open)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{DesignPage, SceneNode, SceneResponse};
+    use gpui_kit::{base::Root, size, test::TestWindowExt as _, TestAppContext};
+
+    /// A phone's canvas with `boxes` layers, all of them selected.
+    fn app(cx: &mut TestAppContext, boxes: usize) -> Entity<CboardApp> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            register_keybindings(cx);
+        });
+        let mut app = None;
+        let window = cx.open_window(size(px(390.0), px(844.0)), |window, cx| {
+            let config = LaunchConfig {
+                server_url: "http://127.0.0.1:1".into(),
+                ..LaunchConfig::default()
+            };
+            let view = cx.new(|cx| CboardApp::new(config, false, window, cx));
+            app = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let app = app.unwrap();
+        let ids: Vec<String> = (0..boxes).map(|i| format!("box-{i}")).collect();
+        let node = |(i, id): (usize, &String)| SceneNode {
+            id: id.clone(),
+            kind: "Frame".into(),
+            parent: Some("page-1".into()),
+            position: i as i64,
+            title: id.clone(),
+            text: String::new(),
+            meta: json!({"x": 0.0, "y": 0.0, "w": 20.0, "h": 20.0}),
+        };
+        let scene = SceneResponse {
+            styles: Default::default(),
+            nodes: ids.iter().enumerate().map(node).collect(),
+            truncated: false,
+            canvases: vec!["page-1".into()],
+            designs: vec!["page-1".into()],
+            design_pages: vec![DesignPage {
+                id: "page-1".into(),
+                title: "One".into(),
+            }],
+            revision: None,
+        };
+        let project = ProjectEntry {
+            id: "p1".into(),
+            title: "P".into(),
+            visibility: "private".into(),
+            owner_id: "u-local".into(),
+            ..ProjectEntry::default()
+        };
+        app.update(cx, |a, cx| {
+            a.seed_for_test(vec![project], Some("p1".into()), Some(scene), cx);
+        });
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        app.update(cx, |a, cx| a.select_layers(ids, false, cx));
+        app
+    }
+
+    /// Its Undo would take back an edit made before.
+    #[gpui_kit::test]
+    fn a_delete_that_failed_later_offers_no_undo(cx: &mut TestAppContext) {
+        let app = app(cx, 1);
+        app.update(cx, |a, cx| {
+            a.phone_delete(cx);
+            assert!(a.phone_canvas.deleted.is_some());
+            a.in_flight_write = Some(99);
+            let failed = AppEvent::SceneOpsCompleted {
+                write_id: 99,
+                project_id: "p1".into(),
+                page_id: "page-1".into(),
+                ops: Vec::new(),
+                kind: WriteKind::Normal {
+                    pending: None,
+                    nudge_group: None,
+                    enter_inline_text: false,
+                    select_created: false,
+                },
+                optimistically_applied: false,
+                result: Err("lost".into()),
+            };
+            a.handle_event(failed, cx);
+            assert!(a.phone_canvas.deleted.is_none());
+        });
+    }
+
+    #[gpui_kit::test]
+    fn a_delete_too_large_for_one_write_offers_no_undo(cx: &mut TestAppContext) {
+        let app = app(cx, MAX_OPS_PER_CALL + 1);
+        app.update(cx, |a, cx| {
+            a.phone_delete(cx);
+            assert!(a.scene.as_ref().unwrap().get("box-0").is_some());
+            assert!(a.phone_canvas.deleted.is_none());
+        });
+    }
 }

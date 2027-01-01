@@ -350,6 +350,10 @@ fn the_restore_dialog_is_a_sheet_above_the_keyboard(cx: &mut TestAppContext) {
         whole(cx, &ui, &["restore-copy-0"], width);
         touchable(cx, &ui, &["restore-copy-0"]);
         above_keyboard(cx, &ui, &["restore-copy-0"], height);
+        touchable(cx, &ui, &["restore-close"]);
+        click(cx, &ui, "restore-close");
+        assert!(find(cx, &ui, "restore-dialog").is_none());
+        act(cx, &ui, |a, window, cx| a.open_restore_dialog(window, cx));
         click(cx, &ui, "restore-copy-0");
         let ids = ["restore-back", "restore-confirm"];
         whole(cx, &ui, &ids, width);

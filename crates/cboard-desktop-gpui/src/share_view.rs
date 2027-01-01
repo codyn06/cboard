@@ -5,15 +5,12 @@ use crate::{
     model::format_activity_label,
     shell_view::{phone_dialogs, CboardApp},
     theme::Palette,
-    touch_input::TARGET,
 };
 use gpui_kit::{
-    accesskit::Role,
-    assets::IconName as AssetIcon,
     component::{
         button::{Button, ButtonVariants as _},
         input::{Input, InputState},
-        Disableable as _, Icon, Sizable as _,
+        Disableable as _, Sizable as _,
     },
     div,
     prelude::FluentBuilder as _,
@@ -566,20 +563,8 @@ pub fn render_share(
     // On a phone the fields come first, to stay above the keyboard, and the sheet has a close
     // button at its top.
     let dialog = if phone {
-        let close = div()
-            .id("share-sheet-close")
-            .test_support()
-            .role(Role::Button)
-            .aria_label("Close")
-            .flex_none()
-            .size(px(TARGET))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(10.0))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.close_share(cx)))
-            .child(Icon::new(AssetIcon::X).text_color(p.text_2));
+        let close = phone_dialogs::close_button("share-sheet-close", p)
+            .on_click(cx.listener(|this, _, _, cx| this.close_share(cx)));
         dialog
             .child(
                 div()

@@ -5,7 +5,7 @@ use crate::{
     theme::Palette,
     touch_input::TARGET,
 };
-use gpui_kit::{accesskit::Role, assets::IconName as AssetIcon, prelude::FluentBuilder as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
         input::{Input, InputState},
@@ -109,25 +109,13 @@ pub fn render_palette(
                                 phone,
                             )),
                         )
-                        // A phone has no Escape key.
                         .when(phone, |this| {
                             this.child(
-                                div()
-                                    .id("palette-close")
-                                    .test_support()
-                                    .role(Role::Button)
-                                    .aria_label("Close")
-                                    .flex_none()
-                                    .size(px(TARGET))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(10.0))
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, window, cx| {
+                                phone_dialogs::close_button("palette-close", palette).on_click(
+                                    cx.listener(|this, _, window, cx| {
                                         this.close_palette(window, cx);
-                                    }))
-                                    .child(Icon::new(AssetIcon::X).text_color(palette.text_2)),
+                                    }),
+                                ),
                             )
                         }),
                 )
