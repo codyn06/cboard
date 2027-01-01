@@ -2,6 +2,24 @@
 //! Authorization is the caller's: functions take the already-decided inputs (actor id, scopes,
 //! `read_context`, `can_publish`), exactly the values the Node access service produced.
 
+/// Shares a long list of comparisons out to the named tests, which then run side by side. Each test
+/// calls `$compare` with `(group, groups)` and takes every `groups`-th entry, from `group` on. One
+/// list of names makes both the tests and the groups, so none can be left out.
+#[cfg(test)]
+macro_rules! shared_out {
+    ($compare:expr; $($test:ident)*) => {
+        const TESTS: &[&str] = &[$(stringify!($test)),*];
+
+        $(
+            #[test]
+            fn $test() {
+                let group = TESTS.iter().position(|t| *t == stringify!($test)).unwrap();
+                $compare((group, TESTS.len()));
+            }
+        )*
+    };
+}
+
 pub mod changes;
 pub mod clean;
 pub mod contributions;
