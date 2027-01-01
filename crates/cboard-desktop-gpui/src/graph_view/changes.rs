@@ -244,6 +244,7 @@ impl GraphView {
     fn open_changes(&mut self, narrow: bool, cx: &mut Context<Self>) {
         self.changes.open = true;
         self.changes.baseline = self.changes.seen;
+        cx.emit(super::GraphSheetWanted::Close);
         if narrow {
             self.drawer_open = false;
         }
@@ -285,6 +286,7 @@ impl GraphView {
                     .small()
                     .outline()
                     .bg(p.surface)
+                    .map(|b| crate::touch_input::sized(b, self.phone))
                     .label("Changes")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.close_changes(cx) {
@@ -301,7 +303,7 @@ impl GraphView {
                         .rounded_full()
                         .bg(p.accent)
                         .text_color(p.on_accent)
-                        .text_size(px(11.))
+                        .text_size(self.small(11.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(count),
                 )
@@ -323,7 +325,7 @@ impl GraphView {
         };
         // Clear of the revision chip and the zoom buttons below.
         let height = if stage_h > 0. {
-            (stage_h - 56. - 100.).max(160.)
+            (stage_h - if self.phone { 168. } else { 156. }).max(160.)
         } else {
             480.
         };
@@ -411,7 +413,7 @@ impl GraphView {
                         .items_center()
                         .justify_between()
                         .gap(px(6.))
-                        .text_size(px(11.))
+                        .text_size(self.small(11.))
                         .text_color(p.text_2)
                         .child(div().min_w_0().truncate().child(head))
                         .when(self.changes.new_since(entry), |el| {
@@ -461,7 +463,7 @@ impl GraphView {
                                     div()
                                         .w_full()
                                         .truncate()
-                                        .text_size(px(11.))
+                                        .text_size(self.small(11.))
                                         .text_color(p.text_3)
                                         .child(what),
                                 )
@@ -471,7 +473,7 @@ impl GraphView {
                                             .w_full()
                                             .whitespace_normal()
                                             .line_clamp(3)
-                                            .text_size(px(11.5))
+                                            .text_size(self.small(11.5))
                                             .text_color(p.text_2)
                                             .child(format!("Why: {reason}")),
                                     )
@@ -491,7 +493,7 @@ impl GraphView {
                 block = block.child(
                     div()
                         .px(px(4.))
-                        .text_size(px(11.))
+                        .text_size(self.small(11.))
                         .text_color(p.text_3)
                         .child(format!("and {} more", entry.more)),
                 );
@@ -526,7 +528,7 @@ impl GraphView {
             .id("graph-changes")
             .test_support()
             .absolute()
-            .top(px(56.))
+            .top(px(if self.phone { 68. } else { 56. }))
             .left(px(16.))
             .w(px(width))
             .max_h(px(height))
@@ -560,6 +562,7 @@ impl GraphView {
                         Button::new("graph-changes-close")
                             .xsmall()
                             .ghost()
+                            .map(|b| crate::touch_input::sized(b, self.phone))
                             .label("Close")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.close_changes(cx);

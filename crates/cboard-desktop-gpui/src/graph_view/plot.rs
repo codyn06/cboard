@@ -16,11 +16,13 @@ use gpui_kit::{
         button::{Button, ButtonVariants as _},
         Icon, Sizable as _,
     },
-    div, fill, font, point, px, quad, size, App, BorderStyle, Bounds, ContentMask, Context,
-    CursorStyle, DispatchPhase, EventEmitter, Hsla, InteractiveElement as _, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, PathBuilder, PinchEvent,
-    Pixels, Point, Render, ScrollDelta, ScrollEvent, ScrollSource, StatefulInteractiveElement as _,
-    Styled as _, Task, TextAlign, TextRun, Window,
+    div, fill, font, point,
+    prelude::FluentBuilder as _,
+    px, quad, size, App, BorderStyle, Bounds, ContentMask, Context, CursorStyle, DispatchPhase,
+    EventEmitter, Hsla, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    MouseMoveEvent, ParentElement as _, PathBuilder, PinchEvent, Pixels, Point, Render,
+    ScrollDelta, ScrollEvent, ScrollSource, StatefulInteractiveElement as _, Styled as _, Task,
+    TextAlign, TextRun, Window,
 };
 use std::{
     cell::Cell,
@@ -136,6 +138,8 @@ pub(super) struct Plot {
     neighbors: HashSet<usize>,
     focus: Option<usize>,
     pub mode: AppThemeMode,
+    /// The zoom buttons are then at the top, clear of the sheet over the lower half.
+    pub(super) phone: bool,
 }
 impl EventEmitter<Pick> for Plot {}
 impl Plot {
@@ -161,6 +165,7 @@ impl Plot {
             neighbors: HashSet::new(),
             focus: None,
             mode,
+            phone: false,
         }
     }
     /// A layout for the shown nodes is being computed in the background.
@@ -525,6 +530,17 @@ impl Plot {
             *camera = self.camera;
         }
     }
+    #[cfg(any(test, feature = "test-seams"))]
+    pub(super) fn node_at(&self, id: &str) -> Option<Point<Pixels>> {
+        if self.unshown() {
+            return None;
+        }
+        let at = self
+            .camera
+            .world_to_screen(self.layout.pos[self.layout.index_of(id)?]);
+        Some(self.bounds.get().origin + point(px(at.x as f32), px(at.y as f32)))
+    }
+
     fn local(&self, p: Point<Pixels>) -> World {
         let v = p - self.bounds.get().origin;
         World::new(f32::from(v.x).into(), f32::from(v.y).into())
@@ -1260,6 +1276,8 @@ impl Render for Plot {
             claims
         });
         let controls = self.controls.clone();
+        let phone = self.phone;
+        let sized = move |b: Button| crate::touch_input::sized(b, phone);
         div()
             .relative()
             .size_full()
@@ -1269,7 +1287,13 @@ impl Render for Plot {
                 div()
                     .id("graph-zoom-controls")
                     .absolute()
-                    .bottom(px(16.))
+                    .map(|this| {
+                        if phone {
+                            this.top(px(68.))
+                        } else {
+                            this.bottom(px(16.))
+                        }
+                    })
                     .right(px(16.))
                     .p(px(4.))
                     .rounded(px(10.))
@@ -1292,6 +1316,7 @@ impl Render for Plot {
                     )
                     .child(
                         Button::new("graph-zoom-out")
+                            .map(sized)
                             .small()
                             .ghost()
                             .icon(Icon::new(AssetIcon::Minus))
@@ -1303,6 +1328,7 @@ impl Render for Plot {
                     )
                     .child(
                         Button::new("graph-zoom-reset")
+                            .map(sized)
                             .small()
                             .ghost()
                             .label(format!("{zoom}%"))
@@ -1314,6 +1340,7 @@ impl Render for Plot {
                     )
                     .child(
                         Button::new("graph-zoom-in")
+                            .map(sized)
                             .small()
                             .ghost()
                             .icon(Icon::new(AssetIcon::Plus))
@@ -1326,6 +1353,7 @@ impl Render for Plot {
                     .child(div().w(px(1.)).h(px(16.)).mx(px(2.)).bg(p.border))
                     .child(
                         Button::new("graph-fit")
+                            .map(sized)
                             .small()
                             .ghost()
                             .label("Fit")
