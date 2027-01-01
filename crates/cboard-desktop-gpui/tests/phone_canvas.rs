@@ -560,6 +560,10 @@ fn graph_zoom(cx: &mut TestAppContext, ui: &Ui) -> f64 {
     cx.read(|cx| ui.app.read(cx).graph_camera_for_test(cx).unwrap().zoom())
 }
 
+fn graph_selected(cx: &mut TestAppContext, ui: &Ui) -> Option<String> {
+    cx.read(|cx| ui.app.read(cx).graph_selection_for_test(cx))
+}
+
 fn tap(cx: &mut TestAppContext, ui: &Ui, at: (f32, f32)) {
     finger(cx, ui, &[at, at]);
 }
@@ -636,11 +640,13 @@ fn the_filters_open_in_a_sheet_and_there_is_one_sheet_at_a_time(cx: &mut TestApp
         assert!(find(cx, &ui, "graph-inspector").is_none(), "one sheet");
         press(cx, &ui, "escape");
         assert!(find(cx, &ui, "sheet").is_none());
+        assert_eq!(graph_selected(cx, &ui), None, "no node without its sheet");
         tap(cx, &ui, node);
         click(cx, &ui, "phone-menu");
         assert!(find(cx, &ui, "phone-menu-settings").is_some());
         assert!(find(cx, &ui, "graph-inspector").is_none(), "one sheet");
         press(cx, &ui, "escape");
+        assert_eq!(graph_selected(cx, &ui), None, "no node without its sheet");
         tap(cx, &ui, node);
         click(cx, &ui, "graph-changes-open");
         assert!(find(cx, &ui, "sheet").is_none(), "not under the changes");
@@ -652,6 +658,29 @@ fn the_filters_open_in_a_sheet_and_there_is_one_sheet_at_a_time(cx: &mut TestApp
         assert!(find(cx, &ui, "sheet").is_none());
         assert_eq!(surface(cx, &ui), Surface::Graph);
     }
+}
+
+#[gpui_kit::test]
+fn a_node_that_stays_selected_gets_its_sheet_back(cx: &mut TestAppContext) {
+    let ui = graph(cx, 1400.0, 700.0);
+    let node = node_at(cx, &ui, "a");
+    tap(cx, &ui, node);
+    assert_eq!(graph_selected(cx, &ui).as_deref(), Some("a"));
+    for (width, height) in [(390.0, 844.0), (1400.0, 700.0), (390.0, 844.0)] {
+        resize_to(cx, &ui, width, height);
+        assert!(find(cx, &ui, "graph-inspector").is_some(), "{width}");
+        assert_eq!(find(cx, &ui, "sheet").is_some(), width < 400.0, "{width}");
+    }
+    go(cx, &ui, Surface::Canvas);
+    assert!(find(cx, &ui, "sheet").is_none());
+    go(cx, &ui, Surface::Graph);
+    assert!(find(cx, &ui, "graph-inspector").is_some());
+
+    // Closed for good.
+    click(cx, &ui, "sheet-close");
+    frame(cx, &ui);
+    assert!(find(cx, &ui, "sheet").is_none());
+    assert_eq!(graph_selected(cx, &ui), None);
 }
 
 #[gpui_kit::test]

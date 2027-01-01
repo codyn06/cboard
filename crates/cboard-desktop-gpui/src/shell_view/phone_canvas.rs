@@ -6,7 +6,6 @@ use crate::{
     color_picker::{parse_hex_color, CURATED_SWATCHES},
     graph_view::GraphSheetWanted,
     narrow::SizeClass,
-    sheet::Sheet,
     touch_input::TARGET,
 };
 use gpui_kit::{accesskit::Role, uniform_list, ClickEvent, SharedString, UniformListScrollHandle};
@@ -607,11 +606,15 @@ impl CboardApp {
                 return;
             }
         };
-        // Another node keeps the height the sheet has.
-        if open != Some(kind) {
-            self.sheet = Some(Sheet::new(kind).without_shade());
+        self.show_phone_sheet(kind, cx);
+    }
+
+    /// A node that was selected in a wider window, or before another tab was open, has its sheet.
+    pub(super) fn keep_node_sheet(&mut self, cx: &mut Context<Self>) {
+        let selected = |g: &Entity<GraphView>| g.read(cx).has_selection();
+        if self.on_phone() && self.sheet.is_none() && self.graph.as_ref().is_some_and(selected) {
+            self.show_phone_sheet(PhoneSheet::Node, cx);
         }
-        cx.notify();
     }
 
     /// The Graph tab must show, with a client.
@@ -759,6 +762,24 @@ mod tests {
         app
     }
 
+    /// The end of write 99, which has nothing for the history.
+    fn written(result: Result<SceneOpsReply, String>) -> AppEvent {
+        AppEvent::SceneOpsCompleted {
+            write_id: 99,
+            project_id: "p1".into(),
+            page_id: "page-1".into(),
+            ops: Vec::new(),
+            kind: WriteKind::Normal {
+                pending: None,
+                nudge_group: None,
+                enter_inline_text: false,
+                select_created: false,
+            },
+            optimistically_applied: false,
+            result,
+        }
+    }
+
     /// Its Undo would take back an edit made before.
     #[gpui_kit::test]
     fn a_delete_that_failed_later_offers_no_undo(cx: &mut TestAppContext) {
@@ -767,21 +788,19 @@ mod tests {
             a.phone_delete(cx);
             assert!(a.phone_canvas.deleted.is_some());
             a.in_flight_write = Some(99);
-            let failed = AppEvent::SceneOpsCompleted {
-                write_id: 99,
-                project_id: "p1".into(),
-                page_id: "page-1".into(),
-                ops: Vec::new(),
-                kind: WriteKind::Normal {
-                    pending: None,
-                    nudge_group: None,
-                    enter_inline_text: false,
-                    select_created: false,
-                },
-                optimistically_applied: false,
-                result: Err("lost".into()),
-            };
-            a.handle_event(failed, cx);
+            a.handle_event(written(Err("lost".into())), cx);
+            assert!(a.phone_canvas.deleted.is_none());
+        });
+    }
+
+    /// So it is for a page left before its write began, and for one the history cannot hold.
+    #[gpui_kit::test]
+    fn a_delete_the_history_does_not_hold_offers_no_undo(cx: &mut TestAppContext) {
+        let app = app(cx, 1);
+        app.update(cx, |a, cx| {
+            a.phone_delete(cx);
+            a.in_flight_write = Some(99);
+            a.handle_event(written(Ok(Default::default())), cx);
             assert!(a.phone_canvas.deleted.is_none());
         });
     }

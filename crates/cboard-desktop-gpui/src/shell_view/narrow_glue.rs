@@ -27,7 +27,6 @@ impl CboardApp {
         if class != SizeClass::Phone {
             self.sheet = None;
         }
-        self.follow_phone(class == SizeClass::Phone, window, cx);
         // A value typed in the inspector is kept when the new layout does not show it.
         let typing = self.surface == Surface::Canvas
             && self.inspector.read(cx).is_any_input_focused(window, cx);
@@ -39,6 +38,8 @@ impl CboardApp {
             }
             self.sync_sidebar_entities(cx);
         }
+        // After `resize`: it asks which class the window has now.
+        self.follow_phone(class == SizeClass::Phone, window, cx);
     }
 
     /// Opens or closes a panel over the page. False in a wide window, where the caller changes

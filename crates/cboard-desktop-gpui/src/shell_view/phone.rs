@@ -352,10 +352,19 @@ impl CboardApp {
         self.close_narrow_overlay(window, cx);
         // Also sends the on-screen keyboard away.
         self.focus_handle.focus(window, cx);
-        self.sheet = Some(match kind {
-            PhoneSheet::Node | PhoneSheet::Filters => Sheet::new(kind).without_shade(),
-            _ => Sheet::new(kind),
-        });
+        self.show_phone_sheet(kind, cx);
+    }
+
+    /// Puts a sheet in the place of the one that is open. One of the same kind keeps its height.
+    pub(super) fn show_phone_sheet(&mut self, kind: PhoneSheet, cx: &mut Context<Self>) {
+        let open = self.sheet.as_ref().map(|s| s.kind);
+        if open != Some(kind) {
+            self.close_phone_sheet(cx);
+            self.sheet = Some(match kind {
+                PhoneSheet::Node | PhoneSheet::Filters => Sheet::new(kind).without_shade(),
+                _ => Sheet::new(kind),
+            });
+        }
         cx.notify();
     }
 

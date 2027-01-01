@@ -4343,6 +4343,10 @@ impl CboardApp {
         let mut new_selection: Option<Vec<String>> = None;
         let mut inline_text_id: Option<String> = None;
         self.edit_refused = false;
+        if matches!(kind, WriteKind::Normal { pending: None, .. }) {
+            // The history does not hold this edit: Undo would take back an older one.
+            self.phone_canvas.forget_deleted();
+        }
 
         match kind {
             WriteKind::Normal {
@@ -4366,6 +4370,7 @@ impl CboardApp {
                     }
                     let history = self.undo_histories.entry(page_id.to_owned()).or_default();
                     if let Err(e) = history.record(p, created) {
+                        self.phone_canvas.forget_deleted();
                         self.toast(ToastKind::Warn, format!("Undo record failed: {e}"), cx);
                     }
                 }
@@ -5784,6 +5789,7 @@ impl Render for CboardApp {
                             g.jump(id, cx);
                         }
                     });
+                    self.keep_node_sheet(cx);
                 }
                 // Only for the Workspace tab: made while My documents shows, it would be dropped and
                 // made again on every frame.
