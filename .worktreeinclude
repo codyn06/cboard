@@ -2,3 +2,4 @@
 .claude/settings.local.json
 .agents/hooks.json
 .agents/hooks/cboard-guard.mjs
+rust-toolchain.toml
