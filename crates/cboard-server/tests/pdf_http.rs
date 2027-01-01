@@ -384,6 +384,16 @@ mod with_pdf {
         assert!(one.cached_page("a", 1, 100).is_some());
         assert_eq!((one.renders(), one.page_hits()), (2, 2));
     }
+    /// The cache counts a PNG by its length, so spare room would be memory beyond the budget.
+    #[tokio::test]
+    async fn a_cached_page_holds_no_spare_room() {
+        let doc = Arc::new(srv::parse(Arc::new(tiny_pdf(&[(612.0, 792.0)]))).unwrap());
+        let svc = PdfService::default();
+        svc.set_timeout(LONG);
+        let png = svc.render("a", doc, 0, 200).await.unwrap();
+        assert_eq!(png.capacity(), png.len());
+    }
+
     #[tokio::test]
     async fn the_caches_are_freed_only_after_an_idle_time() {
         let doc = Arc::new(srv::parse(Arc::new(tiny_pdf(&[(100.0, 100.0)]))).unwrap());

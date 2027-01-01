@@ -16,7 +16,8 @@ pub const MAX_IMPORT_PAGES: usize = cboard_core::scene::MAX_OPS_PER_CALL - 2;
 pub const MAX_SIDE_PT: f64 = 14_400.0;
 /// Largest rendered side in pixels.
 pub const MAX_PX: f64 = 4096.0;
-/// Byte budget of the rendered-page cache.
+/// Byte budget of the rendered-page cache. Kept beside the app's cache (#457): PNGs are 9-15x
+/// smaller than decoded pages, and a hit takes under 1 ms against 12-35 ms to draw a page again.
 pub const PAGE_CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// Parsed documents kept in memory, and their byte budget (each holds its whole file).
 pub const DOC_CACHE_ENTRIES: usize = 8;
@@ -451,9 +452,12 @@ mod service {
                 bg_color: hayro::vello_cpu::color::palette::css::WHITE,
             },
         );
-        pixmap
+        let mut png = pixmap
             .into_png()
-            .map_err(|e| PdfError::Invalid(format!("PNG encoding failed: {e}")))
+            .map_err(|e| PdfError::Invalid(format!("PNG encoding failed: {e}")))?;
+        // The encoder leaves up to as much room again, which the cache budget would not count.
+        png.shrink_to_fit();
+        Ok(png)
     }
 }
 
