@@ -1,7 +1,7 @@
 //! Settings > Database copies > Restore a copy: the list, then the question. Arrows and Enter
 //! choose; Escape closes.
 
-use super::CboardApp;
+use super::{phone_dialogs, CboardApp};
 use crate::{
     restore::{self, date_text},
     runtime::{
@@ -9,12 +9,10 @@ use crate::{
         copies::{self, CopyInfo, Kind},
     },
     theme::Palette,
+    touch_input::TARGET,
 };
 use gpui_kit::{
-    component::{
-        button::{Button, ButtonVariants as _},
-        Sizable as _,
-    },
+    component::button::{Button, ButtonVariants as _},
     div,
     prelude::FluentBuilder as _,
     px, rgba, AnyElement, Context, FocusHandle, InteractiveElement as _, IntoElement as _,
@@ -132,6 +130,7 @@ impl CboardApp {
 pub(super) fn render(
     p: Palette,
     dialog: &RestoreDialog,
+    phone: bool,
     cx: &mut Context<CboardApp>,
 ) -> AnyElement {
     let asked = dialog
@@ -165,8 +164,7 @@ pub(super) fn render(
                             .justify_end()
                             .gap(px(8.0))
                             .child(
-                                Button::new("restore-back")
-                                    .small()
+                                phone_dialogs::button(Button::new("restore-back"), phone)
                                     .label("Back")
                                     .map(|b| if on_restore { b.ghost() } else { b.secondary() })
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -174,8 +172,7 @@ pub(super) fn render(
                                     })),
                             )
                             .child(
-                                Button::new("restore-confirm")
-                                    .small()
+                                phone_dialogs::button(Button::new("restore-confirm"), phone)
                                     .label("Restore and restart")
                                     .map(|b| if on_restore { b.danger() } else { b.ghost() })
                                     .on_click(cx.listener(|this, _, window, cx| {
@@ -191,8 +188,8 @@ pub(super) fn render(
             None => div().child(
                 div()
                     .id("restore-list")
-                    .max_h(px(260.0))
-                    .overflow_y_scroll()
+                    // On a phone the whole sheet scrolls.
+                    .when(!phone, |this| this.max_h(px(260.0)).overflow_y_scroll())
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
@@ -203,6 +200,7 @@ pub(super) fn render(
                             .test_support()
                             .aria_label(row_text(copy))
                             .flex_none()
+                            .when(phone, |this| this.min_h(px(TARGET)))
                             .px(px(10.0))
                             .py(px(7.0))
                             .rounded(px(6.0))
@@ -225,46 +223,38 @@ pub(super) fn render(
             ),
         };
 
-    div()
+    let shade = div()
         .id("restore-backdrop")
         .absolute()
         .inset_0()
-        .bg(rgba(0x0000_0088))
-        .flex()
-        .items_center()
-        .justify_center()
-        .p(px(24.0))
+        .bg(rgba(0x0000_0088));
+    phone_dialogs::place(shade, phone)
         .occlude()
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, window, cx| this.close_restore_dialog(window, cx)),
         )
         .child(
-            div()
-                .id("restore-dialog")
-                .test_support()
-                .track_focus(&dialog.focus)
-                .on_key_down(cx.listener(CboardApp::restore_key))
-                .w(px(460.0))
-                .max_w_full()
-                .p(px(22.0))
-                .rounded(px(12.0))
-                .bg(p.surface)
-                .border_1()
-                .border_color(p.border_strong)
-                .shadow_lg()
-                .flex()
-                .flex_col()
-                .gap(px(14.0))
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .child(
-                    div()
-                        .text_size(px(17.0))
-                        .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                        .text_color(p.text)
-                        .child(title),
-                )
-                .child(body),
+            phone_dialogs::frame(
+                div().id("restore-dialog").test_support(),
+                phone,
+                460.0,
+                22.0,
+                p,
+            )
+            .when(phone, |this| this.overflow_y_scroll())
+            .track_focus(&dialog.focus)
+            .on_key_down(cx.listener(CboardApp::restore_key))
+            .gap(px(14.0))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .text_size(px(17.0))
+                    .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+                    .text_color(p.text)
+                    .child(title),
+            )
+            .child(body),
         )
         .into_any_element()
 }

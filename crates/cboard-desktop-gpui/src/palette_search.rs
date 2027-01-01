@@ -1,6 +1,11 @@
 //! What the palette finds in the open project (#431): the request, its hits and their rows.
 
-use crate::{api::ApiClient, shell_view::CboardApp, shell_view::Destination, theme::Palette};
+use crate::{
+    api::ApiClient,
+    shell_view::Destination,
+    shell_view::{phone_dialogs::small_text, CboardApp},
+    theme::Palette,
+};
 use gpui_kit::{
     div, px, AnyElement, Context, FontWeight, HighlightStyle, InteractiveElement as _,
     IntoElement as _, ParentElement as _, StatefulInteractiveElement as _, Styled as _, StyledText,
@@ -139,6 +144,7 @@ pub fn render(
     palette: Palette,
     status: &SearchStatus,
     selected: Option<usize>,
+    phone: bool,
     cx: &mut Context<CboardApp>,
 ) -> Vec<AnyElement> {
     match status {
@@ -161,21 +167,27 @@ pub fn render(
                             .px(px(10.0))
                             .pt(px(8.0))
                             .flex_shrink_0()
-                            .text_size(px(11.0))
+                            .text_size(small_text(phone, 11.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(palette.text_3)
                             .child(hit.group.label())
                             .into_any_element(),
                     );
                 }
-                rows.push(row(palette, hit, selected == Some(i), cx));
+                rows.push(row(palette, hit, selected == Some(i), phone, cx));
             }
             rows
         }
     }
 }
 
-fn row(palette: Palette, hit: &SearchHit, active: bool, cx: &mut Context<CboardApp>) -> AnyElement {
+fn row(
+    palette: Palette,
+    hit: &SearchHit,
+    active: bool,
+    phone: bool,
+    cx: &mut Context<CboardApp>,
+) -> AnyElement {
     let s = &hit.snippet;
     let text = format!("{}{}{}", s.before, s.mark, s.after);
     let mark = s.before.len()..s.before.len() + s.mark.len();
@@ -222,7 +234,7 @@ fn row(palette: Palette, hit: &SearchHit, active: bool, cx: &mut Context<CboardA
                 .child(
                     div()
                         .flex_shrink_0()
-                        .text_size(px(11.0))
+                        .text_size(small_text(phone, 11.0))
                         .text_color(palette.text_3)
                         .child(hit.node_type.clone().unwrap_or_default()),
                 ),

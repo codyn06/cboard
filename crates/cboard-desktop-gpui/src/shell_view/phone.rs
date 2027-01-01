@@ -5,6 +5,7 @@
 use super::*;
 use crate::{
     narrow::{is_low, SizeClass},
+    settings_view::has_page,
     sheet::Sheet,
     touch_input::{gestures, Gesture, TARGET},
 };
@@ -152,6 +153,11 @@ impl CboardApp {
                 .find(|page| Some(&page.id) == self.active_page_id.as_ref())
                 .map_or_else(|| "Canvas".to_owned(), |page| page.title.clone()),
             Surface::Graph => "Knowledge graph".to_owned(),
+            Surface::Settings if self.settings_page_open => SettingsSection::ALL
+                .iter()
+                .find(|(section, _)| *section == self.settings_section && has_page(*section))
+                .map_or("Settings", |(_, label)| label)
+                .to_owned(),
             other => other.label().to_owned(),
         };
         let shown = self.shown_sidebar();
@@ -413,6 +419,18 @@ impl CboardApp {
         div()
             .flex()
             .flex_col()
+            .child(
+                row(
+                    "phone-menu-search",
+                    Icon::new(IconName::Search),
+                    "Search",
+                    "",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_phone_sheet(cx);
+                    this.open_palette(window, cx);
+                })),
+            )
             .children(update.map(|button| {
                 let icon = Icon::new(AssetIcon::RefreshCw).into_any_element();
                 menu_row(p, icon, "New version", "").child(div().flex_none().child(button))
@@ -537,7 +555,7 @@ impl CboardApp {
         } else if self.close_phone_sheet(cx) {
         } else if self.color_picker_target.is_some() {
             self.close_color_picker(Some(window), cx);
-        } else if self.close_narrow_overlay(window, cx) {
+        } else if self.close_narrow_overlay(window, cx) || self.close_settings_page(cx) {
         } else if self.surface == Surface::Settings {
             let to = match (&self.active_project_id, self.before_settings) {
                 (None, _) => Surface::Home,
@@ -548,6 +566,16 @@ impl CboardApp {
         } else if self.surface != Surface::Home {
             self.switch_surface(Surface::Home, Some(window), cx);
         }
+    }
+
+    /// A phone's page of Settings goes back to the list of them. True when one was open.
+    fn close_settings_page(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.surface == Surface::Settings && self.on_phone() && self.settings_page_open;
+        if open {
+            self.settings_page_open = false;
+            cx.notify();
+        }
+        open
     }
 
     /// False on the list of projects with nothing over it: the system then has the swipe.
