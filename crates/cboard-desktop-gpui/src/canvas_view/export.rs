@@ -12,9 +12,9 @@ use cboard_export::{
 };
 use cboard_notes::export::file_name;
 use gpui_kit::{
-    component::theme::Theme, div, px, AnyElement, Context, InteractiveElement as _,
-    IntoElement as _, MouseButton, ParentElement as _, Rgba, StatefulInteractiveElement as _,
-    Styled as _, TestSupportExt as _,
+    component::theme::Theme, div, prelude::FluentBuilder as _, px, AnyElement, Context,
+    InteractiveElement as _, IntoElement as _, MouseButton, ParentElement as _, Rgba,
+    StatefulInteractiveElement as _, Styled as _, TestSupportExt as _,
 };
 use std::sync::Arc;
 
@@ -107,11 +107,16 @@ impl CanvasViewportView {
         } else {
             "page"
         };
-        let choice = |id: &'static str| {
+        let phone = self.phone;
+        let choice = move |id: &'static str| {
             div()
                 .id(id)
                 .test_support()
-                .h(px(28.0))
+                .h(px(if phone {
+                    crate::touch_input::TARGET
+                } else {
+                    28.0
+                }))
                 .px(px(8.0))
                 .rounded(px(6.0))
                 .flex()
@@ -135,9 +140,14 @@ impl CanvasViewportView {
                 .occlude()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .absolute()
-                // The toolbar is at the foot of the canvas.
-                .bottom(px(38.0))
-                .right_0()
+                // The toolbar is at the foot of the canvas, and at its head on a phone.
+                .map(|this| {
+                    if phone {
+                        this.top(px(48.0)).left_0()
+                    } else {
+                        this.bottom(px(38.0)).right_0()
+                    }
+                })
                 .p(px(6.0))
                 .rounded(px(8.0))
                 .bg(p.surface)
@@ -181,7 +191,7 @@ impl CanvasViewportView {
         Some(
             div()
                 .absolute()
-                .bottom(px(56.0))
+                .bottom(px(if self.phone { 120.0 } else { 56.0 }))
                 .left_0()
                 .right_0()
                 .flex()

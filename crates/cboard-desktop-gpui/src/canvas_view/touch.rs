@@ -11,6 +11,9 @@ impl CanvasViewportView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if let Some(claims) = self.finger_move(gesture, cx) {
+            return claims;
+        }
         let (claims, from, to) = match *gesture {
             Gesture::DragStart { from, at } => {
                 self.zoom_anim_gen = self.zoom_anim_gen.wrapping_add(1);

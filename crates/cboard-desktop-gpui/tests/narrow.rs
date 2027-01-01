@@ -287,7 +287,8 @@ fn the_menu_sheet_has_two_heights_and_closes_every_way(cx: &mut TestAppContext) 
     click_at(cx, &ui, 200.0, f32::from(bar.bottom()) + 20.0);
     assert!(find(cx, &ui, "sheet").is_none(), "the shade");
 
-    // A panel and a sheet are never open together.
+    // A panel and a sheet are never open together. The canvas has no panels on a phone.
+    go(cx, &ui, Surface::Notebooks);
     click(cx, &ui, "toggle-left-sidebar-btn");
     assert!(find(cx, &ui, "narrow-panel").is_some());
     click(cx, &ui, "phone-menu");
@@ -393,10 +394,12 @@ fn a_back_swipe_closes_what_lies_over_the_page_and_then_leaves_it(cx: &mut TestA
     assert!(find(cx, &ui, "sheet").is_none());
     assert_eq!(surface(cx, &ui), Surface::Canvas);
 
+    go(cx, &ui, Surface::Notebooks);
     click(cx, &ui, "toggle-left-sidebar-btn");
     swipe_back(cx, &ui);
     assert!(find(cx, &ui, "narrow-panel").is_none());
-    assert_eq!(surface(cx, &ui), Surface::Canvas);
+    assert_eq!(surface(cx, &ui), Surface::Notebooks);
+    go(cx, &ui, Surface::Canvas);
 
     go(cx, &ui, Surface::Settings);
     swipe_back(cx, &ui);
@@ -521,14 +524,10 @@ fn a_sheet_makes_way_for_another_tab_or_a_panel(cx: &mut TestAppContext) {
     assert_eq!(surface(cx, &ui), Surface::Notebooks);
     assert!(find(cx, &ui, "sheet").is_none(), "the tabs lie beside it");
 
-    go(cx, &ui, Surface::Canvas);
-    for button in ["toggle-left-sidebar-btn", "toggle-right-sidebar-btn"] {
-        click(cx, &ui, "phone-menu");
-        click(cx, &ui, button);
-        assert!(find(cx, &ui, "sheet").is_none(), "{button}");
-        assert!(find(cx, &ui, "narrow-panel").is_some(), "{button}");
-        press(cx, &ui, "escape");
-    }
+    click(cx, &ui, "phone-menu");
+    click(cx, &ui, "toggle-left-sidebar-btn");
+    assert!(find(cx, &ui, "sheet").is_none());
+    assert!(find(cx, &ui, "narrow-panel").is_some());
 }
 
 /// The inspector is hidden in the wide layout, so its field goes away with the panel.

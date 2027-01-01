@@ -27,6 +27,7 @@ impl CboardApp {
         if class != SizeClass::Phone {
             self.sheet = None;
         }
+        self.follow_phone(class == SizeClass::Phone, window, cx);
         // A value typed in the inspector is kept when the new layout does not show it.
         let typing = self.surface == Surface::Canvas
             && self.inspector.read(cx).is_any_input_focused(window, cx);
@@ -50,6 +51,10 @@ impl CboardApp {
     ) -> bool {
         if !self.narrow.active() {
             return false;
+        }
+        // A phone's canvas and graph have sheets instead.
+        if self.sheets_for_panels() {
+            return true;
         }
         if self.narrow.open() == Some(side) {
             self.close_narrow_panel(window, cx);
@@ -78,7 +83,11 @@ impl CboardApp {
         self.narrow.active() && has_panels && self.toggle_narrow_panel(side, window, cx)
     }
 
-    fn close_narrow_panel(&mut self, window: Option<&mut Window>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn close_narrow_panel(
+        &mut self,
+        window: Option<&mut Window>,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let side = self.narrow.open();
         if !self.narrow.close() {
             return false;
@@ -120,7 +129,10 @@ impl CboardApp {
     /// Shows the graph's node panel for a jump to a node: over the page while narrow, so the
     /// saved layout stays. False in a wide window.
     pub(super) fn reveal_right_panel_if_narrow(&mut self) -> bool {
-        if self.narrow.active() && self.narrow.open() != Some(ResizeSide::Right) {
+        if self.narrow.active()
+            && !self.sheets_for_panels()
+            && self.narrow.open() != Some(ResizeSide::Right)
+        {
             self.narrow.toggle(ResizeSide::Right);
         }
         self.narrow.active()

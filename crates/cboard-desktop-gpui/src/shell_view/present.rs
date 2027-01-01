@@ -238,7 +238,11 @@ impl CboardApp {
     }
 
     /// The whole window while presenting: nothing of the app under it is there to react.
-    pub(super) fn render_presentation(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_presentation(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let show = self.presenting.as_ref()?;
         let p = palette(self.theme_mode);
         let screen = show.history.current().to_owned();
@@ -255,6 +259,8 @@ impl CboardApp {
             Rc::clone(&show.area),
         );
         let (theme, generation) = (self.theme_mode, show.generation);
+        let phone = self.on_phone();
+        let insets = self.insets(window).effective();
         let button = |id: &'static str,
                       label: &'static str,
                       enabled: bool,
@@ -262,6 +268,7 @@ impl CboardApp {
                       cx: &mut Context<Self>| {
             Button::new(id)
                 .small()
+                .map(|b| crate::touch_input::sized(b, phone))
                 .label(label)
                 .disabled(!enabled)
                 .on_click(cx.listener(move |this, _, window: &mut Window, cx| {
@@ -279,32 +286,38 @@ impl CboardApp {
             .flex_col()
             .bg(p.bg_app)
             .text_color(p.text)
+            .pt(insets.top)
+            .pr(insets.right)
+            .pb(insets.bottom)
+            .pl(insets.left)
             .on_action(cx.listener(|this, _: &super::CloseOverlay, _, cx| {
                 this.end_presenting(None, cx);
             }))
             .on_key_down(cx.listener(|this, ev, _, cx| this.present_key(ev, cx)))
             .child(self.back_swipes(cx))
-            .child(
-                TitleBar::new()
-                    .on_close_window(cx.listener(|this, _, window, cx| {
-                        if this.request_close(window, cx) {
-                            window.remove_window();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(7.0))
-                            .child(render_brand_mark(16.0))
-                            .child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(p.text_2)
-                                    .child("cboard"),
-                            ),
-                    ),
-            )
+            .when(crate::device::device().title_bar, |this| {
+                this.child(
+                    TitleBar::new()
+                        .on_close_window(cx.listener(|this, _, window, cx| {
+                            if this.request_close(window, cx) {
+                                window.remove_window();
+                            }
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(render_brand_mark(16.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(p.text_2)
+                                        .child("cboard"),
+                                ),
+                        ),
+                )
+            })
             .child(
                 div()
                     .id("present-stage")
@@ -353,6 +366,7 @@ impl CboardApp {
                     .child(
                         div()
                             .min_w_0()
+                            .when(phone, |this| this.flex_1())
                             .max_w(px(320.0))
                             .truncate()
                             .text_size(px(13.0))
@@ -375,7 +389,8 @@ impl CboardApp {
                     .child(
                         Button::new("present-exit")
                             .small()
-                            .label("Exit (Esc)")
+                            .map(|b| crate::touch_input::sized(b, phone))
+                            .label(if phone { "Exit" } else { "Exit (Esc)" })
                             .on_click(cx.listener(|this, _, _, cx| this.end_presenting(None, cx))),
                     ),
             );

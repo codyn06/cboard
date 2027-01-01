@@ -7,6 +7,7 @@ pub(crate) mod icons;
 mod layer_flags;
 mod links;
 mod measure;
+mod phone;
 pub(crate) mod present;
 mod presets;
 mod spacing;
@@ -1044,6 +1045,9 @@ pub struct CanvasViewportView {
     export_notice: Option<String>,
     /// Where the finger that moves the canvas was last.
     finger_at: Option<gpui_kit::Point<Pixels>>,
+    /// The window is a phone's, see [`phone`].
+    phone: bool,
+    move_armed: bool,
     viewport_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     text_cache: Rc<RefCell<TextShapeCache>>,
     bench: Option<Rc<RefCell<ZoomBenchState>>>,
@@ -1119,6 +1123,8 @@ impl CanvasViewportView {
             export_menu: false,
             export_notice: None,
             finger_at: None,
+            phone: false,
+            move_armed: false,
             viewport_bounds: Rc::new(Cell::new(None)),
             text_cache: Rc::new(RefCell::new(TextShapeCache::default())),
             bench,
@@ -1323,6 +1329,7 @@ impl CanvasViewportView {
     pub fn set_selected_layers(&mut self, selected: Vec<String>, cx: &mut Context<Self>) {
         if self.selected_layers != selected {
             self.selected_layers = selected;
+            self.move_armed = false;
             cx.notify();
         }
     }
@@ -1686,7 +1693,11 @@ impl CanvasViewportView {
         let zoom = cam.zoom();
         let world = cam.screen_to_world(self.local_canvas_point(pos));
 
-        if self.tool.creates() && self.editable {
+        if self.phone && self.begin_armed_move(pos, cx) {
+            return;
+        }
+
+        if self.tool.creates() && self.editable && !self.phone {
             if self.scene.as_ref().is_some_and(|s| s.can_restructure()) {
                 self.drag = CanvasDrag::Create {
                     tool: self.tool,
@@ -1737,6 +1748,7 @@ impl CanvasViewportView {
 
         // Check 8 resize handles on single selected node first.
         if self.editable
+            && !self.phone
             && self.selected_layers.len() == 1
             && scene.is_pickable(&self.selected_layers[0])
         {
@@ -1791,7 +1803,9 @@ impl CanvasViewportView {
                     self.selected_layers.clone(),
                 ));
             }
-            if self.editable {
+            if self.phone {
+                self.drag = CanvasDrag::Pan { button, last: pos };
+            } else if self.editable {
                 self.drag = CanvasDrag::MovePending {
                     hit_id,
                     was_selected,
@@ -1799,6 +1813,16 @@ impl CanvasViewportView {
                     start_world: world,
                 };
             }
+            cx.notify();
+            return;
+        }
+
+        if self.phone {
+            if !self.selected_layers.is_empty() {
+                self.selected_layers.clear();
+                cx.emit(CanvasViewportEvent::SelectionChanged(Vec::new()));
+            }
+            self.drag = CanvasDrag::Pan { button, last: pos };
             cx.notify();
             return;
         }
@@ -2156,6 +2180,8 @@ impl CanvasViewportView {
                 cur_dy,
                 ..
             } => {
+                // Move is for one drag.
+                self.move_armed = false;
                 if cur_dx.abs() > 0.25 || cur_dy.abs() > 0.25 {
                     let ids: Vec<String> = roots.into_iter().map(|(id, _)| id).collect();
                     let stacked = self
@@ -2383,6 +2409,10 @@ impl Render for CanvasViewportView {
         let bench_paint = self.bench.clone();
         let paints = Rc::clone(&self.paints);
         let editable = self.editable;
+        let phone = self.phone;
+        let sizes = move |d: Button, cx: &gpui_kit::App| {
+            crate::touch_input::sized(d, phone || crate::touch_input::last_input_was_touch(cx))
+        };
         let can_undo = self.can_undo;
         let can_redo = self.can_redo;
         let hand_cursor = self.tool == CanvasTool::Hand || self.space_held;
@@ -2632,7 +2662,10 @@ impl Render for CanvasViewportView {
                 )
             })
             // Floating interactive tool strip + Undo/Redo
-            .when(self.scene.is_some(), |this| {
+            .when(self.scene.is_some() && phone, |this| {
+                this.child(self.phone_toolbar(p, cx))
+            })
+            .when(self.scene.is_some() && !phone, |this| {
                 let (vw, _) = self.viewport_size();
                 let stack_toolbar = vw > 0.0 && vw < 720.0;
                 this.child(
@@ -2775,10 +2808,20 @@ impl Render for CanvasViewportView {
                         .id("inline-text-overlay")
                         .test_support()
                         .absolute()
-                        .left(px(ix))
-                        .top(px(iy))
-                        .w(px(iw))
-                        .min_h(px(ih))
+                        .map(|this| {
+                            if phone {
+                                // At the top, where the keyboard never covers it.
+                                this.left(px(8.0))
+                                    .right(px(8.0))
+                                    .top(px(60.0))
+                                    .min_h(px(crate::touch_input::TARGET))
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                            } else {
+                                this.left(px(ix)).top(px(iy)).w(px(iw)).min_h(px(ih))
+                            }
+                        })
                         .rounded(px(4.0))
                         .bg(p.surface)
                         .border_1()
@@ -2826,7 +2869,7 @@ impl Render for CanvasViewportView {
                                             .text_color(p.text)
                                             .child("No canvas pages yet"),
                                     )
-                                    .when(self.editable, |this| {
+                                    .when(self.editable && !phone, |this| {
                                         this.child(
                                             Button::new("empty-new-page-btn")
                                                 .primary()
@@ -2875,15 +2918,19 @@ impl Render for CanvasViewportView {
                                             .text_size(px(14.0))
                                             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                                             .text_color(p.text)
-                                            .child("Start with a frame"),
+                                            .child(if phone { "This page is empty" } else { "Start with a frame" }),
                                     )
                                     .child(
                                         div()
                                             .text_size(px(12.5))
                                             .text_color(p.text_2)
-                                            .child("This page is empty. A frame holds the layers of one screen."),
+                                            .child(if phone {
+                                                "Layers are added on a tablet or computer."
+                                            } else {
+                                                "This page is empty. A frame holds the layers of one screen."
+                                            }),
                                     )
-                                    .when(self.editable, |this| {
+                                    .when(self.editable && !phone, |this| {
                                         this.child(
                                             Button::new("canvas-empty-add-frame")
                                                 .primary()
@@ -2935,6 +2982,7 @@ impl Render for CanvasViewportView {
             .child(
                 div()
                     .id("zoom-controls")
+                    .test_support()
                     .absolute()
                     .bottom(px(14.0))
                     .right(px(14.0))
@@ -2952,7 +3000,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-out")
                             .ghost()
-                            .map(|d| crate::touch_input::target(d, cx))
+                            .map(|d| sizes(d, cx))
                             .small()
                             .icon(IconName::Minus)
                             .tooltip("Zoom out")
@@ -2963,7 +3011,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-reset")
                             .ghost()
-                            .map(|d| crate::touch_input::target(d, cx))
+                            .map(|d| sizes(d, cx))
                             .small()
                             .label(format!("{pct}%"))
                             .tooltip("Reset zoom to 100%")
@@ -2974,7 +3022,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-in")
                             .ghost()
-                            .map(|d| crate::touch_input::target(d, cx))
+                            .map(|d| sizes(d, cx))
                             .small()
                             .icon(IconName::Plus)
                             .tooltip("Zoom in")
@@ -2986,7 +3034,7 @@ impl Render for CanvasViewportView {
                     .child(
                         Button::new("zoom-fit")
                             .ghost()
-                            .map(|d| crate::touch_input::target(d, cx))
+                            .map(|d| sizes(d, cx))
                             .small()
                             .label("Fit")
                             .tooltip("Zoom to fit")

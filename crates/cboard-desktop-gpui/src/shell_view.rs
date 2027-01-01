@@ -13,8 +13,8 @@ use crate::{
     device::device,
     docs_view::{DocsView, JumpToNode, StartDocsSidebarResize},
     graph_view::{
-        GraphDisplayChanged, GraphSeen, GraphView, OpenBoardElement, OpenWorkspaceDoc,
-        SavedGraphState, StartGraphSidebarResize,
+        GraphDisplayChanged, GraphSeen, GraphSheetWanted, GraphView, OpenBoardElement,
+        OpenWorkspaceDoc, SavedGraphState, StartGraphSidebarResize,
     },
     home_view::{new_search_input, render_home},
     inspector_view::{ColorTarget, InspectorEvent, InspectorField, InspectorView},
@@ -95,6 +95,7 @@ use tokio::sync::mpsc;
 
 mod narrow_glue;
 mod phone;
+mod phone_canvas;
 pub(crate) mod phone_dialogs;
 mod presence_glue;
 
@@ -620,6 +621,7 @@ pub struct CboardApp {
     presenting: Option<present::Presentation>,
     narrow: crate::narrow::Panels,
     sheet: Option<crate::sheet::Sheet<phone::PhoneSheet>>,
+    phone_canvas: phone_canvas::PhoneCanvas,
     /// Where Settings goes back to.
     before_settings: Surface,
     #[cfg(any(test, feature = "test-seams"))]
@@ -1075,6 +1077,7 @@ impl CboardApp {
             sidebar_drag: None,
             presenting: None,
             narrow: Default::default(),
+            phone_canvas: Default::default(),
             sheet: None,
             before_settings: Surface::Home,
             #[cfg(any(test, feature = "test-seams"))]
@@ -4093,6 +4096,8 @@ impl CboardApp {
         if ops.is_empty() {
             return;
         }
+        // Undo would now take back this, not what a message is about.
+        self.phone_canvas.forget_deleted();
         if ops.len() > MAX_OPS_PER_CALL {
             self.toast(
                 ToastKind::Warn,
@@ -4137,6 +4142,7 @@ impl CboardApp {
         if !self.is_canvas_editable() || self.is_write_pending() {
             return;
         }
+        self.phone_canvas.forget_deleted();
         self.flush_pending_canvas_edits(cx);
         self.viewport.update(cx, |vp, cx| {
             vp.cancel_drag(cx);
@@ -5598,7 +5604,7 @@ impl Render for CboardApp {
         if std::mem::take(&mut self.pending_root_focus) {
             self.focus_handle.focus(window, cx);
         }
-        if let Some(presentation) = self.render_presentation(cx) {
+        if let Some(presentation) = self.render_presentation(window, cx) {
             return presentation;
         }
         if let Some(initial_url) = self.pending_share_relay_url_init.take() {
@@ -5761,10 +5767,16 @@ impl Render for CboardApp {
                             this.start_sidebar_resize(ResizeSide::Right, ev.0, cx);
                         })
                         .detach();
+                        cx.subscribe(&view, |this, _, ev: &GraphSheetWanted, cx| {
+                            this.follow_graph_sheet(*ev, cx);
+                        })
+                        .detach();
                         view
                     });
+                    let phone = self.narrow.class() == SizeClass::Phone;
                     graph.update(cx, |g, cx| {
                         g.set_mode(self.theme_mode, cx);
+                        g.set_phone(phone, cx);
                         g.set_inspector_sidebar(shown.right_open, shown.right_width, cx);
                         if let Some(id) = self.jump.take() {
                             g.jump(id, cx);

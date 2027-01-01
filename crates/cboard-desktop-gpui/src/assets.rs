@@ -47,6 +47,7 @@ icon_assets!(
         ListChecks,
         ListOrdered,
         Minus,
+        Move,
         Network,
         Palette,
         Pipette,
