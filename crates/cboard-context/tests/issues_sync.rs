@@ -409,6 +409,23 @@ async fn revises_a_node_whose_title_carries_the_issue_number_instead_of_creating
     assert_eq!(part, [(json!("h1"), json!("repo-node"))]);
 }
 
+/// `submit_contribution` lets an agent leave `clientKey` out, and the server then sends none.
+#[tokio::test]
+async fn reads_and_adopts_hand_written_nodes_that_have_no_client_key() {
+    let g = code_graph(&[]).await;
+    let without_key = |n: &mut Value| {
+        n.as_object_mut().unwrap().remove("clientKey");
+    };
+    hand(&g, "h1", "#1 Hand title", without_key);
+    hand(&g, "h2", "#10 Different issue", without_key);
+    run(&g, vec![issue(1), issue(2)]).await;
+    assert_eq!(g.node("h1")["title"], "#1 Issue 1");
+    assert_eq!(g.node("h1")["revision"], 2);
+    assert_eq!(g.node("h2")["revision"], 1);
+    let titles: Vec<Value> = mirrored(&g).iter().map(|n| n["title"].clone()).collect();
+    assert_eq!(titles, ["#2 Issue 2"]);
+}
+
 #[tokio::test]
 async fn matches_on_the_issue_url_when_the_title_has_no_number() {
     let g = code_graph(&[]).await;
