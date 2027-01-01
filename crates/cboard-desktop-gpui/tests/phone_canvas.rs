@@ -6,7 +6,7 @@ use cboard_desktop_gpui::{
     model::Surface,
     scene::{DesignPage, SceneNode, SceneResponse},
 };
-use gpui_kit::{px, Bounds, Pixels, TestAppContext};
+use gpui_kit::{px, AppContext as _, Bounds, Pixels, TestAppContext};
 use phone::*;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -227,6 +227,22 @@ fn the_sheet_switches_to_pages_and_opens_one(cx: &mut TestAppContext) {
     cx.read(|cx| assert_eq!(ui.app.read(cx).active_page_id(), Some("page-2")));
 }
 
+/// What the last frame drew of resize handles: squares of 8 px, several for each.
+fn handles(cx: &mut TestAppContext, ui: &Ui) -> usize {
+    cx.update_window(ui.window.into(), |_, window, _| {
+        let side = 8.0 * window.scale_factor();
+        window
+            .painted_quads()
+            .iter()
+            .filter(|q| {
+                let size = q.bounds.size;
+                size.width.as_f32() == side && size.height.as_f32() == side
+            })
+            .count()
+    })
+    .unwrap()
+}
+
 #[gpui_kit::test]
 fn nothing_offers_to_draw_resize_or_add(cx: &mut TestAppContext) {
     let ui = canvas(cx, 390.0, 844.0);
@@ -243,6 +259,12 @@ fn nothing_offers_to_draw_resize_or_add(cx: &mut TestAppContext) {
         press(cx, &ui, "ctrl-\\");
         assert!(find(cx, &ui, "narrow-panel").is_none(), "no side panels");
     }
+    ui.app
+        .update(cx, |a, cx| a.select_layer(Some("box".into()), cx));
+    resize_to(cx, &ui, 1400.0, 900.0);
+    assert!(handles(cx, &ui) >= 8, "a wide window draws them");
+    resize_to(cx, &ui, 390.0, 844.0);
+    assert_eq!(handles(cx, &ui), 0);
     // Where a corner handle would be, a drag only pans.
     resize_to(cx, &ui, 390.0, 844.0);
     let page = bounds(cx, &ui, "canvas-viewport");

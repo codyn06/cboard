@@ -2586,6 +2586,7 @@ impl Render for CanvasViewportView {
                                 &paint_measure,
                                 editing_node_id.as_deref(),
                                 drag_overlay,
+                                !phone,
                                 paint_camera,
                                 &mut cache,
                                 &mut shape_calls,
@@ -3504,6 +3505,7 @@ fn paint_scene_canvas(
     distances: &measure::Shown,
     editing_node_id: Option<&str>,
     drag_overlay: Option<DragOverlay>,
+    resizable: bool,
     camera: Camera,
     text_cache: &mut TextShapeCache,
     shape_calls: &mut usize,
@@ -3593,7 +3595,7 @@ fn paint_scene_canvas(
         };
         if let [id] = selected_ids {
             if let Some(sel_box) = outline(id) {
-                let handles = scene.is_pickable(id);
+                let handles = resizable && scene.is_pickable(id);
                 paint_selection_box(
                     sel_box, origin_x, origin_y, camera, palette, handles, window,
                 );
