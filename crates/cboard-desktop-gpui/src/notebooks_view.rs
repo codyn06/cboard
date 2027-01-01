@@ -7,9 +7,12 @@
 mod doc_edit;
 mod export;
 mod images;
+mod ink_pictures;
 mod narrow;
+mod own_ink;
 mod pdf;
 mod pictures;
+mod simplify;
 mod touch;
 pub use export::NotesExport;
 
@@ -363,16 +366,18 @@ fn ink_box(pts: &[(f32, f32)]) -> Option<InkBox> {
 
 /// The strokes of one layer of a page, with what painting them again can reuse.
 struct InkLayer {
-    strokes: Vec<PaintStroke>,
+    strokes: Arc<[PaintStroke]>,
+    /// Filled for the layer that has a picture.
+    marks: std::cell::OnceCell<Arc<[u64]>>,
     boxes: Vec<Option<InkBox>>,
     built: RefCell<BuiltInk>,
 }
 
-/// A built path cannot be moved or scaled, so these hold for one origin and zoom only.
+/// A built path cannot be moved or scaled, so these hold for one origin, zoom and display scale.
 #[derive(Default)]
 struct BuiltInk {
-    /// The origin and zoom, as bits.
-    at: [u32; 3],
+    /// The [reuse_key].
+    at: [u32; 4],
     /// One per stroke, filled when it is first painted. The inner `None` is a failed build.
     paths: Vec<Option<Option<Path>>>,
 }
@@ -381,7 +386,8 @@ impl InkLayer {
     fn new(strokes: Vec<PaintStroke>) -> Self {
         Self {
             boxes: strokes.iter().map(|s| ink_box(&s.pts)).collect(),
-            strokes,
+            strokes: strokes.into(),
+            marks: Default::default(),
             built: RefCell::default(),
         }
     }
@@ -450,14 +456,24 @@ fn build_paint(page: &Page, hidden: &HashSet<String>) -> PagePaint {
     paint
 }
 
+/// Everything [build_paint] reads, so that no change to it leaves old ink on screen. Runs for every
+/// page on every render, so the samples are mixed by hand: a hasher call for each costs far more.
 fn paint_signature(page: &Page, hidden: &HashSet<String>) -> u64 {
     let mut h = DefaultHasher::new();
     page.template.as_str().hash(&mut h);
+    page.pdf.is_some().hash(&mut h);
+    (page.w.to_bits(), page.h.to_bits()).hash(&mut h);
     for s in page.strokes.iter().filter(|s| !hidden.contains(&s.id)) {
         s.id.hash(&mut h);
-        // A moved stroke keeps its id: its place is part of what was painted.
-        s.x.to_bits().hash(&mut h);
-        s.y.to_bits().hash(&mut h);
+        (s.x.to_bits(), s.y.to_bits(), s.stroke_width.to_bits()).hash(&mut h);
+        (&s.color, s.highlighter, s.samples.len()).hash(&mut h);
+        let mix = |m: u64, v: u64| (m.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+        h.write_u64(s.samples.iter().fold(0, |m, p| {
+            mix(
+                mix(mix(m, p.x.to_bits()), p.y.to_bits()),
+                p.p.to_bits().into(),
+            )
+        }));
     }
     h.finish()
 }
@@ -502,6 +518,7 @@ pub struct NotebooksView {
     dot_rects: Rc<RefCell<[Bounds<Pixels>; 3]>>,
     /// Strokes drawn here that no page read has shown yet.
     pending: PendingStrokes,
+    seen: own_ink::Seen,
     gesture: Option<Gesture>,
     /// The strokes picked in Select mode.
     selection: Option<Selection>,
@@ -523,6 +540,7 @@ pub struct NotebooksView {
     paint_cache: HashMap<String, (u64, Rc<PagePaint>)>,
     /// The same, for the page strip's thumbnails (its own cache: no erased or dragged strokes).
     thumb_cache: HashMap<String, (u64, Rc<PagePaint>)>,
+    ink_pictures: ink_pictures::Pictures,
     /// Whether the page thumbnail strip is open (the « toggle collapses it).
     strip_open: bool,
     narrow_strip: crate::narrow::Parked,
@@ -796,6 +814,7 @@ impl NotebooksView {
             popover_closed: false,
             dot_rects: Rc::default(),
             pending: PendingStrokes::default(),
+            seen: Default::default(),
             gesture: None,
             selection: None,
             focus: cx.focus_handle(),
@@ -809,6 +828,7 @@ impl NotebooksView {
             last_scroll_y: 0.0,
             paint_cache: HashMap::new(),
             thumb_cache: HashMap::new(),
+            ink_pictures: Default::default(),
             strip_open: true,
             narrow_strip: Default::default(),
             touch: Default::default(),
@@ -876,6 +896,9 @@ impl NotebooksView {
         }
         view.pending_scroll = view.state.selection.page.clone().map(|p| (p, false));
         cx.on_release(|view, cx| {
+            for image in view.ink_pictures.borrow_mut().drain() {
+                cx.drop_image(image, None);
+            }
             for image in view.pdf.cache.drain() {
                 cx.drop_image(image, None);
             }
@@ -1030,10 +1053,11 @@ impl NotebooksView {
         self.pdf.cache.retry_failed();
         self.list_gen += 1;
         let gen = self.list_gen;
+        self.seen.list_read_starts();
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let Some(job) =
-            api.spawn_future(async move { api_call.fetch_notebook_list(&project).await })
+            api.spawn_future(async move { own_ink::read_list(&api_call, &project).await })
         else {
             return;
         };
@@ -1045,8 +1069,9 @@ impl NotebooksView {
                 view.list_task = None;
                 if gen == view.list_gen {
                     match result {
-                        Ok(resp) => {
+                        Ok((resp, revision)) => {
                             view.state.apply_list(&resp);
+                            view.seen.list_applied(revision);
                             view.error = None;
                             view.drop_missing_reveal();
                             view.emit_selection(cx);
@@ -1077,11 +1102,12 @@ impl NotebooksView {
         self.pages_gen += 1;
         let gen = self.pages_gen;
         let epoch = self.ed.epoch;
+        self.seen.pages_read_starts();
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
         let nb = notebook.clone();
         let Some(job) =
-            api.spawn_future(async move { api_call.fetch_notes_scene(&project, Some(&nb)).await })
+            api.spawn_future(async move { own_ink::read_pages(&api_call, &project, &nb).await })
         else {
             return;
         };
@@ -1090,7 +1116,9 @@ impl NotebooksView {
             let _abort = abort;
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
-                view.pages_arrived(gen, epoch, &notebook, result, cx);
+                let revision = result.as_ref().ok().and_then(|(_, r)| *r);
+                let result = result.map(|(scene, _)| scene);
+                view.pages_arrived(gen, epoch, &notebook, result, revision, cx);
             });
         }));
     }
@@ -1102,6 +1130,7 @@ impl NotebooksView {
         epoch: u64,
         notebook: &str,
         result: Result<SceneResponse, String>,
+        revision: Option<u64>,
         cx: &mut Context<Self>,
     ) {
         if gen != self.pages_gen {
@@ -1121,6 +1150,7 @@ impl NotebooksView {
                 }
                 if !stale && self.state.apply_pages(notebook, &resp) {
                     self.pending.merge(&mut self.state.pages, &resp, gen);
+                    self.seen.pages_applied(notebook, revision);
                     self.after_pages_applied();
                     self.emit_selection(cx);
                 }
@@ -1291,6 +1321,7 @@ impl NotebooksView {
         };
         let project = self.project.clone();
         let api_call = Arc::clone(&api);
+        let sent = ops.clone();
         let Some(job) =
             api.spawn_write(async move { api_call.write_scene_ops(&project, ops).await })
         else {
@@ -1304,8 +1335,12 @@ impl NotebooksView {
         cx.spawn(async move |this, cx| {
             let result = job.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = this.update(cx, |view, cx| {
+                let revisions = result
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.previous_revision.zip(r.revision));
                 let created = result.map(|r| crate::scene::created_nodes_from_reply(&r));
-                view.write_answered(&after, pending, created, cx);
+                view.write_answered(&after, pending, &sent, revisions, created, cx);
             });
         })
         .detach();
@@ -1316,6 +1351,8 @@ impl NotebooksView {
         &mut self,
         after: &After,
         pending: Option<(String, Vec<Pending>)>,
+        sent: &Value,
+        revisions: Option<(u64, u64)>,
         result: Result<Vec<cboard_core::undo::CreatedNode>, String>,
         cx: &mut Context<Self>,
     ) {
@@ -1337,6 +1374,11 @@ impl NotebooksView {
                 }
                 self.record(pending, &created);
                 self.emit_selection(cx);
+                let ink = matches!(after, After::Stroke(_) | After::Erase(_) | After::Nothing);
+                if ink && self.apply_own(sent, &created, revisions, cx) {
+                    cx.notify();
+                    return;
+                }
             }
             Err(e) => {
                 if let After::Erase(ids) = after {
@@ -3031,28 +3073,111 @@ pub fn take_built_paths_for_test() -> usize {
     BUILT_PATHS.take()
 }
 
-/// Strokes that change from frame to frame (being drawn or dragged): nothing is kept.
-fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintStroke], zoom: f32) {
-    for s in strokes {
-        paint_ink(bounds, window, s, ink_box(&s.pts), zoom, &mut None);
+/// Where the ink part of a frame goes, for the timing report. Unit tests only.
+#[cfg(test)]
+mod probe {
+    use std::{cell::Cell, time::Instant};
+
+    #[derive(Clone, Copy, Default)]
+    pub struct Tally {
+        pub painted: u64,
+        pub built: u64,
+        /// Points given to the path builder.
+        pub points: u64,
+        /// Nanoseconds in `paint_ink`, the three below included.
+        pub ink: u64,
+        pub build: u64,
+        pub copy: u64,
+        pub bin: u64,
+    }
+
+    #[derive(Clone, Copy, Default)]
+    pub struct Probe {
+        /// Do not copy the painted points.
+        pub quiet: bool,
+        /// Read the clock around the ink work.
+        pub timing: bool,
+        /// The zoom of the thumbnails, as bits: what is painted at it is a thumbnail.
+        pub thumb_zoom: u32,
+        pub main: Tally,
+        pub thumb: Tally,
+    }
+
+    thread_local! {
+        pub static PROBE: Cell<Probe> = Cell::default();
+    }
+
+    pub fn add(zoom: f32, f: impl FnOnce(&mut Tally)) {
+        let mut p = PROBE.get();
+        f(if zoom.to_bits() == p.thumb_zoom {
+            &mut p.thumb
+        } else {
+            &mut p.main
+        });
+        PROBE.set(p);
+    }
+
+    /// Adds the time until it is dropped to one field.
+    pub struct Span(Option<Instant>, f32, fn(&mut Tally) -> &mut u64);
+
+    pub fn span(zoom: f32, field: fn(&mut Tally) -> &mut u64) -> Span {
+        Span(PROBE.get().timing.then(Instant::now), zoom, field)
+    }
+
+    impl Drop for Span {
+        fn drop(&mut self) {
+            if let Some(t) = self.0 {
+                let ns = t.elapsed().as_nanos() as u64;
+                let field = self.2;
+                add(self.1, |tally| *field(tally) += ns);
+            }
+        }
     }
 }
 
-/// The strokes of a page, reusing the paths built at the same origin and zoom.
-fn paint_layer(bounds: Bounds<Pixels>, window: &mut Window, layer: &InkLayer, zoom: f32) {
-    let at = [
-        f32::from(bounds.origin.x).to_bits(),
-        f32::from(bounds.origin.y).to_bits(),
+/// Strokes that change from frame to frame (being drawn or dragged): nothing is kept.
+fn paint_strokes(bounds: Bounds<Pixels>, window: &mut Window, strokes: &[PaintStroke], zoom: f32) {
+    for s in strokes {
+        paint_ink(bounds, window, s, ink_box(&s.pts), zoom, 0.0, &mut None);
+    }
+}
+
+/// How far, in device px, the path of a thumbnail stroke may run from its points. The page itself
+/// is painted exactly: at its size there is next to nothing to drop.
+const THUMB_EPS: f32 = 0.25;
+
+/// What a built path depends on besides its stroke.
+fn reuse_key(origin: Point<Pixels>, zoom: f32, scale: f32) -> [u32; 4] {
+    [
+        f32::from(origin.x).to_bits(),
+        f32::from(origin.y).to_bits(),
         zoom.to_bits(),
-    ];
+        scale.to_bits(),
+    ]
+}
+
+/// The strokes of a page, reusing the paths built at the same origin and zoom.
+/// `eps` is in device px: see [simplify].
+fn paint_layer(
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+    layer: &InkLayer,
+    from: usize,
+    zoom: f32,
+    eps: f32,
+) {
+    // In page units, as the points are.
+    let off = eps / (zoom * window.scale_factor());
+    let at = reuse_key(bounds.origin, zoom, window.scale_factor());
     let mut built = layer.built.borrow_mut();
     if built.at != at || built.paths.len() != layer.strokes.len() {
         built.at = at;
         built.paths.clear();
         built.paths.resize_with(layer.strokes.len(), || None);
     }
-    for ((s, &area), slot) in layer.strokes.iter().zip(&layer.boxes).zip(&mut built.paths) {
-        paint_ink(bounds, window, s, area, zoom, slot);
+    let strokes = layer.strokes.iter().zip(&layer.boxes).zip(&mut built.paths);
+    for ((s, &area), slot) in strokes.skip(from) {
+        paint_ink(bounds, window, s, area, zoom, off, slot);
     }
 }
 
@@ -3064,8 +3189,11 @@ fn paint_ink(
     s: &PaintStroke,
     area: Option<InkBox>,
     zoom: f32,
+    off: f32,
     slot: &mut Option<Option<Path>>,
 ) {
+    #[cfg(test)]
+    let _ink = probe::span(zoom, |t| &mut t.ink);
     let at = |x: f32, y: f32| bounds.origin + point(px(x * zoom), px(y * zoom));
     let Some(&(fx, fy)) = s.pts.first() else {
         return;
@@ -3091,13 +3219,21 @@ fn paint_ink(
     } else {
         s.color
     };
+    #[cfg(test)]
+    probe::add(zoom, |t| t.painted += 1);
     #[cfg(any(test, feature = "test-seams"))]
-    PAINTED_INK.with_borrow_mut(|painted| {
-        painted.push(PaintedInk {
-            width: w,
-            points: s.pts.iter().map(|&(x, y)| at(x, y)).collect(),
-        })
-    });
+    let record = true;
+    #[cfg(test)]
+    let record = record && !probe::PROBE.get().quiet;
+    #[cfg(any(test, feature = "test-seams"))]
+    if record {
+        PAINTED_INK.with_borrow_mut(|painted| {
+            painted.push(PaintedInk {
+                width: w,
+                points: s.pts.iter().map(|&(x, y)| at(x, y)).collect(),
+            })
+        });
+    }
     if s.pts.len() == 1 {
         // A tap is a dot.
         let origin = at(fx, fy) - point(px(w / 2.0), px(w / 2.0));
@@ -3108,9 +3244,16 @@ fn paint_ink(
         return;
     }
     let path = slot.get_or_insert_with(|| {
+        #[cfg(test)]
+        probe::add(zoom, |t| t.built += 1);
+        #[cfg(test)]
+        let _build = probe::span(zoom, |t| &mut t.build);
+        let pts = simplify::simplify(&s.pts, off);
+        #[cfg(test)]
+        probe::add(zoom, |t| t.points += pts.len() as u64);
         let mut b = PathBuilder::stroke(px(w));
         b.move_to(at(fx, fy));
-        for &(x, y) in &s.pts[1..] {
+        for &(x, y) in &pts[1..] {
             b.line_to(at(x, y));
         }
         #[cfg(any(test, feature = "test-seams"))]
@@ -3118,7 +3261,14 @@ fn paint_ink(
         b.build().ok()
     });
     if let Some(path) = path {
-        window.paint_path(path.clone(), c);
+        let copy = {
+            #[cfg(test)]
+            let _copy = probe::span(zoom, |t| &mut t.copy);
+            path.clone()
+        };
+        #[cfg(test)]
+        let _bin = probe::span(zoom, |t| &mut t.bin);
+        window.paint_path(copy, c);
     }
 }
 
@@ -3133,6 +3283,7 @@ fn paint_paper(
     paint: &PagePaint,
     zoom: f32,
     look: Paper,
+    eps: f32,
 ) {
     let scale = window.scale_factor();
     let (ox, oy): (f32, f32) = (bounds.origin.x.into(), bounds.origin.y.into());
@@ -3183,7 +3334,7 @@ fn paint_paper(
         }
         PageTemplate::Blank | PageTemplate::Doc => {}
     }
-    paint_layer(bounds, window, &paint.highlights, zoom);
+    paint_layer(bounds, window, &paint.highlights, 0, zoom, eps);
 }
 
 /// The selection frame (page px) and the lasso being drawn, over the ink.
@@ -3306,6 +3457,13 @@ impl Render for NotebooksView {
         }
         self.run_pending_export(cx);
         for old in self.pdf.cache.begin() {
+            cx.drop_image(old, Some(window));
+        }
+        let old = self
+            .ink_pictures
+            .borrow_mut()
+            .begin(&self.state.pages, self.strip_open);
+        for old in old {
             cx.drop_image(old, Some(window));
         }
         self.want_pictures();
@@ -3580,16 +3738,30 @@ impl NotebooksView {
                             }))
                             .relative()
                             .children(self.render_thumbnail_image(page))
-                            .child(
+                            .child({
+                                let (pictures, view) =
+                                    (Rc::clone(&self.ink_pictures), cx.entity().downgrade());
+                                let (id, size) = (page.id.clone(), (page.w, page.h));
                                 canvas(
                                     |_, _, _| {},
-                                    move |bounds, _, window, _| {
-                                        paint_paper(bounds, window, &paint, tz, look);
-                                        paint_layer(bounds, window, &paint.pens, tz);
+                                    move |bounds, _, window, cx| {
+                                        paint_paper(bounds, window, &paint, tz, look, THUMB_EPS);
+                                        ink_pictures::paint(
+                                            &pictures,
+                                            &view,
+                                            (id, true),
+                                            size,
+                                            bounds,
+                                            window,
+                                            cx,
+                                            &paint.pens,
+                                            tz,
+                                            THUMB_EPS,
+                                        );
                                     },
                                 )
-                                .size_full(),
-                            ),
+                                .size_full()
+                            }),
                     )
                     .child(
                         div()
@@ -6264,7 +6436,7 @@ impl NotebooksView {
                 move |bounds, _, _| {
                     bounds_cell.borrow_mut().insert(page_id, bounds);
                 },
-                move |bounds, _, window, _| paint_paper(bounds, window, &under, zoom, look),
+                move |bounds, _, window, _| paint_paper(bounds, window, &under, zoom, look, 0.0),
             )
             .absolute()
             .size_full(),
@@ -6389,11 +6561,24 @@ impl NotebooksView {
             }) if gp == &page.id => Some(live_stroke(samples, *highlighter, c, *width)),
             _ => None,
         };
+        let (pictures, view) = (Rc::clone(&self.ink_pictures), cx.entity().downgrade());
+        let id = page.id.clone();
         card = card.child(
             canvas(
                 |_, _, _| (),
-                move |bounds, _, window, _| {
-                    paint_layer(bounds, window, &paint.pens, zoom);
+                move |bounds, _, window, cx| {
+                    ink_pictures::paint(
+                        &pictures,
+                        &view,
+                        (id, false),
+                        (w, h),
+                        bounds,
+                        window,
+                        cx,
+                        &paint.pens,
+                        zoom,
+                        0.0,
+                    );
                     if let Some(l) = &live {
                         paint_strokes(bounds, window, std::slice::from_ref(l), zoom);
                     }
@@ -7641,7 +7826,7 @@ impl NotebooksView {
         let local = self.local.as_mut().expect("a view with no server");
         let created =
             answer.and_then(|()| apply_local_ordered(local, &held.ops, &mut self.local_seq));
-        self.write_answered(&held.after, held.pending, created, cx);
+        self.write_answered(&held.after, held.pending, &held.ops, None, created, cx);
     }
 
     /// The colour of a page's sheet in `mode`.
@@ -7666,12 +7851,12 @@ impl NotebooksView {
     /// Delivers the answer of page read `gen` for the open notebook.
     pub fn deliver_read_for_test(&mut self, gen: u64, resp: SceneResponse, cx: &mut Context<Self>) {
         let nb = self.state.selection.notebook.clone().unwrap_or_default();
-        self.pages_arrived(gen, self.ed.epoch, &nb, Ok(resp), cx);
+        self.pages_arrived(gen, self.ed.epoch, &nb, Ok(resp), None, cx);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::{
         api::faults::{Fault, Faults},
@@ -7685,9 +7870,17 @@ mod tests {
         cx: &mut TestAppContext,
         api: Option<Arc<ApiClient>>,
     ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
+        mount_sized(cx, api, (960.0, 640.0))
+    }
+
+    fn mount_sized(
+        cx: &mut TestAppContext,
+        api: Option<Arc<ApiClient>>,
+        (w, h): (f32, f32),
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
         cx.update(gpui_kit::init);
         let mut view = None;
-        let window = cx.open_window(size(px(960.), px(640.)), |window, cx| {
+        let window = cx.open_window(size(px(w), px(h)), |window, cx| {
             let v = cx.new(|cx| {
                 NotebooksView::new(
                     api,
@@ -7753,11 +7946,19 @@ mod tests {
     }
 
     /// An open notebook whose page has `n` strokes of 80 points spread down the sheet.
-    fn inked(
+    pub(in crate::notebooks_view) fn inked(
         cx: &mut TestAppContext,
         n: usize,
     ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
-        let (window, view) = mount(cx, None);
+        inked_sized(cx, n, (960.0, 640.0))
+    }
+
+    fn inked_sized(
+        cx: &mut TestAppContext,
+        n: usize,
+        window_size: (f32, f32),
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
+        let (window, view) = mount_sized(cx, None, window_size);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click("nb-empty-create", cx);
@@ -7843,7 +8044,12 @@ mod tests {
         .unwrap();
     }
 
-    fn line(id: &str, pts: &[(f64, f64)], width: f64, highlighter: bool) -> Stroke {
+    pub(in crate::notebooks_view) fn line(
+        id: &str,
+        pts: &[(f64, f64)],
+        width: f64,
+        highlighter: bool,
+    ) -> Stroke {
         Stroke {
             id: id.into(),
             anchor: None,
@@ -8001,6 +8207,231 @@ mod tests {
             );
         })
         .unwrap();
+    }
+
+    const PAGE_STROKES: [usize; 5] = [1500, 1500, 1500, 600, 600];
+
+    /// An open notebook of five pages with `strokes[i]` strokes of 60 points on page `i`.
+    fn inked_notebook(
+        cx: &mut TestAppContext,
+        strokes: [usize; 5],
+        window_size: (f32, f32),
+    ) -> (gpui_kit::WindowHandle<Root>, Entity<NotebooksView>) {
+        let (window, view) = inked_sized(cx, 0, window_size);
+        cx.update_window(window.into(), |_, window, cx| {
+            view.update(cx, |v, cx| {
+                let first = v.state.pages[0].clone();
+                let (w, h) = (first.w, first.h);
+                v.state.pages = strokes
+                    .iter()
+                    .enumerate()
+                    .map(|(n, &count)| {
+                        let mut page = first.clone();
+                        if n > 0 {
+                            page.id = format!("{}-{n}", first.id);
+                        }
+                        page.strokes = (0..count)
+                            .map(|i| Stroke {
+                                id: format!("p{n}s{i}"),
+                                anchor: None,
+                                x: (i as f64 * 37.0) % (w - 90.0),
+                                y: (h - 50.0) * i as f64 / count as f64,
+                                w: 81.0,
+                                h: 42.0,
+                                stroke_width: 2.0,
+                                color: "#111111".into(),
+                                highlighter: false,
+                                samples: wave(i)
+                                    .iter()
+                                    .map(|&(x, y)| Sample::new(x, y, 0.5))
+                                    .collect(),
+                            })
+                            .collect();
+                        page
+                    })
+                    .collect();
+                cx.notify();
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        (window, view)
+    }
+
+    /// The median and the 95th percentile of 30 values.
+    fn spread(mut v: Vec<f64>) -> (f64, f64) {
+        assert_eq!(v.len(), 30);
+        v.sort_by(f64::total_cmp);
+        ((v[14] + v[15]) / 2.0, v[28])
+    }
+
+    /// One warmup frame and 30 frames, scrolling `step` px each: the time of each in ms and what
+    /// the probe saw in it.
+    fn timed_frames(
+        cx: &mut TestAppContext,
+        window: gpui_kit::WindowHandle<Root>,
+        view: &Entity<NotebooksView>,
+        step: f32,
+        timing: bool,
+    ) -> Vec<(f64, probe::Probe)> {
+        let thumb_zoom =
+            cx.update(|cx| (THUMB_W / (view.read(cx).state.pages[0].w as f32).max(1.0)).to_bits());
+        (0..31)
+            .map(|i| {
+                let frame = cx
+                    .update_window(window.into(), |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            v.scroll.set_offset(point(px(0.0), px(-step * i as f32)));
+                            cx.notify();
+                        });
+                        probe::PROBE.set(probe::Probe {
+                            quiet: true,
+                            timing,
+                            thumb_zoom,
+                            ..Default::default()
+                        });
+                        let t = Instant::now();
+                        window.render_frame(cx);
+                        let ms = t.elapsed().as_secs_f64() * 1e3;
+                        (ms, probe::PROBE.get())
+                    })
+                    .unwrap();
+                // Work off the UI thread happens between frames and is not part of one.
+                cx.run_until_parked();
+                frame
+            })
+            .skip(1)
+            .collect()
+    }
+
+    /// `cargo test --release -p cboard-desktop-gpui --lib ink_notebook_frame_timing -- --ignored
+    /// --nocapture`. CPU only: the test window draws nothing on a GPU.
+    #[gpui_kit::test]
+    #[ignore = "timing report, run with --release --ignored --nocapture"]
+    fn ink_notebook_frame_timing(cx: &mut TestAppContext) {
+        let cases = [
+            ("strip_open_scroll", PAGE_STROKES, true, 12.0),
+            ("strip_open_still", PAGE_STROKES, true, 0.0),
+            ("strip_closed_scroll", PAGE_STROKES, false, 12.0),
+            ("strip_closed_still", PAGE_STROKES, false, 0.0),
+            ("empty_strip_open_still", [0; 5], true, 0.0),
+        ];
+        for window_size in [(960.0, 640.0), (1600.0, 1000.0)] {
+            for (name, strokes, open, step) in cases {
+                let (window, view) = inked_notebook(cx, strokes, window_size);
+                cx.update_window(window.into(), |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.strip_open = open;
+                        cx.notify();
+                    });
+                    window.render_frame(cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+                // Stand still long enough for every picture to be made.
+                for _ in 0..12 {
+                    cx.executor()
+                        .advance_clock(std::time::Duration::from_millis(450));
+                    cx.run_until_parked();
+                    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                        .unwrap();
+                }
+                let held = cx.update(|cx| view.read(cx).ink_pictures.borrow().bytes());
+                println!(
+                    "HELD {name}@{} mb={:.1}",
+                    window_size.0,
+                    held as f64 / (1 << 20) as f64
+                );
+                // Frame times come from a run that reads no clock inside the frame.
+                let plain = timed_frames(cx, window, &view, step, false);
+                let split = timed_frames(cx, window, &view, step, true);
+                let (ms, p95) = spread(plain.iter().map(|f| f.0).collect());
+                let per = |f: fn(&probe::Probe) -> u64| {
+                    plain.iter().map(|x| f(&x.1)).sum::<u64>() as f64 / 30.0
+                };
+                cx.update_window(window.into(), |_, window, cx| {
+                    let size = window.viewport_size();
+                    println!(
+                        "RESULT {name}@{} ms={ms:.2} p95={p95:.2} main_painted={:.1} \
+                         main_built={:.1} thumb_painted={:.1} thumb_built={:.1} scale={} \
+                         zoom={:.3}",
+                        f32::from(size.width),
+                        per(|p| p.main.painted),
+                        per(|p| p.main.built),
+                        per(|p| p.thumb.painted),
+                        per(|p| p.thumb.built),
+                        window.scale_factor(),
+                        view.read(cx).zoom,
+                    );
+                })
+                .unwrap();
+                let med = |f: &dyn Fn(f64, &probe::Probe) -> f64| {
+                    spread(split.iter().map(|x| f(x.0, &x.1)).collect()).0
+                };
+                let ns = |f: fn(&probe::Probe) -> u64| med(&|_, p| f(p) as f64 / 1e6);
+                println!(
+                    "SPLIT {name}@{} frame={:.2} main_ink={:.2} thumb_ink={:.2} rest={:.2}",
+                    window_size.0,
+                    med(&|ms, _| ms),
+                    ns(|p| p.main.ink),
+                    ns(|p| p.thumb.ink),
+                    med(&|ms, p| ms - (p.main.ink + p.thumb.ink) as f64 / 1e6),
+                );
+                probe::PROBE.set(probe::Probe::default());
+            }
+        }
+    }
+
+    /// A stroke of 60 points along a gentle wave, as handwriting is: nowhere straight.
+    pub(in crate::notebooks_view) fn wave(n: usize) -> Vec<(f64, f64)> {
+        (0..60)
+            .map(|p| {
+                let p = f64::from(p);
+                let y = 20.0 + 15.0 * (p * 0.2 + n as f64).sin() + 0.3 * (p * 2.1).sin();
+                (p * 1.37, y)
+            })
+            .collect()
+    }
+
+    #[gpui_kit::test]
+    fn a_thumbnail_builds_a_stroke_from_far_fewer_points(cx: &mut TestAppContext) {
+        let (window, view) = inked(cx, 1);
+        cx.update_window(window.into(), |_, window, cx| {
+            let zoom = THUMB_W / view.read(cx).state.pages[0].w as f32;
+            view.update(cx, |v, cx| {
+                v.state.pages[0].strokes = vec![line("wave", &wave(0), 2.0, false)];
+                cx.notify();
+            });
+            probe::PROBE.set(probe::Probe {
+                thumb_zoom: zoom.to_bits(),
+                ..Default::default()
+            });
+            take_painted_ink_for_test();
+            window.render_frame(cx);
+            let thumb = probe::PROBE.get().thumb;
+            assert_eq!(thumb.built, 1);
+            assert!(thumb.points < 30, "{} of 60 points", thumb.points);
+            let ink = take_painted_ink_for_test();
+            assert!(
+                ink.iter().all(|i| i.points.len() == 60),
+                "the record describes the stroke, not the path"
+            );
+            take_built_paths_for_test();
+            window.render_frame(cx);
+            assert_eq!(take_built_paths_for_test(), 0);
+            probe::PROBE.set(probe::Probe::default());
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn a_new_zoom_scale_or_place_builds_again() {
+        let at = point(px(10.0), px(20.0));
+        let key = reuse_key(at, 1.0, 2.0);
+        assert_eq!(key, reuse_key(at, 1.0, 2.0));
+        assert_ne!(key, reuse_key(at, 1.0, 1.0), "scale");
+        assert_ne!(key, reuse_key(at, 0.5, 2.0), "zoom");
+        assert_ne!(key, reuse_key(point(px(10.0), px(8.0)), 1.0, 2.0), "place");
     }
 
     /// The WCAG contrast ratio of two opaque colours.
@@ -9478,7 +9909,7 @@ mod tests {
         cx.executor().allow_parking();
         cx.update(gpui_kit::init);
         let data = tempfile::tempdir().unwrap();
-        let mut server = EmbeddedServer::start(data.path(), Some(0)).unwrap();
+        let mut server = EmbeddedServer::start_without_background(data.path(), Some(0)).unwrap();
         let setup = ApiClient::new(server.base_url.clone()).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -9530,7 +9961,12 @@ mod tests {
             "GET /v1/projects/{project}/scene?root={} HTTP/1.1",
             crate::api::percent_encode_component(&open)
         );
-        assert_eq!(reads, [list.clone(), pages.clone(), list, pages]);
+        // Before each list, the number it is not older than.
+        let number = format!("GET /v1/projects/{project}/scene/pages HTTP/1.1");
+        assert_eq!(
+            reads,
+            [&number, &list, &pages, &number, &list, &pages].map(String::clone)
+        );
         server.shutdown();
     }
     /// A link to a notebook that was deleted, or made after the list was read.

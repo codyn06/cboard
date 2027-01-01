@@ -3,9 +3,11 @@
 //! `read_context`, `can_publish`), exactly the values the Node access service produced.
 
 pub mod changes;
+pub mod clean;
 pub mod contributions;
 pub mod documents;
 pub mod health;
+pub mod links;
 pub mod pack;
 pub mod read;
 pub mod search;

@@ -127,7 +127,7 @@ fn ephemeral_cap_is_below_ws_frame_cap_and_blob_limits_raised() {
 
 #[tokio::test]
 async fn ephemeral_fans_out_to_others_only_and_is_never_persisted() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let db = tmp.path().join("relay.db");
     let (base, stop) = start(db.clone(), None).await;
     let (room, token) = new_room(&base).await;
@@ -167,7 +167,7 @@ async fn ephemeral_fans_out_to_others_only_and_is_never_persisted() {
 
 #[tokio::test]
 async fn oversized_ephemeral_dropped_exact_limit_passes_malformed_survives() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), None).await;
     let (room, token) = new_room(&base).await;
     let mut a = connect(&base, &room, &token).await;
@@ -212,7 +212,7 @@ async fn oversized_ephemeral_dropped_exact_limit_passes_malformed_survives() {
 
 #[tokio::test]
 async fn asset_notify_relayed_only_for_existing_blob() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), None).await;
     let (room, token) = new_room(&base).await;
     let mut a = connect(&base, &room, &token).await;
@@ -268,7 +268,7 @@ async fn asset_notify_relayed_only_for_existing_blob() {
 
 #[tokio::test]
 async fn blob_limit_is_exactly_50_mib() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), None).await;
     let (room, token) = new_room(&base).await;
     let ok = vec![0x11u8; MAX_BLOB_BYTES];
@@ -280,7 +280,7 @@ async fn blob_limit_is_exactly_50_mib() {
 
 #[tokio::test]
 async fn room_quota_overflow_is_rejected_with_413() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), Some(1000)).await;
     let (room, token) = new_room(&base).await;
     assert_eq!(put_blob(&base, &room, &token, vec![1u8; 600]).await, 200);
@@ -296,7 +296,7 @@ async fn room_quota_overflow_is_rejected_with_413() {
 /// The relay never reads ephemeral payloads, so a kind added later passes through it unchanged.
 #[tokio::test]
 async fn a_view_frame_is_forwarded_byte_for_byte() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let (base, stop) = start(tmp.path().join("relay.db"), None).await;
     let (room, token) = new_room(&base).await;
     let mut a = connect(&base, &room, &token).await;

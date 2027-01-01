@@ -73,7 +73,7 @@ fn insert_scene_node(
 
 #[tokio::test]
 async fn graph_projects_default_shape_and_include_metrics_with_anonymous_scoping() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay_db = tmp.path().join("relay.db");
     let (relay_url, stop_relay) = start_relay(relay_db, None).await;
 
@@ -438,7 +438,7 @@ async fn graph_projects_default_shape_and_include_metrics_with_anonymous_scoping
 
 #[tokio::test]
 async fn http_sync_share_regenerate_and_revoke_contracts() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay1_db = tmp.path().join("relay1.db");
     let relay2_db = tmp.path().join("relay2.db");
     let (relay1_url, stop1) = start_relay(relay1_db.clone(), Some("k1".into())).await;

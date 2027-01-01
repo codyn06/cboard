@@ -1178,7 +1178,7 @@ mod tests {
 
     #[test]
     fn persist_room_doc_ignores_stale_room_id() {
-        let tmp = tempfile::tempdir().unwrap();
+        let tmp = cboard_testdir::tempdir().unwrap();
         let db = Db::open(tmp.path().join("sync.db")).unwrap();
         crate::scene_store::migrate_all(&db).unwrap();
         let now = SystemClock.now();

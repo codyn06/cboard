@@ -94,7 +94,8 @@ pub struct World {
 
 impl World {
     pub async fn new() -> Self {
-        let mut app = TestApp::new();
+        // The start-up catch-up would add default boards to the scene while a test counts its rows.
+        let mut app = TestApp::with_config(|c| c.start_background = false);
         app.login().await;
         let owner = app.user.clone();
         app.bind("owner", &owner);

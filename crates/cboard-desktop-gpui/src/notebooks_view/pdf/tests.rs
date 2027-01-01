@@ -26,7 +26,8 @@ struct Live {
 impl Live {
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let server = EmbeddedServer::start(&dir.path().join("data"), Some(0)).unwrap();
+        let server =
+            EmbeddedServer::start_without_background(&dir.path().join("data"), Some(0)).unwrap();
         let api = ApiClient::new(server.base_url.clone()).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()

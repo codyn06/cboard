@@ -856,13 +856,8 @@ impl Render for AgentDocsView {
             None if self.error.is_none() => reader.child(message("agent-loading", "Loading page…")),
             None => reader,
         };
-        let (inline, over_page) = crate::narrow::left_panel(
-            self.sidebar_open,
-            self.sidebar_width,
-            f32::from(window.viewport_size().width),
-            p,
-            rail,
-        );
+        let (inline, over_page) =
+            crate::narrow::left_panel(self.sidebar_open, self.sidebar_width, window, p, rail);
         root.when_some(inline, |this, rail| {
             this.child(rail).child(
                 div()

@@ -306,7 +306,21 @@ fn graph_golden_scenario_replays_with_equal_results() {
                     "graph_activity" => {
                         reader.activity(Some(&fx.actor), a["limit"].as_i64().unwrap_or(30), None)
                     }
-                    "graph_health" => reader.health(fx.last()),
+                    // The recorded answers are older than `totals` (tested in graph_overview.rs)
+                    // and the clean-up buckets (tested in graph_clean.rs).
+                    "graph_health" => reader.health(fx.last()).map(|mut v| {
+                        let answer = v.as_object_mut().unwrap();
+                        for key in [
+                            "totals",
+                            "supersededActive",
+                            "closedNotes",
+                            "missingFiles",
+                            "finished",
+                        ] {
+                            answer.remove(key);
+                        }
+                        v
+                    }),
                     "render_view" => reader.render_document(a["view"].as_str().unwrap(), None),
                     t => panic!("tool {t}"),
                 }

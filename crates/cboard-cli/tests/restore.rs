@@ -41,8 +41,8 @@ fn run(dir: &Path, args: &[&str], answer: &str) -> (Output, String) {
 }
 
 /// A data folder whose one copy is a database with no projects, while the database has one.
-fn folder_with_a_copy() -> tempfile::TempDir {
-    let dir = tempfile::tempdir().unwrap();
+fn folder_with_a_copy() -> cboard_testdir::TempDir {
+    let dir = cboard_testdir::tempdir().unwrap();
     let (out, text) = run(dir.path(), &["db", "migrate"], "");
     assert!(out.status.success(), "{text}");
     std::fs::create_dir_all(dir.path().join("backups")).unwrap();

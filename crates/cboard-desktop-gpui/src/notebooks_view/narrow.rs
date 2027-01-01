@@ -1,12 +1,12 @@
 //! The notebook list and page strip in a narrow window (see [`crate::narrow`]).
 
 use super::*;
-use crate::narrow::{backdrop, is_narrow, panel, panel_width};
+use crate::narrow::{backdrop, panel, panel_width, SizeClass};
 use crate::shell_view::ResizeSide;
 
 impl NotebooksView {
     pub(super) fn follow_narrow(&mut self, window: &Window) {
-        let narrow = is_narrow(f32::from(window.viewport_size().width));
+        let narrow = SizeClass::of_window(window).is_narrow();
         self.narrow_strip.apply(narrow, &mut self.strip_open);
     }
 
@@ -30,7 +30,7 @@ impl NotebooksView {
         cx: &mut Context<Self>,
     ) -> (Option<AnyElement>, Option<AnyElement>, Vec<AnyElement>) {
         let width = f32::from(window.viewport_size().width);
-        if !is_narrow(width) {
+        if !SizeClass::of_window(window).is_narrow() {
             return (self.sidebar_open.then_some(list), strip, Vec::new());
         }
         // The open list covers the strip, so only one of them lies over the page.

@@ -675,3 +675,130 @@ async fn mcp_graph_query_results_are_fitted_and_continue() {
         "Input validation error: Invalid arguments for tool query_graph: limit: Too small: expected number to be >=1"
     );
 }
+
+/// Contributes `count` claims of about `body` bytes and returns their ids.
+async fn claims(w: &mut World, count: usize, body: usize) -> Vec<String> {
+    set_active(&mut w.app, Some(&w.p.clone())).await;
+    let nodes: Vec<Value> = (0..count)
+        .map(|i| {
+            json!({"type": "claim", "title": format!("Claim number {i:03} on topic{i}"),
+                "body": format!("{} {i}", "x".repeat(body)), "provenance": source()})
+        })
+        .collect();
+    let args = json!({"contribution": {"contributionId": "overview", "nodes": nodes}});
+    let r = data(&rpc(&mut w.app, None, call("submit_contribution", args)).await);
+    let ids = r["nodeIds"].as_array().unwrap();
+    ids.iter().map(|v| v.as_str().unwrap().to_owned()).collect()
+}
+
+async fn tool(w: &mut World, name: &str, args: Value) -> Resp {
+    rpc(&mut w.app, None, call(name, args)).await
+}
+
+#[tokio::test]
+async fn mcp_graph_skeleton_and_lifecycle_reads() {
+    let mut w = World::new().await;
+    claims(&mut w, 60, 1000).await;
+
+    let full = data(&tool(&mut w, "query_graph", json!({"limit": 60})).await);
+    let named = json!({"limit": 60, "fields": "full"});
+    assert_eq!(data(&tool(&mut w, "query_graph", named).await), full);
+
+    let lean = json!({"limit": 60, "fields": "skeleton"});
+    let lean = data(&tool(&mut w, "query_graph", lean).await);
+    let nodes = lean["nodes"].as_array().unwrap();
+    assert!(nodes.len() > full["nodes"].as_array().unwrap().len());
+    // The skeleton keys; a claim without a namespace leaves that one out.
+    assert_eq!(nodes[0].as_object().unwrap().len(), 9);
+    assert!(nodes[0].get("body").is_none());
+    assert_eq!(lean["edges"], json!([]));
+    let found = json!({"text": "topic7", "fields": "skeleton"});
+    let found = data(&tool(&mut w, "query_graph", found).await);
+    assert!(found["nodes"][0].get("body").is_none(), "{found}");
+
+    let both = json!({"fields": "skeleton", "incident_edges": true});
+    assert_eq!(
+        code(&tool(&mut w, "query_graph", both).await),
+        "invalid_query"
+    );
+    for (lifecycle, count) in [("active", 5), ("superseded", 0), ("merged_into", 0)] {
+        let args = json!({"limit": 5, "lifecycles": [lifecycle]});
+        let got = data(&tool(&mut w, "query_graph", args).await);
+        assert_eq!(got["nodes"].as_array().unwrap().len(), count, "{lifecycle}");
+    }
+    for args in [
+        json!({"lifecycles": []}),
+        json!({"lifecycles": vec!["active"; 11]}),
+        // A misspelt one would find nothing and say nothing.
+        json!({"lifecycles": ["merged"]}),
+        json!({"fields": "all"}),
+    ] {
+        let message = fail(&tool(&mut w, "query_graph", args.clone()).await);
+        assert!(
+            message.as_str().unwrap().contains("Input validation"),
+            "{args}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mcp_graph_several_nodes_at_once() {
+    let mut w = World::new().await;
+    let ids = claims(&mut w, 12, 4000).await;
+    let missing = "019a4000-0000-7000-8000-000000000999";
+
+    let args = json!({"node_ids": [ids[1], missing, ids[0]]});
+    let got = data(&tool(&mut w, "get_graph_node", args).await);
+    let alone = data(&tool(&mut w, "get_graph_node", json!({"node_id": ids[1]})).await);
+    assert_eq!(got["nodes"][0], alone);
+    assert_eq!(got["nodes"][1]["node"]["id"], ids[0].as_str());
+    assert_eq!(got["notFound"], json!([missing]));
+    assert_eq!(
+        (&got["truncated"], &got["remaining"]),
+        (&json!(false), &json!([]))
+    );
+
+    // More than the budget: what is left out is named, and asking again ends.
+    let mut ask = ids.clone();
+    let mut seen = Vec::new();
+    while !ask.is_empty() {
+        let r = tool(&mut w, "get_graph_node", json!({"node_ids": ask})).await;
+        let text = r.json()["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .len();
+        assert!(text <= 24_700, "{text}");
+        let d = data(&r);
+        let page = d["nodes"].as_array().unwrap();
+        assert!(!page.is_empty());
+        seen.extend(
+            page.iter()
+                .map(|n| n["node"]["id"].as_str().unwrap().to_owned()),
+        );
+        ask = serde_json::from_value(d["remaining"].clone()).unwrap();
+        assert_eq!(d["truncated"], !ask.is_empty());
+    }
+    assert_eq!(seen, ids);
+
+    for args in [
+        json!({}),
+        json!({"node_id": ids[0], "node_ids": [ids[1]]}),
+        json!({"node_ids": [ids[0]], "edge_cursor": ids[1]}),
+    ] {
+        let got = code(&tool(&mut w, "get_graph_node", args.clone()).await);
+        assert_eq!(got, "INVALID_REQUEST", "{args}");
+    }
+    for args in [
+        json!({"node_ids": []}),
+        json!({"node_ids": vec![missing; 51]}),
+        json!({"node_ids": ["nope"]}),
+    ] {
+        let message = fail(&tool(&mut w, "get_graph_node", args.clone()).await);
+        assert!(
+            message.as_str().unwrap().contains("Input validation"),
+            "{args}"
+        );
+    }
+    let health = data(&tool(&mut w, "graph_health", json!({})).await);
+    assert_eq!(health["totals"]["storedRevisions"]["nodes"], 12);
+}

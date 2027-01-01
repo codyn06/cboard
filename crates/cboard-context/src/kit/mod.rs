@@ -11,10 +11,12 @@
 
 pub mod brief;
 pub mod check;
+pub mod clean;
 pub mod config;
 pub mod connect;
 pub mod device;
 pub mod drift;
+pub mod graph_export;
 pub mod graph_up;
 pub mod headers;
 pub mod init;
@@ -28,6 +30,7 @@ pub mod wait;
 
 pub use brief::run_brief;
 pub use check::run_check;
+pub use clean::run_clean;
 pub use connect::run_connect;
 pub use graph_up::run_graph;
 pub use headers::run_headers;

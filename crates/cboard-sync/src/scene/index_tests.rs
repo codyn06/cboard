@@ -381,7 +381,7 @@ async fn random_edits(seeds: std::ops::Range<u64>, tame: bool) {
     for seed in seeds {
         let mut rng = Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let db = new_db();
-        let mut store = SceneStore::new(db.clone()).with_compact_after(20);
+        let mut store = SceneStore::new(db.clone()).with_compact_after(5);
         // A peer that falls behind, so its changes meet concurrent ones.
         let peer = LoroDoc::new();
         peer.set_peer_id(seed + 10).unwrap();
@@ -389,6 +389,14 @@ async fn random_edits(seeds: std::ops::Range<u64>, tame: bool) {
         // Whether the store has an index: not after a load, and a refused write loads again.
         let mut indexed = false;
         for step in 0..40 {
+            // Now and then the log is merged, with or without a cut in the middle.
+            match rng.below(8) {
+                0 => {
+                    store.merge_due(std::time::Duration::ZERO).unwrap();
+                }
+                1 => drop(store.prepare_merge(P).unwrap()),
+                _ => {}
+            }
             let doc = store.read(P, |d| d.fork()).await.unwrap();
             let name = format!("seed {seed} step {step}");
             let full = store.full_projections();
@@ -405,7 +413,7 @@ async fn random_edits(seeds: std::ops::Range<u64>, tame: bool) {
                     store.ensure_repo_doc(P, &path).await.unwrap().1
                 }
                 7 | 8 => {
-                    store = SceneStore::new(db.clone()).with_compact_after(20);
+                    store = SceneStore::new(db.clone()).with_compact_after(5);
                     indexed = false;
                     false
                 }

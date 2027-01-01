@@ -63,7 +63,7 @@ async fn show(p: &Peer, project: &str, hash: &str) {
 
 #[tokio::test]
 async fn files_of_a_shared_scene_reach_the_other_computer() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -118,7 +118,7 @@ async fn files_of_a_shared_scene_reach_the_other_computer() {
 /// The scene names a file before the relay has it: it arrives once someone can upload it.
 #[tokio::test]
 async fn a_file_that_comes_after_its_node_is_still_fetched() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));
@@ -147,7 +147,7 @@ async fn a_file_that_comes_after_its_node_is_still_fetched() {
 /// node, so its arrival has to be told too.
 #[tokio::test]
 async fn the_arrival_of_a_file_is_told_to_the_open_views() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     // Each time B is told, how many files it holds.
@@ -210,7 +210,7 @@ async fn the_arrival_of_a_file_is_told_to_the_open_views() {
 /// Room members are not trusted with what they upload under a hash or call an image.
 #[tokio::test]
 async fn a_file_that_is_no_image_or_pdf_is_not_kept() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let b = peer(&tmp.path().join("b.db"));

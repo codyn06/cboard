@@ -1,0 +1,9 @@
+[package]
+name = "cboard-testdir"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Temporary folders for tests that leave nothing behind on Windows. Only for dev-dependencies."
+
+[dependencies]
+tempfile.workspace = true

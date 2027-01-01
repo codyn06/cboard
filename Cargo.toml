@@ -14,10 +14,11 @@ members = [
     "crates/cboard-notes",
     "crates/cboard-release",
     "crates/cboard-export",
+    "crates/cboard-testdir",
 ]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 publish = false
 
@@ -39,6 +40,7 @@ cboard-graph-layout = { path = "crates/cboard-graph-layout" }
 cboard-notes = { path = "crates/cboard-notes" }
 cboard-release = { path = "crates/cboard-release" }
 cboard-export = { path = "crates/cboard-export" }
+cboard-testdir = { path = "crates/cboard-testdir" }
 thiserror = "2"
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v7"] }

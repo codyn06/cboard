@@ -728,6 +728,54 @@ async fn a_contribution_named_like_the_project_keeps_its_id() {
     assert!(kept);
 }
 
+/// A new source may not name a commit of only zeros, but graphs from before that rule hold some.
+#[tokio::test]
+async fn a_source_with_a_zero_commit_comes_back_unchanged() {
+    let mut a = TestApp::new();
+    let p = seed(&mut a).await;
+    let source = |commit: &str| {
+        json!({"kind": "repo", "repo": "acme/app", "path": "src/heron.rs", "commit": commit,
+               "startLine": 1, "endLine": 2})
+    };
+    contribute(
+        &mut a,
+        json!({"contributionId": "zero", "nodes": [
+            {"ref": "x", "type": "claim", "title": "Herons nest early", "body": "Body",
+             "provenance": [source(&"a".repeat(40))]}],
+          "edges": []}),
+    )
+    .await;
+    let old = source(&"0".repeat(40));
+    exec(
+        &a,
+        "INSERT INTO graph_node_provenance(project_id, id, revision, ordinal, locator)
+         SELECT project_id, id, revision, 1, ?2 FROM graph_node_provenance
+         WHERE project_id = ?1 AND ordinal = 0 AND json_extract(locator, '$.path') = 'src/heron.rs'",
+        [&p, &old.to_string()],
+    );
+    let sources = |app: &TestApp, p: &str| -> Vec<Value> {
+        let db = app.db.reader().unwrap();
+        let mut stmt = db
+            .prepare(
+                "SELECT locator FROM graph_node_provenance WHERE project_id = ?1
+                 AND json_extract(locator, '$.path') = 'src/heron.rs' ORDER BY ordinal",
+            )
+            .unwrap();
+        let rows = stmt.query_map([p], |r| r.get::<_, String>(0)).unwrap();
+        rows.map(|r| serde_json::from_str(&r.unwrap()).unwrap())
+            .collect()
+    };
+    let before = sources(&a, &p);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[1], old);
+
+    let file = export(&mut a, &p).await;
+    let mut b = TestApp::new();
+    b.login().await;
+    let new = imported(&mut b, file).await;
+    assert_eq!(sources(&b, &new), before);
+}
+
 /// What cannot be imported again is no backup.
 #[tokio::test]
 async fn a_project_that_could_not_be_imported_is_not_exported() {
@@ -1186,7 +1234,7 @@ async fn an_imported_project_can_be_shared() {
     b.login().await;
     let id = imported(&mut b, file).await;
 
-    let relay_dir = tempfile::tempdir().unwrap();
+    let relay_dir = cboard_testdir::tempdir().unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let router = cboard_relay::build_router(cboard_relay::RelayConfig {

@@ -139,6 +139,25 @@ pub fn fit_budget(result: Value, incident_edges: bool, demoted: &HashSet<String>
     out["nodes"] = Value::Array(kept_nodes);
     out["edges"] = Value::Array(kept_edges.iter().map(|&i| edges[i].clone()).collect());
     out["truncated"] = true.into();
+    // Kept nodes that are missing edges: marked by the reader, or losing some here.
+    let on_page: HashSet<String> = nodes[..lo].iter().map(id).collect();
+    let lost = all_edges[kept_edges.len()..]
+        .iter()
+        .filter(|_| incident_edges)
+        .flat_map(|&i| [&edges[i]["from"], &edges[i]["to"]]);
+    let mut incomplete: Vec<&str> = Vec::new();
+    for x in items(&result, "incompleteEdges").iter().chain(lost) {
+        if let Some(x) = x.as_str() {
+            if on_page.contains(x) && !incomplete.contains(&x) {
+                incomplete.push(x);
+            }
+        }
+    }
+    if !incomplete.is_empty() {
+        out["incompleteEdges"] = json!(incomplete);
+    } else if let Some(o) = out.as_object_mut() {
+        o.remove("incompleteEdges");
+    }
     if dropped {
         out["nextCursor"] = if demoted.contains(&last) {
             demoted_cursor(&last).into()
@@ -168,7 +187,12 @@ pub struct List<'a> {
 /// Generalised [`fit_budget`] for the other reads: drops trailing items of `list.key` until the
 /// wrapped result fits. One item is always kept.
 pub fn fit_list(result: Value, list: &List<'_>) -> Value {
-    let fits = |r: &Value| fits_budget(r, BUDGET);
+    fit_list_within(result, list, BUDGET)
+}
+
+/// [`fit_list`] for a result that must leave room for more around it.
+fn fit_list_within(result: Value, list: &List<'_>, budget: usize) -> Value {
+    let fits = |r: &Value| fits_budget(r, budget);
     if fits(&result) {
         return result;
     }
@@ -216,6 +240,42 @@ pub fn fit_list(result: Value, list: &List<'_>) -> Value {
     out["truncated"] = true.into();
     out["notice"] = join_notice(&[out["notice"].as_str(), Some(NOTE_BODY)]).into();
     out
+}
+
+/// One `get_graph_node` result under `budget`: trailing edges are dropped, then the body is cut.
+pub fn fit_node(result: Value, budget: usize) -> Value {
+    let ids: Vec<String> = items(&result, "edges")
+        .iter()
+        .map(|e| e["id"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    let at = |n: usize| ids.get(n - 1).cloned().unwrap_or_default();
+    let list = List {
+        key: "edges",
+        notice:
+            "Edges trimmed to fit the size budget; continue with nextEdgeCursor as edge_cursor.",
+        cursor_field: Some("nextEdgeCursor"),
+        cursor_at: Some(&at),
+        shrink: Some(&shrink_node_body),
+    };
+    fit_list_within(result, &list, budget)
+}
+
+/// Several `get_graph_node` results under [`BUDGET`]: the longest prefix that fits, at least one.
+/// The ids of the nodes left out are in `remaining`, to ask for again.
+pub fn fit_nodes(result: Value) -> Value {
+    let all = items(&result, "nodes").to_vec();
+    let ids: Vec<Value> = all.iter().map(|n| n["node"]["id"].clone()).collect();
+    let page = |nodes: &[Value], remaining: &[Value]| json!({"nodes": nodes, "notFound": result["notFound"], "truncated": !remaining.is_empty(), "remaining": remaining});
+    let room = BUDGET.saturating_sub(bytes(&page(&[], &ids)));
+    let mut kept: Vec<Value> = Vec::new();
+    for node in all {
+        kept.push(fit_node(node, room));
+        if kept.len() > 1 && !fits_budget(&page(&kept, &ids[kept.len()..]), BUDGET) {
+            kept.pop();
+            break;
+        }
+    }
+    page(&kept, &ids[kept.len()..])
 }
 
 /// `get_graph_node`'s shrink: cuts the body of `result.node` by a fifth per call.
@@ -276,6 +336,23 @@ mod tests {
         // Small results come back untouched.
         let small = json!({"nodes": [node(0, 10)], "edges": [], "revision": 1});
         assert_eq!(fit_budget(small.clone(), false, &HashSet::new()), small);
+    }
+
+    #[test]
+    fn mcp_graph_fit_budget_names_a_node_that_lost_edges() {
+        let edges: Vec<Value> = (0..400)
+            .map(|i| json!({"id": format!("e{i}"), "from": "n0", "to": "n1", "pad": "y".repeat(100)}))
+            .collect();
+        let r = json!({"nodes": [node(0, 10)], "edges": edges, "revision": 1});
+        let out = fit_budget(r.clone(), true, &HashSet::new());
+        assert_eq!(out["incompleteEdges"], json!(["n0"]));
+        let plain = fit_budget(r.clone(), false, &HashSet::new());
+        assert!(plain.get("incompleteEdges").is_none());
+        // A reader's own mark survives a trim, for the nodes still on the page.
+        let nodes: Vec<Value> = (0..40).map(|i| node(i, 1000)).collect();
+        let r = json!({"nodes": nodes, "edges": [], "incompleteEdges": ["n0", "n39"]});
+        let out = fit_budget(r, true, &HashSet::new());
+        assert_eq!(out["incompleteEdges"], json!(["n0"]));
     }
 
     #[test]

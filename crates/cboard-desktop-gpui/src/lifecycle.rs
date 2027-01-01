@@ -3,14 +3,14 @@
 //! reach cboard over MCP, until the user quits it.
 
 use crate::narrow::MIN_WINDOW;
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use crate::tray::TrayAction;
 use crate::{
     model::Surface,
     prefs::AppPrefs,
     restore,
     shell_view::{CboardApp, LaunchConfig},
-    startup_error,
-    tray::TrayAction,
-    update,
+    startup_error, update,
 };
 use gpui_kit::{
     component::TitleBar, px, size, AnyWindowHandle, App, AppContext as _, Bounds, ClipboardItem,
@@ -30,6 +30,7 @@ pub enum Request {
     Quit,
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl From<TrayAction> for Request {
     fn from(action: TrayAction) -> Self {
         match action {
@@ -341,7 +342,7 @@ mod tests {
     fn the_window_has_a_smallest_size(cx: &mut TestAppContext) {
         cx.update(gpui_kit::init);
         let options = cx.update(|cx| window_options(&LaunchConfig::default(), cx));
-        assert_eq!(options.window_min_size, Some(size(px(640.0), px(480.0))));
+        assert_eq!(options.window_min_size, Some(size(px(360.0), px(360.0))));
     }
 
     fn embedded() -> LaunchConfig {

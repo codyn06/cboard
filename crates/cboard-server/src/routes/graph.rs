@@ -402,6 +402,22 @@ async fn handle(st: &Arc<AppState>, parts: &Parts, body: Body) -> ApiResult<Out>
             })
             .await
         }
+        ["clean"] => {
+            let limit = match param("limit") {
+                None => 100,
+                Some(v) => js_int(&v).ok_or_else(invalid_bound)?,
+            };
+            let (check, cursor) = (param("check"), param("cursor"));
+            let now = st.now();
+            read_with(st, principal, project, move |r| {
+                match check {
+                    Some(name) => r.clean_check(&name, cursor.as_deref(), limit, now),
+                    None => r.clean_counts(now),
+                }
+                .map_err(rest_graph_error)
+            })
+            .await
+        }
         ["documents"] => {
             read_with(st, principal, project, |r| {
                 r.document_tree().map_err(rest_graph_error)
@@ -519,6 +535,7 @@ fn parse_query(params: &[(String, String)]) -> Result<GraphQuery, ()> {
             "statuses" => q.statuses = Some(list(v, 30)?),
             "relations" => q.relations = Some(list(v, 20)?),
             "derivations" => q.derivations = Some(list(v, 3)?),
+            "lifecycles" => q.lifecycles = Some(list(v, 10)?),
             "node_id" => q.node_id = Some(uuid(v)?),
             // `<uuid>` or `<rank>:<uuid>`: an opaque `nextCursor` passed back.
             "cursor" => {

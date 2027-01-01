@@ -19,9 +19,10 @@ const NODE: &str = "01900000-0000-7000-8000-0000000000b1";
 const BOARD: &str = "01900000-0000-7000-8000-0000000000b2";
 
 struct World {
-    dir: tempfile::TempDir,
     db: Db,
     user: String,
+    // Last: Windows deletes it only once the database is closed.
+    dir: tempfile::TempDir,
 }
 
 /// A database with one project of the user.

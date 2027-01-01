@@ -2429,11 +2429,7 @@ impl Render for CanvasViewportView {
             .when((create_cursor && !hand_cursor) || eyedropper, |this| {
                 this.cursor_crosshair()
             })
-            .child(crate::touch_input::layer(
-                cx,
-                Self::finger_drag,
-                |_, _| {},
-            ))
+            .child(crate::touch_input::gestures(cx, Self::finger_gesture))
             .on_scroll(cx.listener(|this, ev: &ScrollEvent, _, cx| {
                 this.on_wheel(ev, cx);
             }))

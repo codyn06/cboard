@@ -12,7 +12,8 @@ use common::*;
 use serde_json::{json, Value};
 
 async fn owner_app() -> (TestApp, String) {
-    let mut app = TestApp::new();
+    // No start-up catch-up: run late, it adds the two default boards to the counted scene.
+    let mut app = TestApp::with_config(|c| c.start_background = false);
     app.login().await;
     let p = app.project("Scene").await;
     (app, p)
@@ -931,10 +932,7 @@ async fn the_page_list_read_lists_what_the_whole_read_lists() {
     let path = format!("/v1/projects/{p}/scene/pages");
     let empty = app.get(&path).await;
     assert_eq!(empty.status, 200);
-    assert_eq!(
-        empty.json(),
-        json!({"canvases": [], "designs": [], "design_pages": []})
-    );
+    assert_eq!(lists(&empty.json()), json!([[], [], []]));
 
     let design = |title: &str| {
         json!([{"op": "create", "kind": "SpatialCanvas",
@@ -947,7 +945,7 @@ async fn the_page_list_read_lists_what_the_whole_read_lists() {
     let whole = app.get(&format!("/v1/projects/{p}/scene")).await.json();
     let read = app.get(&path).await.json();
     assert_eq!(lists(&read), lists(&whole));
-    assert_eq!(read.as_object().unwrap().len(), 3, "{read}");
+    assert_eq!(read.as_object().unwrap().len(), 4, "no nodes: {read}");
     assert_eq!(read["design_pages"][1]["title"], "Two");
 
     // The app reads the lists, then one page. A page deleted in between still answers, with no
@@ -992,4 +990,29 @@ async fn the_page_list_read_needs_what_the_scene_read_needs() {
     assert_ne!(r.status, 200);
     assert_eq!((r.status, r.error()), (refused.status, refused.error()));
     assert_eq!(app.get("/v1/projects/nope/scene/pages").await.status, 400);
+}
+
+/// #453: the write reply numbers the write, and every scene read says which number it has seen.
+#[tokio::test]
+async fn scene_replies_carry_the_revision() {
+    let (mut app, p) = owner_app().await;
+    let ops = format!("/v1/projects/{p}/scene/ops");
+    let at = |r: &Value, key: &str| r[key].as_u64().unwrap_or_else(|| panic!("{key}: {r}"));
+    let first = app.post(&ops, canvas_and_frame(0, 0)).await.json();
+    let (before, after) = (at(&first, "previousRevision"), at(&first, "revision"));
+    assert!(after > before);
+    let canvas = first["created"][0]["node_id"].as_str().unwrap().to_owned();
+    for query in ["", &format!("?root={canvas}"), "/pages"] {
+        let read = app
+            .get(&format!("/v1/projects/{p}/scene{query}"))
+            .await
+            .json();
+        assert_eq!(at(&read, "revision"), after, "{query}");
+    }
+    let second = app.post(&ops, canvas_and_frame(1, 1)).await.json();
+    assert_eq!(at(&second, "previousRevision"), after);
+    assert!(at(&second, "revision") > after);
+    let none = app.post(&ops, json!([])).await.json();
+    assert_eq!(at(&none, "revision"), at(&second, "revision"));
+    assert_eq!(at(&none, "previousRevision"), at(&second, "revision"));
 }

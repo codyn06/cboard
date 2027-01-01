@@ -2,7 +2,7 @@ mod common;
 
 use cboard_core::error::DbCode;
 use cboard_storage::{
-    graph::{contributions::get_contribution_status, GraphError},
+    graph::{contributions::get_contribution_status, read::Reader, GraphError},
     DbError,
 };
 use common::{node, prov, Fixture};
@@ -194,17 +194,11 @@ fn graph_merged_into_lifecycle() {
     );
     let edge = ids(&base, "edgeIds")[0].clone();
     let x = ids(&base, "nodeIds")[2].clone();
-    let merge = |edge_revisions: Value| {
-        json!({"contributionId": "m2", "revisions": [
-        {"nodeId": b, "expectedRevision": 1, "lifecycle": "merged_into", "mergedInto": a, "reason": "same", "provenance": prov()}],
-        "edgeRevisions": edge_revisions})
-    };
-    // Without redirecting the incident edge the merge is refused.
-    let refused = fx.submit(&merge(json!([])));
-    assert_eq!(codes(&refused), vec!["INVALID_MERGE"]);
+    // The incident edge moves with the merge, without an explicit edge revision.
     let r = fx.apply(&json!({"contributionId": "m3", "revisions": [
-        {"nodeId": b, "expectedRevision": 1, "lifecycle": "merged_into", "mergedInto": a, "reason": "same", "provenance": prov()}],
-        "edgeRevisions": [{"edgeId": edge, "expectedRevision": 1, "from": a, "to": x, "provenance": prov()}]}));
+        {"nodeId": b, "expectedRevision": 1, "lifecycle": "merged_into", "mergedInto": a, "reason": "same", "provenance": prov()}]}));
+    assert_eq!(ids(&r, "edgeIds"), vec![edge.clone()]);
+    assert_eq!(fx.count(&format!("SELECT count(*) FROM graph_edges WHERE id='{edge}' AND revision=2 AND from_id='{a}' AND to_id='{x}'")), 1);
     assert_eq!(r["graphRevision"], 2);
     assert_eq!(fx.count(&format!("SELECT count(*) FROM graph_nodes WHERE id='{b}' AND lifecycle='merged_into' AND merged_into='{a}' AND revision=2")), 1);
     // A merged node keeps its redirect: reviving it is refused.
@@ -396,4 +390,27 @@ fn superseding_a_node_with_an_unchanged_title_is_applied() {
     let id = ids(&a, "nodeIds")[0].clone();
     fx.apply(&json!({"contributionId": "b", "revisions": [{"nodeId": id, "expectedRevision": 1,
         "lifecycle": "superseded", "reason": "Absent from repository snapshot", "provenance": prov()}]}));
+}
+
+/// Sources written before a commit of only zeros was refused stay readable.
+#[test]
+fn a_stored_zero_commit_still_reads() {
+    let fx = Fixture::new();
+    let cite = |commit: &str| json!({"kind": "repo", "repo": "acme/app", "path": "src/a.rs", "commit": commit, "startLine": 1, "endLine": 2});
+    let mut claim = node("claim", "Herons nest early", "");
+    claim["provenance"] = json!([cite(&"a".repeat(40))]);
+    let r = fx.apply(&json!({"contributionId": "a", "nodes": [claim]}));
+    let id = ids(&r, "nodeIds")[0].clone();
+    let zeros = "0".repeat(40);
+    let conn = fx.db.writer();
+    conn.execute(
+        "INSERT INTO graph_node_provenance(project_id,id,revision,ordinal,locator) VALUES(?1,?2,1,1,?3)",
+        (&fx.project, &id, cite(&zeros).to_string()),
+    )
+    .unwrap();
+    let got = Reader::new(&conn, &fx.project, true)
+        .unwrap()
+        .get_node(&id, None, false)
+        .unwrap();
+    assert!(got.to_string().contains(&zeros), "{got}");
 }

@@ -90,6 +90,7 @@ to the printed address, then follow [the user guide](guides/using-cboard.md).
 | `crates/cboard-notes` | Notebook, page and block rules, and the scene rows the app reads |
 | `crates/cboard-release` | The latest published release, and downloading a signed one, for the app and `cboard brief` |
 | `crates/cboard-desktop-gpui` | The desktop app |
+| `crates/cboard-testdir` | Temporary folders for tests, deleted also when a server still has a file in them open. Dev-dependency only |
 
 ## Update files
 

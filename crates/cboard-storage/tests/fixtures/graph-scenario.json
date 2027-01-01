@@ -956,7 +956,12 @@
       "conflicts": [
         {
           "code": "INVALID_MERGE",
-          "message": "Explicit edge revisions must preserve and redirect incident relationships.",
+          "message": "A merge requires a different existing target in the same project.",
+          "item": 0
+        },
+        {
+          "code": "INVALID_MERGE",
+          "message": "A merge requires an active target of the same type.",
           "item": 0
         }
       ],
@@ -973,7 +978,7 @@
           "nodeId": "<uuid#36>",
           "expectedRevision": 1,
           "lifecycle": "merged_into",
-          "mergedInto": "<uuid#16>",
+          "mergedInto": "<uuid#36>",
           "reason": "golden merge",
           "provenance": [
             {
@@ -4088,48 +4093,6 @@
           "type": "supports",
           "from": "<uuid#17>",
           "to": "<uuid#16>",
-          "properties": {},
-          "provenance": [
-            {
-              "ref": "https://example.org/golden",
-              "kind": "url"
-            }
-          ],
-          "derivation": "extracted",
-          "lifecycle": "active",
-          "createdBy": "<uuid#37>",
-          "contributionId": "golden-basic",
-          "graphRevision": 1,
-          "createdAt": "<ts>"
-        },
-        {
-          "id": "<uuid#22>",
-          "projectId": "<uuid:created-project>",
-          "revision": 1,
-          "type": "answers",
-          "from": "<uuid#18>",
-          "to": "<uuid#15>",
-          "properties": {},
-          "provenance": [
-            {
-              "ref": "https://example.org/golden",
-              "kind": "url"
-            }
-          ],
-          "derivation": "extracted",
-          "lifecycle": "active",
-          "createdBy": "<uuid#37>",
-          "contributionId": "golden-basic",
-          "graphRevision": 1,
-          "createdAt": "<ts>"
-        },
-        {
-          "id": "<uuid#23>",
-          "projectId": "<uuid:created-project>",
-          "revision": 1,
-          "type": "part_of",
-          "from": "<uuid#19>",
-          "to": "<uuid#18>",
           "properties": {},
           "provenance": [
             {

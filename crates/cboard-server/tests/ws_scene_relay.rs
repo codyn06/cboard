@@ -188,9 +188,16 @@ async fn app_b() -> (TestApp, std::net::SocketAddr) {
     (app, addr)
 }
 
+/// The next message's type. A change also says which revision it has reached.
+async fn hint(ws: &mut Socket) -> Value {
+    let message = text(ws).await;
+    assert!(message["revision"].is_u64(), "{message}");
+    message["type"].clone()
+}
+
 #[tokio::test]
 async fn a_remote_scene_commit_sends_a_changed_hint_and_noops_and_rejects_do_not() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let (b, addr) = app_b().await;
     let (a, project, room) = share_and_join(tmp.path(), &relay, &b).await;
@@ -198,11 +205,7 @@ async fn a_remote_scene_commit_sends_a_changed_hint_and_noops_and_rejects_do_not
     let mut rogue = room_socket(&relay, &room).await;
 
     let first = a.edit(&project, "One").await;
-    assert_eq!(
-        text(&mut client).await,
-        json!({"type": "changed"}),
-        "remote commit"
-    );
+    assert_eq!(hint(&mut client).await, "changed", "remote commit");
 
     // A replay (nothing new) and a legacy-format update (rejected) must not hint.
     let rejected = b.state.as_ref().unwrap().scene.rejected_remote_imports();
@@ -228,16 +231,12 @@ async fn a_remote_scene_commit_sends_a_changed_hint_and_noops_and_rejects_do_not
 
     // Sentinel: the next hint belongs to this edit, so the two frames above produced none.
     a.edit(&project, "Two").await;
-    assert_eq!(
-        text(&mut client).await,
-        json!({"type": "changed"}),
-        "sentinel edit"
-    );
+    assert_eq!(hint(&mut client).await, "changed", "sentinel edit");
 }
 
 #[tokio::test]
 async fn an_imported_remote_update_is_not_echoed_back_to_the_relay() {
-    let tmp = tempfile::TempDir::new().unwrap();
+    let tmp = cboard_testdir::TempDir::new().unwrap();
     let relay = start_relay(tmp.path()).await;
     let (b, addr) = app_b().await;
     let (a, project, room) = share_and_join(tmp.path(), &relay, &b).await;
@@ -245,7 +244,7 @@ async fn an_imported_remote_update_is_not_echoed_back_to_the_relay() {
     let mut watcher = observer(&relay, &room).await;
 
     let e1 = a.edit(&project, "One").await;
-    assert_eq!(text(&mut client).await, json!({"type": "changed"}));
+    assert_eq!(hint(&mut client).await, "changed");
     let e2 = a.edit(&project, "Two").await;
     // Connection-time handshake frames (empty deltas) may precede edit 1; from edit 1 onward the
     // room must carry exactly A's two updates.

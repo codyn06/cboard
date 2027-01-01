@@ -245,11 +245,18 @@ Agents write an icon with `write_scene_ops` as a `VectorPath` whose meta has `sh
 
 ## Narrow windows
 
-The window can be made as small as 640 by 480. Below 960 wide, the side panels (layers and
+The window can be made as small as 360 by 360. Below 960 wide, the side panels (layers and
 inspector, notebook list, page thumbnails, graph panels) stay closed and open over the page. Open one
 with its button in the top bar (the thumbnails with their own arrow, or `Ctrl+\` for the panel), and
 close it with `Escape`, a click beside it or the same button. A wider window brings your own layout
 back; a narrow one changes no saved setting.
+
+Below 600 wide, or below 960 wide and 480 high, the window has the layout of a phone. Canvas, Notebooks,
+Documents and Graph are at the bottom, or at the left when the window is low. The menu button at the top
+right opens a sheet with all projects, Share, Settings, the theme, the connection and, when there is one,
+a new version. Pull its handle up or click it for the full height; pull it down, click beside it or press
+`Escape` to close it. Some screens, such as Settings and the notebook toolbar, are still made for a wider
+window.
 
 ## Touch and pen
 
@@ -264,6 +271,29 @@ and scroll work as before.
 Export works in a read-only project and includes text you are still typing. If you type a file name
 without its extension, cboard adds it; if a file with that longer name already exists, cboard does not
 replace it and says so.
+
+### The graph
+
+With cboard running, run `cboard graph export --out graph.json` in the repository to write the graph's
+nodes and relations as JSON. Without `--out` it goes to the terminal. A file that is already there is
+replaced, but only once the export is complete.
+
+- `--layers research,planning` writes only those layers. Without it, every layer is written.
+- `--lifecycles superseded,withdrawn` writes nodes in those lifecycles instead of the active ones.
+- `--skeleton` leaves out bodies and sources, for a much smaller file.
+
+Only active relations between two nodes in the file are written. A body too long to read in one piece is
+cut and marked `bodyTruncated`, and the command says how many were.
+
+### Clean up
+
+With cboard running, run `cboard clean` in the repository to see how many items each graph check found.
+It changes nothing.
+
+- `cboard clean --check orphans` lists every item of one check.
+- `--format json` prints the result as one JSON object.
+
+Ask your agent to clean up what you find. Treat `missingFiles` as a list to review, not to delete.
 
 ### A document
 
@@ -382,8 +412,9 @@ show no tray icons; there, closing the window always quits.
 ### Updates
 
 cboard asks GitHub for the latest release when it starts and once a day while it runs. When there is a
-newer one, an **Update** button with its version appears in the top bar. Pre-releases are not offered.
-If GitHub cannot be reached, nothing is shown.
+newer one, an **Update** button with its version appears in the top bar. In the layout of a phone it is
+in the menu, and the menu button has a mark. Pre-releases are not offered. If GitHub cannot be reached,
+nothing is shown.
 
 Press **Update** to download the new version; press the button again to cancel. When it has finished,
 **Restart to update** closes cboard (asking about unsaved changes, as always), installs the new version

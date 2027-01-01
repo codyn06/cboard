@@ -39,7 +39,8 @@ pub struct SessionInfo {
 #[derive(Debug, Clone)]
 pub enum WsEvent {
     Conn(ConnState),
-    SceneChanged,
+    /// With the scene's number at send time, when the server gives one (#453).
+    SceneChanged(Option<u64>),
     GraphChanged,
     /// Someone else's cursor, selection or view.
     Presence(Ephemeral),
@@ -156,6 +157,8 @@ struct WsFrame {
     kind: String,
     #[serde(default)]
     mode: String,
+    #[serde(default)]
+    revision: Option<u64>,
 }
 
 #[derive(Clone, Default)]
@@ -975,7 +978,7 @@ impl ApiClient {
                                                     let _ = tx.send(WsEvent::GraphChanged);
                                                 }
                                                 "changed" => {
-                                                    let _ = tx.send(WsEvent::SceneChanged);
+                                                    let _ = tx.send(WsEvent::SceneChanged(frame.revision));
                                                 }
                                                 _ => {}
                                             }

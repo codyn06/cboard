@@ -5,13 +5,17 @@
 //! INV: nothing is downloaded or installed without a click, and it is installed only when the app
 //! ends because the user chose to restart.
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use crate::install::{Restart, Tools};
 use crate::{
-    install::{self, Restart, Target, Tools},
+    install::{self, Target},
     lifecycle,
 };
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use cboard_release::update::{DOWNLOAD_BASE, PUBLIC_KEY};
 use cboard_release::{
     fetch_latest, is_older,
-    update::{self, Downloaded, Error, Source, DOWNLOAD_BASE, PUBLIC_KEY},
+    update::{self, Downloaded, Error, Source},
 };
 use gpui_kit::{
     assets::IconName as AssetIcon,
@@ -22,12 +26,9 @@ use gpui_kit::{
     div, px, AnyElement, App, AppContext as _, Context, Entity, Global, IntoElement as _,
     ParentElement as _, Styled as _,
 };
-use std::{
-    ffi::OsString,
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+use std::{ffi::OsString, path::Path, process::Command};
+use std::{path::PathBuf, time::Duration};
 use tokio::sync::{mpsc, oneshot};
 
 pub const DOWNLOAD_URL: &str = "https://codyn06.github.io/cboard/";
@@ -70,6 +71,7 @@ pub struct SelfUpdate {
     pub target: Target,
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl SelfUpdate {
     /// None when only the download page can update this copy.
     pub fn detect(data_dir: &Path) -> Option<Self> {
@@ -119,6 +121,7 @@ pub struct PendingRestart {
     pub note: PathBuf,
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl PendingRestart {
     /// Installs and starts what opens the app again. The server and the instance lock are gone.
     fn run(self) {
@@ -159,6 +162,7 @@ impl PendingRestart {
     }
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 /// The arguments to open the app with again: a relative data folder is resolved from here, because
 /// the new process may start in another folder.
 pub(crate) fn restart_args(args: impl Iterator<Item = OsString>) -> Vec<OsString> {
@@ -201,6 +205,7 @@ pub fn take_confirmed(cx: &mut App) -> Option<PendingRestart> {
     Some(cx.remove_global::<Pending>().restart)
 }
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 /// The last thing the app does.
 pub fn install_on_exit(cx: &mut App) {
     if let Some(restart) = take_confirmed(cx) {
@@ -950,6 +955,7 @@ mod tests {
                 canvases: vec!["page-1".into()],
                 designs: vec!["page-1".into()],
                 design_pages: Vec::new(),
+                revision: None,
             };
             app.seed_for_test(vec![project], Some("p1".into()), Some(scene), cx);
             for peer in 1..=9 {
@@ -1012,6 +1018,55 @@ mod tests {
                 .unwrap();
             }
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_phone_layout_marks_its_menu_and_offers_the_update_there(cx: &mut TestAppContext) {
+        let releases = Releases::serving("v999.0.0");
+        let (window, app) = mount_at(cx, 390.0, asking(&releases.url));
+        let up = updater(cx, &app);
+        answered(cx, &up, &releases, 1);
+        let show = |cx: &mut TestAppContext| {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+        };
+        show(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            assert!(window.try_find("phone-menu-mark").is_some());
+            assert_eq!(
+                window.find("phone-menu").label(),
+                Some("Menu, a new version is available")
+            );
+            window.click("phone-menu", cx);
+        })
+        .unwrap();
+        show(cx);
+        cx.update_window(window.into(), |_, window, cx| {
+            let button = window.find("update-btn");
+            assert_eq!(button.label(), Some("Update to 999.0.0"));
+            let b = button.bounds();
+            assert!(b.left() >= px(0.0) && b.right() <= px(390.0), "{b:?}");
+            window.click("update-btn", cx);
+        })
+        .unwrap();
+        assert_eq!(cx.opened_url().as_deref(), Some(DOWNLOAD_URL));
+
+        // Without a newer release the menu, still open, has neither.
+        releases.publish("v0.0.1");
+        up.update(cx, |up, cx| up.check_now(cx));
+        answered(cx, &up, &releases, 2);
+        show(cx);
+        cx.update_window(window.into(), |_, window, _| {
+            assert!(window.try_find("phone-menu-settings").is_some());
+            assert!(window.try_find("update-btn").is_none());
+            assert!(window.try_find("phone-menu-mark").is_none());
+            assert_eq!(window.find("phone-menu").label(), Some("Menu"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

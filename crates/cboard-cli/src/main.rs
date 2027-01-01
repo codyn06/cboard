@@ -55,6 +55,7 @@ async fn main() -> ExitCode {
                 ContextCommand::Pack => cboard_context::kit::run_pack(&argv).await,
                 ContextCommand::Headers => cboard_context::kit::headers::run_headers(&argv).await,
                 ContextCommand::Graph => cboard_context::kit::graph_up::run_graph(&argv).await,
+                ContextCommand::Clean => cboard_context::kit::clean::run_clean(&argv).await,
                 ContextCommand::Setup => cboard_context::kit::setup::run_setup(&argv).await,
             };
             return ExitCode::from(u8::try_from(code).unwrap_or(1));

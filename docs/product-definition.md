@@ -1,6 +1,6 @@
 # cboard product definition
 
-These are the product's requirements, approved by the owner and last amended on 2026-12-27. Where
+These are the product's requirements, approved by the owner and last amended on 2026-12-29. Where
 another document disagrees, this one wins. Each section describes the current product; anything not
 built yet is under a "Not built yet" or "Deferred" heading. Terms are in the
 [glossary](../GLOSSARY.md), and open work is in GitHub issues.
@@ -34,14 +34,21 @@ itself never calls an AI model.
 - **Updates.** The app checks for a newer release at start and once a day; a setting turns this off. One
   click downloads the release and a second one restarts the app to install it. Only files covered by the
   release signature are installed. Copies that cannot replace themselves open the download page.
-- **Window size.** The window shrinks to 640 by 480. Below 960 wide, side panels lie over the page. Touch
-  and pen act as a mouse on Windows, macOS and Linux.
+- **Window size.** The window shrinks to 360 by 360. Below 960 wide, side panels lie over the page. Below
+  600 wide, or below 960 wide and 480 high, it has a phone's layout: tabs at the bottom or the left, and a
+  menu sheet. The screens themselves are not fitted to a phone yet. Touch and pen act as a mouse on
+  Windows, macOS and Linux.
 - **Other computers.** Projects sync through a relay, which anyone can host (section 9).
 
 ### Not built yet
 
 - Offering newer versions to installs of v0.3.0 and older.
 - Pen pressure, palm rejection and touch gestures. The app's UI library does not report them on desktop.
+- An app for iPhone and iPad, designed for together; Android comes later. A phone has full notebooks and
+  documents, a read-only graph, and a canvas to look at with light edits: select, move, edit text, change
+  colour and delete. A phone cannot draw, resize or add layers on a canvas, and does not host MCP for
+  agents. Tablets keep full canvas editing. Each device keeps its own copy and syncs through a relay.
+  [ADR 0006](adr/0006-mobile-scope.md) records the scope.
 - A screen for marking a graph node public.
 
 ## 3. Scene
@@ -239,6 +246,9 @@ graph unencrypted, so the owner should choose a relay they trust.
 colour made from a random id that is new each time the app starts, with their cursors and selections on
 the same page. Anyone can follow another person's view. These messages pass through the relay and are
 never stored.
+
+Not built yet: choosing, when joining a project, everything or notes only. Computers offer the choice
+too, and phones suggest notes only ([ADR 0006](adr/0006-mobile-scope.md)).
 
 **Public projects.** A project can be marked public, but no server publishes projects today. These rules
 bind any future public server:

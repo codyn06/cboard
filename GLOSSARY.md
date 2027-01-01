@@ -24,6 +24,12 @@ _Avoid_: hosted server, cloud.
 **Invite link.** A `cboard://join` address that lets another computer join a shared project. Everyone who
 has it can read and edit the project.
 
+**Light edits.** The changes a phone can make to a canvas: select, move, edit text, change colour and
+delete. Drawing, resizing and adding layers are not light edits. Not built yet.
+
+**Notes only.** The choice, when joining a project, to take its notes instead of everything. Not built
+yet.
+
 ## Project lifecycle
 
 **Active project.** A project that can be read and written according to each principal's rights.

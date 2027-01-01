@@ -68,7 +68,7 @@ const CLOSED_URL: &str = "http://127.0.0.1:1";
 
 #[tokio::test]
 async fn revoke_handles_missing_unshared_shared_and_idempotency() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
 
@@ -141,7 +141,7 @@ async fn revoke_handles_missing_unshared_shared_and_idempotency() {
 
 #[tokio::test]
 async fn revoke_against_closed_port_cleans_local_with_warning() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let pid = a.new_project("Closed Relay");
@@ -173,7 +173,7 @@ async fn revoke_against_closed_port_cleans_local_with_warning() {
 
 #[tokio::test]
 async fn revoke_against_blackholed_relay_finishes_within_bounded_timeout() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let pid = a.new_project("Stalled Relay");
@@ -229,7 +229,7 @@ async fn revoke_against_blackholed_relay_finishes_within_bounded_timeout() {
 
 #[tokio::test]
 async fn regenerate_rotates_rooms_and_enforces_create_before_revoke() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay_db = tmp.path().join("relay-admin.db");
     let (relay_url, stop_relay) = start_relay_with_admin(relay_db.clone(), "good-key").await;
     let a = peer(&tmp.path().join("a.db"));
@@ -342,7 +342,7 @@ async fn regenerate_rotates_rooms_and_enforces_create_before_revoke() {
 
 #[tokio::test]
 async fn concurrent_regenerate_and_revoke_serialize_without_phantom_rooms() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let pid = a.new_project("Concurrent Race");
@@ -384,7 +384,7 @@ async fn concurrent_regenerate_and_revoke_serialize_without_phantom_rooms() {
 async fn regenerate_midflight_push_failure_cleans_up_minted_relay_room() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let pid = a.new_project("Midflight Cleanup");
@@ -462,7 +462,7 @@ async fn regenerate_midflight_push_failure_cleans_up_minted_relay_room() {
 
 #[tokio::test]
 async fn regenerate_reports_warning_when_old_room_delete_fails() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let r1_dir = tmp.path().join("r1");
     let r2_dir = tmp.path().join("r2");
     std::fs::create_dir_all(&r1_dir).unwrap();
@@ -506,7 +506,7 @@ async fn regenerate_scene_room_creation_failure_rolls_back_legacy_and_preserves_
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let old_dir = tmp.path().join("old");
     let target_dir = tmp.path().join("target");
     std::fs::create_dir_all(&old_dir).unwrap();
@@ -648,7 +648,7 @@ async fn regenerate_scene_room_creation_failure_rolls_back_legacy_and_preserves_
 
 #[tokio::test]
 async fn regenerate_unshared_project_sets_old_revoked_false() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let relay = start_relay(tmp.path()).await;
     let a = peer(&tmp.path().join("a.db"));
     let pid = a.new_project("Unshared Rotate");
@@ -668,7 +668,7 @@ async fn regenerate_unshared_project_sets_old_revoked_false() {
 
 #[tokio::test]
 async fn stale_room_loop_exits_without_corrupting_rotated_room() {
-    let tmp = tempfile::tempdir().unwrap();
+    let tmp = cboard_testdir::tempdir().unwrap();
     let r1_dir = tmp.path().join("r1");
     let r2_dir = tmp.path().join("r2");
     std::fs::create_dir_all(&r1_dir).unwrap();
